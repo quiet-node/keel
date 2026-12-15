@@ -1,0 +1,59 @@
+name: Bug
+description: Something behaves wrongly
+body:
+  - type: textarea
+    attributes:
+      label: Type
+      value: bug
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Goal
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Actual
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Why
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Acceptance criteria
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Must not break
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Test first
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Out of scope
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Size estimate
+    validations:
+      required: true
