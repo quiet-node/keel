@@ -179,21 +179,25 @@ def size_problems(change, config, issue):
 
 
 def run_harness_command(change, command):
-    """Run the project's harness check command with {base} and {head} filled in; return its problems."""
+    """Run the project's harness check command with {base} and {head} filled in; return its problems.
+
+    On a non-zero exit the problem lists the harness paths the command printed on stdout, separated by
+    NUL, and keeps the lines of its stderr.
+    """
     try:
         argv = [
             word.replace("{base}", change.base).replace("{head}", change.head)
             for word in shlex.split(command)
         ]
-        result = subprocess.run(
-            argv, cwd=change.repo_dir, capture_output=True, text=True, errors="replace", check=False
-        )
+        result = subprocess.run(argv, cwd=change.repo_dir, capture_output=True, check=False)
     except (OSError, ValueError) as error:
         return [f"harness check command could not run: {getattr(error, 'strerror', None) or error}"]
     if result.returncode == 0:
         return []
-    output = " | ".join(line.strip() for line in (result.stdout + result.stderr).splitlines() if line.strip())
-    return [f"harness check command exited {result.returncode}" + (f": {output}" if output else "")]
+    paths = [path for path in result.stdout.decode("utf-8", "replace").split("\0") if path]
+    notes = [line.strip() for line in result.stderr.decode("utf-8", "replace").split("\n") if line.strip()]
+    parts = ([f"harness paths [{', '.join(paths)}]"] if paths else []) + notes
+    return [f"harness check command exited {result.returncode}" + (f": {' | '.join(parts)}" if parts else "")]
 
 
 def harness_problems(change, config, config_path=CONFIG_FILE):
