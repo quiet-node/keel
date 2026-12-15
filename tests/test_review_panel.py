@@ -7,10 +7,12 @@ are used as they are.
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -536,7 +538,7 @@ tests_and_simplicity = "sonnet"
 
     def test_paths_file_help_asks_for_no_renames(self):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+        with mock.patch.dict(os.environ, {"COLUMNS": "400"}), contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
             review_panel.main(["--help"])
         self.assertIn("git diff -z --no-renames --name-only", " ".join(out.getvalue().split()))
 
