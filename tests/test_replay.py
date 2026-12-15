@@ -39,6 +39,14 @@ json.dump({
     "head": os.environ.get("KEEL_REPLAY_HEAD"),
     "out": os.environ.get("KEEL_REPLAY_OUT"),
     "ticket": os.environ.get("KEEL_REPLAY_TICKET"),
+    "head_dir": os.environ.get("KEEL_REPLAY_HEAD_DIR"),
+    "cwd_file": open("a.txt").read(),
+    "head_dir_git_head": subprocess.run(
+        ["git", "-C", os.environ["KEEL_REPLAY_HEAD_DIR"], "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout.strip(),
+    "head_dir_file": open(os.path.join(os.environ["KEEL_REPLAY_HEAD_DIR"], "a.txt")).read(),
+    "head_dir_writable": os.access(os.environ["KEEL_REPLAY_HEAD_DIR"], os.W_OK)
+    or os.access(os.path.join(os.environ["KEEL_REPLAY_HEAD_DIR"], "a.txt"), os.W_OK),
 }, open(log, "w"))
 if mode == "norecord":
     sys.exit(0)
@@ -409,20 +417,37 @@ class PlanTest(unittest.TestCase):
 
 
 class SealTest(RepoCase):
-    def test_worktree_at_head_and_removed(self):
-        entry = self.corpus([defect_entry(base=self.second, head=self.first)]).defects[0]
+    def test_session_cwd_is_the_base_checkout(self):
+        entry = self.corpus([defect_entry(base=self.first, head=self.second)]).defects[0]
         replay.execute_run(self.repo, self.design(), entry, 1, self.out)
         seen = json.loads(self.log.read_text())
         self.assertEqual(seen["git_head"], self.first)
+        self.assertEqual(seen["cwd_file"], "one\n")
         self.assertNotEqual(Path(seen["cwd"]).resolve(), self.repo.resolve())
+
+    def test_head_files_are_a_separate_read_only_checkout(self):
+        entry = self.corpus([defect_entry(base=self.first, head=self.second)]).defects[0]
+        replay.execute_run(self.repo, self.design(), entry, 1, self.out)
+        seen = json.loads(self.log.read_text())
+        self.assertEqual(seen["head_dir_git_head"], self.second)
+        self.assertEqual(seen["head_dir_file"], "two\n")
+        self.assertFalse(seen["head_dir_writable"])
+        self.assertNotEqual(Path(seen["head_dir"]).resolve(), Path(seen["cwd"]).resolve())
+
+    def test_both_checkouts_removed(self):
+        entry = self.corpus([defect_entry(base=self.first, head=self.second)]).defects[0]
+        replay.execute_run(self.repo, self.design(), entry, 1, self.out)
+        seen = json.loads(self.log.read_text())
         self.assertFalse(Path(seen["cwd"]).exists())
+        self.assertFalse(Path(seen["head_dir"]).exists())
         self.assertEqual([Path(p).resolve() for p in self.worktrees()], [self.repo.resolve()])
 
-    def test_worktree_removed_when_the_run_fails(self):
+    def test_checkouts_removed_when_the_run_fails(self):
         result = self.run_once("exit3")
         self.assertEqual(result.status, "failed")
         seen = json.loads(self.log.read_text())
         self.assertFalse(Path(seen["cwd"]).exists())
+        self.assertFalse(Path(seen["head_dir"]).exists())
         self.assertEqual(len(self.worktrees()), 1)
 
     def test_unknown_head_is_a_failed_run_not_a_crash(self):
@@ -432,10 +457,17 @@ class SealTest(RepoCase):
         self.assertIn("worktree", result.reason)
         self.assertEqual(len(self.worktrees()), 1)
 
+    def test_unknown_base_is_a_failed_run_and_leaves_no_checkout(self):
+        entry = self.corpus([defect_entry(base="c" * 40, head=self.second)]).defects[0]
+        result = replay.execute_run(self.repo, self.design(), entry, 1, self.out)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("worktree", result.reason)
+        self.assertEqual(len(self.worktrees()), 1)
+
     def test_callers_checkout_untouched(self):
         (self.repo / "scratch.txt").write_text("untracked\n", encoding="utf-8")
         before = (git(self.repo, "rev-parse", "HEAD"), git(self.repo, "status", "--porcelain"))
-        entry = self.corpus([defect_entry(base=self.second, head=self.first)]).defects[0]
+        entry = self.corpus([defect_entry(base=self.first, head=self.second)]).defects[0]
         replay.execute_run(self.repo, self.design(), entry, 1, self.out)
         after = (git(self.repo, "rev-parse", "HEAD"), git(self.repo, "status", "--porcelain"))
         self.assertEqual(before, after)
@@ -452,6 +484,7 @@ class SealTest(RepoCase):
         self.assertEqual(out.parent.resolve(), (self.out / "interim").resolve())
         self.assertTrue(out.exists())
         self.assertEqual(Path(seen["ticket"]), entry.ticket)
+        self.assertTrue(Path(seen["head_dir"]).is_absolute())
 
 
 class RunTest(RepoCase):
