@@ -10,23 +10,31 @@ in the project.
   pin.py move <project-dir> --to HASH   rewrite the hash in every Keel reference, print the diff
 
 Exit 0 on success, 1 when a check fails or no Keel reference exists, 2 on bad input or an
-unwritable target. The scan is line based: it reads lines that start with `uses:` or `- uses:`.
-`move` changes only the characters after the `@` of those lines, writes only regular files
-directly under .github/workflows/, and leaves everything else to the caller.
+unwritable target.
+
+The scan is line based. A line that starts with `uses:` or `- uses:` and names a Keel workflow is
+a reference. Any other line, comments aside, that names `<keel-repo>/.github/workflows/` (a flow
+mapping, a quoted key, a value on the next line, an anchor) is refused: `check` fails on it and
+`move` exits 2 and writes nothing, so no spelling of YAML can hide a reference. `move` changes only
+the characters after the `@` of the references, replaces each changed file by renaming a temporary
+file over it, and writes only regular files directly under .github/workflows/.
 """
 
 import argparse
 import difflib
 import os
 import re
+import stat
 import sys
+import tempfile
 from pathlib import Path
 
 DEFAULT_KEEL_REPO = "quiet-node/keel"
 FULL_HASH = re.compile(rb"[0-9a-f]{40}")
+NEW_HASH = re.compile(r"[0-9a-f]{40}")
 REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 NO_REFERENCE = "no Keel workflow reference found"
-NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
+NOT_A_USES_LINE = "Keel workflow reference is not a plain 'uses: <repo>/.github/workflows/<name>.yml@<hash>' line"
 
 
 class PinError(Exception):
@@ -47,6 +55,24 @@ def uses_pattern(keel_repo):
     )
 
 
+def mention_pattern(keel_repo):
+    """Return the pattern of any text that names a workflow of keel_repo, whatever the YAML spelling."""
+    return re.compile(rb"(?<![\w.-])(?i:" + re.escape(keel_repo.encode()) + rb")/\.github/workflows/")
+
+
+def unrecognized(data, pattern, mention):
+    """Return the numbers of the lines of data that name a Keel workflow but are not a `uses:` reference.
+
+    Whole-line comments are skipped.
+    """
+    numbers = []
+    for number, line in enumerate(data.splitlines(), start=1):
+        if line.lstrip().startswith(b"#") or pattern.match(line) or not mention.search(line):
+            continue
+        numbers.append(number)
+    return numbers
+
+
 def workflow_files(project, refuse_links):
     """Return the *.yml and *.yaml files directly under the project's .github/workflows/.
 
@@ -62,6 +88,8 @@ def workflow_files(project, refuse_links):
         entries = sorted(os.scandir(directory), key=lambda entry: entry.name)
     except (FileNotFoundError, NotADirectoryError):
         return []
+    except OSError as error:
+        raise PinError(f"{relative(project, directory)}: {error.strerror}") from error
     files = []
     for entry in entries:
         if not entry.name.endswith((".yml", ".yaml")):
@@ -114,15 +142,17 @@ def rewrite(data, pattern, new_hash):
 
 
 def check(project, keel_repo):
-    """Return (exit code, problems) for the Keel references of project."""
-    pattern = uses_pattern(keel_repo)
-    found = []
+    """Return (the one pinned hash or None, problems) for the Keel references of project."""
+    pattern, mention = uses_pattern(keel_repo), mention_pattern(keel_repo)
+    found, problems = [], []
     for path in workflow_files(project, refuse_links=False):
         name = relative(project, path)
-        found.extend((name, number, match.group("ref")) for number, match in references(read(project, path), pattern))
-    if not found:
+        data = read(project, path)
+        found.extend((name, number, match.group("ref")) for number, match in references(data, pattern))
+        problems.extend(f"{name}:{number}: {NOT_A_USES_LINE}" for number in unrecognized(data, pattern, mention))
+    if not found and not problems:
         return None, [NO_REFERENCE]
-    problems, hashes = [], set()
+    hashes = set()
     for name, number, ref in found:
         if ref is not None and FULL_HASH.fullmatch(ref):
             hashes.add(ref.decode())
@@ -131,7 +161,7 @@ def check(project, keel_repo):
         problems.append(f"{name}:{number}: Keel workflow must be pinned by a 40-character commit hash, found '{shown}'")
     if len(hashes) > 1:
         problems.append("Keel workflows are pinned to different commits: " + ", ".join(sorted(hashes)))
-    return (sorted(hashes)[0] if not problems else None), problems
+    return (sorted(hashes)[0] if hashes and not problems else None), problems
 
 
 def diff_of(name, old, new):
@@ -149,29 +179,51 @@ def diff_of(name, old, new):
     return b"".join(out)
 
 
-def write_in_place(path, data):
-    """Overwrite the regular file at path, refusing to follow a symbolic link."""
-    descriptor = os.open(path, os.O_WRONLY | os.O_TRUNC | NO_FOLLOW)
-    with os.fdopen(descriptor, "wb") as handle:
-        handle.write(data)
+def replace_file(path, data):
+    """Replace the regular file at path with data by renaming a temporary file over it.
+
+    The temporary file sits in the same directory and takes the old file's mode, so the rename is
+    atomic, a symbolic link is replaced and never followed, and a hard link to the old file keeps
+    the old content.
+    """
+    mode = stat.S_IMODE(path.stat().st_mode)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".keel-pin-")
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def move(project, keel_repo, new_hash):
     """Rewrite the pin in project to new_hash; return the unified diff bytes, or None with no reference.
 
     Every file is read and checked before the first one is written, so a refusal writes nothing.
+    A line that names a Keel workflow but is not a plain `uses:` reference is a refusal.
     """
-    pattern = uses_pattern(keel_repo)
+    pattern, mention = uses_pattern(keel_repo), mention_pattern(keel_repo)
     files = workflow_files(project, refuse_links=True)
     seen = False
-    changes = []
+    changes, refused = [], []
     for path in files:
         old = read(project, path)
+        name = relative(project, path)
+        refused.extend(f"{name}:{number}: {NOT_A_USES_LINE}" for number in unrecognized(old, pattern, mention))
         if references(old, pattern):
             seen = True
         new = rewrite(old, pattern, new_hash.encode())
         if new != old:
             changes.append((path, old, new))
+    if refused:
+        raise PinError("\n".join(refused))
     if not seen:
         return None
     for path, _, _ in changes:
@@ -180,7 +232,7 @@ def move(project, keel_repo, new_hash):
     diff = []
     for path, old, new in changes:
         try:
-            write_in_place(path, new)
+            replace_file(path, new)
         except OSError as error:
             raise PinError(f"{relative(project, path)}: {error.strerror}") from error
         diff.append(diff_of(relative(project, path), old, new))
@@ -227,7 +279,7 @@ def main(argv=None):
                 return 1
             print(f"Keel workflows are pinned to {pinned}")
             return 0
-        if not FULL_HASH.fullmatch(args.to.encode()):
+        if not NEW_HASH.fullmatch(args.to):
             print(f"--to must be 40 lowercase hex characters, found '{args.to}'", file=sys.stderr)
             return 2
         diff = move(args.project_dir, args.keel_repo, args.to)
