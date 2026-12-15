@@ -119,7 +119,8 @@ class WorkflowTest(unittest.TestCase):
                         self.assertIn('--config-ref "$BASE_SHA"', block)
                         self.assertIn("--repo-dir base", block)
                         self.assertIn('--config "$CONFIG_PATH"', block)
-                        self.assertIn('--base "$BASE_SHA" --head "$HEAD_SHA"', block)
+                        if "--is-tidy-up" not in block:
+                            self.assertIn('--base "$BASE_SHA" --head "$HEAD_SHA"', block)
         self.assertIn("CONFIG_PATH: ${{ inputs.config_path }}", self.text)
 
     def test_permissions_are_read_only_and_the_ticket_uses_gh_api(self):
