@@ -58,7 +58,7 @@ Out of scope: product features of any adopter, release pipelines, and the measur
 - **Head.** The pull request's latest commit, named by its full 40-character hash. Example: the hash a round comment names on its first line.
 - **Base.** The default branch (`origin/main`) at the time of the round. Example: the verifier runs a reproduction there to test "predates".
 - **Predates.** A defect that already exists on the base, that the pull request did not introduce, and that it does not make reachable or worse. Example: a wrong count on `main` in a path the pull request leaves as it was.
-- **Contest.** The author's one chance to dispute a defect, only with a passing test at the head or a quoted record line. Example: the author quotes an ADR line that permits the refusal, and no release-blocking invariant breaks.
+- **Contest.** The author's one chance to dispute a defect, only with a passing test at the head or a quoted record line. Example: the author quotes an ADR line that permits the refusal, and no invariant listed in `keel.toml` breaks.
 - **Fail-before-pass.** A new test fails on the old code and passes on the new code. Example: the test commit fails, the fix commit after it passes.
 - **Flaky test.** A test that sometimes fails with no code change. Example: Bagang's E08, which failed 12 of 70 runs only under CPU load.
 - **Loaded rerun.** Running a test many times while the CPU is kept busy, to expose a flaky test. Example: 20 runs of a keep-alive test with busy loops running beside it.
@@ -219,12 +219,14 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 - A claim it can neither reproduce nor refute stays open, with the reason it could not be run. The author settles it with a committed test, or it goes to the owner before the merge. It never fades to a lower grade by default. [R2 5/5]
 - Every verdict names the command or the quoted line it rests on. [R2 5/5]
 
-**When a refutation stands** [R3 5/5]
+**When a refutation stands** [R3 5/5; CTO 2026-12-15 extends the guard to every listed invariant]
 
 - Only in one of two cases:
   1. A run at the head passes, and that run reaches the state the claim names.
-  2. A quoted record line permits the behavior, and no invariant listed as release-blocking in `keel.toml` breaks.
-- "The ticket asks for it" never refutes a claim that breaks a release-blocking invariant. Such a claim goes to the owner as a product choice before the merge.
+  2. A quoted record line permits the behavior, and no invariant listed in `keel.toml` breaks, release-blocking or not.
+- "The ticket asks for it" never refutes a claim that breaks an invariant listed in `keel.toml`, release-blocking or not. Such a claim goes to the owner as a product choice before the merge.
+- A contest by a quoted record line is upheld only under case 2.
+- `release_blocking` decides only which defects get the release-blocking label, and through that label the fail-before-pass gate of section 7.3 and the release block of section 7.4.
 - A dismissal with no run and no record is not allowed. Each refutation names its run and the step where it reaches the claimed state.
 
 **Two grades** [R4 4/5; Owner 2026-12-15]
@@ -247,6 +249,7 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 - Exemptions, from the final R5 and S4 wording:
   - A fix of a flaky test is exempt, because a flake cannot fail on demand. It passes the loaded rerun of section 7.5 instead.
   - A fix to text, such as a pull request body or hint wording, or to a duplicated rule, cites the line it changed.
+  - A fix to text that states how the code behaves also names the test that pins that behavior. The verifier runs that test at the head, and a pass refutes the claim by that run. With no such test, the fix is not shown. [CTO 2026-12-15]
 - The absolute wording of O4 ("no fix of a confirmed defect lands without its failing test committed first") failed 0/5 and is not a Keel rule. Its amended wording is an open owner call (section 11.1). [O4 0/5]
 
 **Rounds** [R6 5/5; Owner 2026-12-15]
@@ -650,7 +653,7 @@ Until `/keel:review` exists and is pinned, Keel's own pull requests are reviewed
 6. **Amended wording of O4, O6, and O8.** [O4 0/5; O6 0/5; O8 2/5]
    - O4: scope the rule to a "confirmed behavioral defect"; flaky-test fixes use the loaded rerun; text fixes cite the changed line.
    - O6: say where E06 was missed. The count of escapes seen and parked is disputed: 4 (Ada, Ben, Dana, Eli) or 5 (Chen, who counts E06). E06 was missed by the review of the pull request that introduced it, then named and parked as "predates" in #177 round 3.
-   - O8: the test-pin rule binds only text that states how the engine behaves today; a decision about future behavior names the ticket whose tests will pin it.
+   - O8: the test-pin rule for text that states how the code behaves today is in force by CTO ruling of 2026-12-15 (section 6.1). Whether a decision about future behavior names the ticket whose tests will pin it stays open.
 
 ### 11.2 Design questions this draft could not settle from the record
 
@@ -678,7 +681,7 @@ Council propositions used, with final votes:
 | O4 | 0/5 | 6.1, 11.1 (not a rule) |
 | O6 | 0/5 | 11.1 |
 | O7 | 5/5 | 3.3 |
-| O8 | 2/5 | 11.1 (not a rule) |
+| O8 | 2/5 | 6.1 (its pin rule for today's behavior, by CTO ruling), 11.1 |
 | T1 | 4/5 | 6.1, 6.4 |
 | T2 | 5/5 | 7.1 |
 | T3 | 5/5 | 6.1 |
