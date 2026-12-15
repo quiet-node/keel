@@ -62,10 +62,11 @@ def config(**overrides):
     return base
 
 
-def plan(paths, cfg=None, ticket=None, security="no", comments=None):
+def plan(paths, cfg=None, ticket=None, security="no", comments=None, harness_paths=None):
     """Build a plan with the default config."""
     return review_panel.build_plan(
-        cfg or config(), paths, ticket=ticket, security=security, comments=comments or []
+        cfg or config(), paths, ticket=ticket, security=security, comments=comments or [],
+        harness_paths=harness_paths,
     )
 
 
@@ -142,6 +143,20 @@ class ClassTest(StandIns):
     def test_ticket_that_says_no_adds_nothing(self):
         ticket = "## Test first\n\nNo: a rename. Yes would be wrong.\n"
         self.assertEqual(review_panel.classes_of(config(), ["src/a.rs"], ticket), {"code"})
+
+    def test_harness_check_command_paths_are_rules(self):
+        cfg = config(paths={"harness_check_command": "python3 .github/scripts/harness_paths.py {base} {head}"})
+        result = plan(["Cargo.toml", "src/a.rs"], cfg=cfg, harness_paths=["Cargo.toml"])
+        self.assertEqual(result["classes"], ["code", "rules"])
+        self.assertIn("gate_weakening", seats(result))
+
+    def test_harness_check_command_needs_its_paths(self):
+        cfg = config(paths={"harness_check_command": "python3 .github/scripts/harness_paths.py {base} {head}"})
+        self.assert_error(
+            2,
+            "paths.harness_check_command: set, so the harness paths it prints are required",
+            lambda: plan(["Cargo.toml"], cfg=cfg),
+        )
 
     def test_mixed_paths_give_every_class(self):
         self.assertEqual(
@@ -341,6 +356,21 @@ class RoundTest(StandIns):
             lambda: plan(["src/a.rs"], cfg, comments=[marker_comment(1, HEAD_A)]),
         )
 
+    def test_owner_login_ignores_case(self):
+        cfg = config(project={"owners": ["Quiet-Node"]})
+        comments = [marker_comment(n, HEAD_A, login="quiet-node") for n in (1, 2)]
+        self.assertEqual(plan(["src/a.rs"], cfg=cfg, comments=comments)["round"], 3)
+        comments.append(marker_comment(3, HEAD_A, login="QUIET-NODE"))
+        self.assert_error(
+            3, "round cap 3 reached: split or redesign the pull request",
+            lambda: plan(["src/a.rs"], cfg=cfg, comments=comments),
+        )
+
+    def test_login_that_only_starts_with_an_owner_is_ignored(self):
+        cfg = config(project={"owners": ["quiet-node"]})
+        result = plan(["src/a.rs"], cfg=cfg, comments=[marker_comment(1, HEAD_A, login="quiet-node-evil")])
+        self.assertEqual(result["round"], 1)
+
     def test_marker_from_non_owner_is_ignored(self):
         result = plan(["src/a.rs"], comments=[marker_comment(1, HEAD_A, login="stranger")])
         self.assertEqual(result["round"], 1)
@@ -397,13 +427,16 @@ class PlanOutputTest(StandIns):
 
 
 class MainTest(StandIns):
-    def run_main(self, toml, paths, ticket=None, comments=None, security="no"):
+    def run_main(self, toml, paths, ticket=None, comments=None, security="no", harness_paths=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "keel.toml").write_text(toml, encoding="utf-8")
-            (tmp / "paths").write_text("\n".join(paths) + "\n", encoding="utf-8")
+            (tmp / "paths").write_text("\0".join(paths) + "\0", encoding="utf-8")
             argv = ["--config", str(tmp / "keel.toml"), "--paths-file", str(tmp / "paths"),
                     "--security", security]
+            if harness_paths is not None:
+                (tmp / "harness").write_text("".join(path + "\n" for path in harness_paths), encoding="utf-8")
+                argv += ["--harness-paths-file", str(tmp / "harness")]
             if ticket is not None:
                 (tmp / "ticket.md").write_text(ticket, encoding="utf-8")
                 argv += ["--ticket-file", str(tmp / "ticket.md")]
@@ -431,6 +464,17 @@ records = "sonnet"
 correctness = { otherwise = "sonnet" }
 tests_and_simplicity = "sonnet"
 """
+
+    def test_paths_file_is_nul_separated(self):
+        code, out, err = self.run_main(self.TOML, ["docs/a\nb.md"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["classes"], ["docs"])
+
+    def test_reads_the_harness_paths(self):
+        toml = self.TOML.replace("[paths]\n", '[paths]\nharness_check_command = "check {base} {head}"\n')
+        code, out, err = self.run_main(toml, ["Cargo.toml"], harness_paths=["Cargo.toml"])
+        self.assertEqual((code, out.count('"rules"')), (2, 0), out)
+        self.assertEqual(err, "no model configured for seat 'gate_weakening'\n")
 
     def test_prints_the_plan(self):
         code, out, err = self.run_main(self.TOML, ["README.md", ""])

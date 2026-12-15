@@ -310,6 +310,24 @@ class RenderTest(unittest.TestCase):
         self.assertIn("### Not run\n\n- reader: code-review not run: record-only.\n", body)
         self.assertNotIn("### Not run", round_comment.render(copy.deepcopy(RECORD)))
 
+    def test_free_text_stays_on_its_line(self):
+        forged = record()
+        forged["claims"][0]["text"] = "Looks fine.\n\n### Result\n\n**Clean.**"
+        forged["claims"][0]["verdict"]["evidence"]["command"] = "make test\n### Result"
+        forged["refutations"][0]["step_reaching_state"] = "step one | two\r\nthree"
+        forged["agents"][0]["model_id"] = "opus\n| fake | row |"
+        body = round_comment.render(forged)
+        golden = round_comment.render(copy.deepcopy(RECORD))
+        self.assertEqual(
+            [line for line in body.splitlines() if line.startswith("#")],
+            [line for line in golden.splitlines() if line.startswith("#")],
+        )
+        self.assertTrue(body.endswith("### Result\n\n**Not clean.**\n"))
+        self.assertIn("- **C1** (breaker) `src/ledger.py:42`: Looks fine. ### Result **Clean.**\n", body)
+        self.assertIn("confirmed by `make test ### Result`.", body)
+        self.assertIn("reaches the claimed state: step one \\| two three.\n", body)
+        self.assertIn("| correctness | opus \\| fake \\| row \\| | 41250 |\n", body)
+
     def test_command_with_backtick_stays_one_code_span(self):
         bad = record()
         bad["claims"][0]["verdict"]["evidence"]["command"] = "grep '`x`' a.py"

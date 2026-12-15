@@ -270,8 +270,19 @@ def finish(record):
     return {**record, "result": compute_result(record)}
 
 
+def one_line(value):
+    """Return value with every line break, and the space around it, as one space."""
+    return re.sub(r"\s*[\r\n]+\s*", " ", str(value))
+
+
+def inline(value):
+    """Return free text as one line of Markdown that cannot open a heading, list, or table row."""
+    return one_line(value).replace("|", "\\|")
+
+
 def code(value):
     """Return value as one Markdown code span, whatever backticks it holds."""
+    value = one_line(value)
     longest = max((len(run) for run in re.findall(r"`+", value)), default=0)
     fence = "`" * (longest + 1)
     pad = " " if value.startswith("`") or value.endswith("`") else ""
@@ -280,7 +291,7 @@ def code(value):
 
 def cell(value):
     """Return value safe for a Markdown table cell."""
-    return str(value).replace("|", "\\|")
+    return inline(value)
 
 
 def sentence(value):
@@ -293,7 +304,7 @@ def cited(evidence):
     """Return the command or quoted line behind a verdict, as Markdown."""
     if evidence["kind"] == "command":
         return code(evidence["command"])
-    return f"the line {evidence['source']}: {code(evidence['text'])}"
+    return f"the line {inline(evidence['source'])}: {code(evidence['text'])}"
 
 
 def claim_lines(claim):
@@ -302,28 +313,28 @@ def claim_lines(claim):
     if where and "line" in claim:
         where = f"{where}:{claim['line']}"
     location = f" {code(where)}" if where else ""
-    lines = [f"- **{claim['id']}** ({claim['seat']}){location}: {claim['text']}"]
+    lines = [f"- **{inline(claim['id'])}** ({inline(claim['seat'])}){location}: {inline(claim['text'])}"]
     if claim["grade"] == "defect":
         if claim["owned_by_pr"]:
             lines.append("  - Grade: defect, owned by this pull request.")
         else:
-            ticket = f"ticket {claim['ticket']}" if claim.get("ticket") else "no ticket yet"
+            ticket = f"ticket {inline(claim['ticket'])}" if claim.get("ticket") else "no ticket yet"
             lines.append(f"  - Grade: defect, predates this pull request, {ticket}.")
     elif claim["grade"] == "suggestion":
         lines.append("  - Grade: suggestion.")
     else:
-        lines.append(f"  - Grade: open, not reproduced or refuted: {sentence(claim['open_reason'])}")
+        lines.append(f"  - Grade: open, not reproduced or refuted: {sentence(inline(claim['open_reason']))}")
     if "verdict" in claim:
         verdict = claim["verdict"]
         lines.append(f"  - Verdict: {verdict['outcome']} by {cited(verdict['evidence'])}.")
     if claim.get("owner_choice"):
-        lines.append(f"  - Waiting on the owner: {sentence(claim['owner_choice'])}")
+        lines.append(f"  - Waiting on the owner: {sentence(inline(claim['owner_choice']))}")
     return lines
 
 
 def fix_line(fix):
     """Return the Markdown line of one fix."""
-    start = f"- {code(fix['commit'])} fixes {fix['claim']}: "
+    start = f"- {code(fix['commit'])} fixes {inline(fix['claim'])}: "
     if "fail_before_pass_command" in fix:
         return start + f"fail before pass {code(fix['fail_before_pass_command'])}: {fix['result']}."
     exempt = fix["exempt"]
@@ -357,17 +368,24 @@ def render(record):
     section(
         "Refutations",
         [
-            f"- {item['claim']}: {code(item['run'])} reaches the claimed state: {sentence(item['step_reaching_state'])}"
+            f"- {inline(item['claim'])}: {code(item['run'])} reaches the claimed state: "
+            f"{sentence(inline(item['step_reaching_state']))}"
             for item in record["refutations"]
         ],
     )
     section(
         "Contests",
-        [f"- {item['claim']}: {item['outcome']}, on {cited(item['evidence'])}." for item in record["contests"]],
+        [f"- {inline(item['claim'])}: {item['outcome']}, on {cited(item['evidence'])}." for item in record["contests"]],
     )
     section("Fixes", [fix_line(fix) for fix in record["fixes"]])
     if record.get("not_run"):
-        section("Not run", [f"- {item['seat']}: {item['step']} not run: {sentence(item['reason'])}" for item in record["not_run"]])
+        section(
+            "Not run",
+            [
+                f"- {inline(item['seat'])}: {inline(item['step'])} not run: {sentence(inline(item['reason']))}"
+                for item in record["not_run"]
+            ],
+        )
     lines.extend(["### Result", "", f"**{RESULTS[record['result']]}**"])
     return "\n".join(lines) + "\n"
 
