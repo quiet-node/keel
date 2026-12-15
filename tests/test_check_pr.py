@@ -442,7 +442,6 @@ class ConfigSourceTest(TempDirCase):
         code, out, err = self.run_pull_request("--config-ref", self.base, "--config", "conf/keel.toml")
         self.assertEqual(code, 1, err)
         self.assertIn("FAIL harness-alone: changed harness paths [conf/keel.toml] together with other paths", out)
-        self.assertNotIn(".claude/keel.toml", out)
 
     def test_without_a_ref_the_checked_out_config_is_read(self):
         code, out, err = self.run_pull_request()

@@ -20,7 +20,7 @@ and at head; without them it is skipped.
 
 The config is `--config` (default `.claude/keel.toml`) under --repo-dir. With --config-ref REF it
 is read with `git show REF:<config>`, so a pull request cannot change the rules it is judged by;
-CI passes the base commit.
+CI passes the base commit. The config file named by --config is always a harness path.
 
 --ticket-number prints the one ticket number the body names, so a caller can fetch the issue.
 --is-tidy-up prints `true` or `false`: the ticket Type is tidy-up, or the branch prefix is the
@@ -32,6 +32,7 @@ Python 3 standard library only.
 
 import argparse
 import json
+import posixpath
 import re
 import shlex
 import subprocess
@@ -194,12 +195,13 @@ def run_harness_command(change, command):
     return [f"harness check command exited {result.returncode}" + (f": {output}" if output else "")]
 
 
-def harness_problems(change, config):
-    """Return why the pull request mixes harness paths with other paths."""
+def harness_problems(change, config, config_path=CONFIG_FILE):
+    """Return why the pull request mixes harness paths with other paths; config_path is always harness."""
     settings = config.get("paths", {})
     command = settings.get("harness_check_command")
     patterns = [] if command else settings.get("harness", [])
-    harness = [path for path in change.paths if path == CONFIG_FILE or keel_config.matches(path, patterns)]
+    config_file = posixpath.normpath(config_path)
+    harness = [path for path in change.paths if path == config_file or keel_config.matches(path, patterns)]
     other = [path for path in change.paths if path not in harness]
     problems = run_harness_command(change, command) if command else []
     if harness and other:
@@ -275,7 +277,7 @@ def format_line(name, result):
     return f"FAIL {name}: {'; '.join(result)}" if result else f"PASS {name}"
 
 
-def run_checks(title, body, branch, issue, config, change=None):
+def run_checks(title, body, branch, issue, config, change=None, config_path=CONFIG_FILE):
     """Run every check; return one line each. Without change, the checks that need git are left out."""
     numbers = ticket_numbers(body)
     results = [
@@ -286,7 +288,7 @@ def run_checks(title, body, branch, issue, config, change=None):
     if change is not None:
         results += [
             ("size", size_problems(change, config, issue)),
-            ("harness-alone", harness_problems(change, config)),
+            ("harness-alone", harness_problems(change, config, config_path)),
             ("tidy-up", tidy_up_result(change, issue, branch, config)),
         ]
     return [format_line(name, result) for name, result in results]
@@ -444,7 +446,7 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"input error: {error!r}", file=sys.stderr)
         return 2
-    lines = run_checks(title, body, branch, issue, config, change)
+    lines = run_checks(title, body, branch, issue, config, change, args.config)
     print("\n".join(lines))
     return 1 if any(line.startswith("FAIL") for line in lines) else 0
 
