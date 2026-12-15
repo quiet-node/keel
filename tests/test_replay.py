@@ -17,13 +17,6 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-try:
-    import round_comment  # noqa: F401  (ticket #10)
-except ImportError:  # #10 is not merged yet: use the test-only stand-in
-    from tests import round_comment_standin
-
-    sys.modules["round_comment"] = round_comment_standin
-
 import replay  # noqa: E402
 
 HEX_A = "a" * 40
@@ -410,6 +403,20 @@ class PlanTest(unittest.TestCase):
             corpus = replay.load_corpus(write_corpus(tmp, defects, controls))
             designs = [replay.load_design(write_design(tmp, name, ["x"])) for name in ("interim", "candidate")]
             self.assertEqual(replay.plan_count(corpus, designs, 3), 30)
+
+    def test_script_runs_as_a_command_without_path_injection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            corpus = write_corpus(root, [defect_entry("D1")], [control_entry("C1")])
+            design = write_design(root, "interim", ["x"])
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            done = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "replay.py"), "--plan", "--corpus", str(corpus),
+                 "--design", str(design), "--runs", "3"],
+                cwd=root, env=env, capture_output=True, text=True,
+            )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("6 runs", done.stdout)
 
     def test_plan_runs_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -801,8 +808,8 @@ class OutputTest(RepoCase):
         script = f"open({str(prompt)!r}, 'a').write('x'); open({str(counter)!r}, 'a').write('1')"
         design = write_design(self.work, "mutating", [sys.executable, "-c", script], {"mutating.md": "frozen\n"})
         corpus = write_corpus(self.work, [defect_entry("D1", base=self.first, head=self.first)], [])
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout):
             code = replay.main(
                 ["--corpus", str(corpus), "--design", str(design), "--runs", "3",
                  "--out-dir", str(self.out), "--repo", str(self.repo)]
@@ -810,6 +817,12 @@ class OutputTest(RepoCase):
         self.assertEqual(code, 2)
         self.assertIn("design 'mutating' is not frozen", stderr.getvalue())
         self.assertEqual(counter.read_text(), "1")
+        runs = json.loads((self.out / "runs.json").read_text())
+        self.assertEqual([(r["run"], r["status"]) for r in runs], [(1, "failed")])
+        self.assertIn("changed its frozen files during the run", runs[0]["reason"])
+        self.assertIn("## Failed runs", stdout.getvalue())
+        self.assertIn("changed its frozen files during the run", stdout.getvalue())
+        self.assertTrue((self.out / "metrics.json").exists())
 
     def test_json_written_to_out_dir(self):
         self.run_main()
