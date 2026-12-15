@@ -60,6 +60,8 @@ def ticket_ref_problems(numbers, issue, owners):
     login = author_of(issue, number)
     if login is None:
         return [f"issue #{number} could not be read"]
+    if "pull_request" in issue:
+        return [f"#{number} is a pull request, not a ticket"]
     if login.casefold() not in {owner.casefold() for owner in owners}:
         return [f"issue #{number} is written by '{login}', not an owner"]
     return []
