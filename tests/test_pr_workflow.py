@@ -85,6 +85,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^      \w+:\s*$", inputs, re.M)), 1, "config_path is the only input")
         self.assertNotIn("pull_request_target", self.text)
 
+    def test_header_comment_says_the_test_lister_runs_at_the_merge_base(self):
+        header = "\n".join(self.text.splitlines()[:8])
+        self.assertIn("merge base", header)
+        self.assertIn("base-branch history", header)
+
     def test_jobs(self):
         self.assertEqual(list(self.jobs), ["checks", "head-tests", "tidy-up"])
 
