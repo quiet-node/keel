@@ -121,6 +121,18 @@ class RecordTest(unittest.TestCase):
         bad["claims"][1]["owned_by_pr"] = "yes"
         self.assertRejected(bad, "claims[1].owned_by_pr: expected true or false, got 'yes'")
 
+    def test_claim_ids_hold_only_letters_digits_and_hyphens(self):
+        for forged in ("R1-C1**: x", "R1 C1", "R1-C1\n### Result", "R1_C1", "R1-C1|x"):
+            bad = record()
+            bad["claims"][0]["id"] = forged
+            self.assertRejected(bad, f"claims[0].id: expected letters, digits, and hyphens only, got {forged!r}")
+        good = record()
+        good["claims"][0]["id"] = "R12-C340"
+        for item in good["refutations"] + good["contests"] + good["fixes"]:
+            if item["claim"] == "C1":
+                item["claim"] = "R12-C340"
+        round_comment.check(good)
+
     def test_claim_ids_are_unique(self):
         bad = record()
         bad["claims"][1]["id"] = "C1"
