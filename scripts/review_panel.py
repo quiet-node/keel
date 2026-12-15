@@ -97,18 +97,16 @@ def flatten(groups):
     return [glob for globs in groups.values() for glob in globs]
 
 
-def classes_of(config, paths, ticket, harness_paths=()):
+def classes_of(config, paths, ticket):
     """Return the classes of a change from its paths and its ticket.
 
     Each path takes the class of the first list that names it: harness (rules,
     always including .claude/keel.toml), then tests (code), then docs; any
     other path is code. A path under
     paths.test_first, or a ticket whose Test first section starts with Yes,
-    adds test-first. A path in harness_paths, which the project's harness
-    check command printed, is rules whatever the lists say.
+    adds test-first.
     """
     globs = config.get("paths", {})
-    harness_paths = set(harness_paths)
     ordered = (
         (ALWAYS_HARNESS + globs.get("harness", []), "rules"),
         (globs.get("tests", []), "code"),
@@ -116,9 +114,6 @@ def classes_of(config, paths, ticket, harness_paths=()):
     )
     found = set()
     for path in paths:
-        if path in harness_paths:
-            found.add("rules")
-            continue
         found.add(next((name for listed, name in ordered if matches(path, listed)), "code"))
     test_first_globs = flatten(globs.get("test_first", {}))
     if any(matches(path, test_first_globs) for path in paths):
@@ -175,18 +170,17 @@ def round_of(comments, owners, cap):
     return len(heads) + 1, heads[-1] if heads else None
 
 
-def build_plan(config, paths, ticket, security, comments, harness_paths=None, harness_exit=None):
+def build_plan(config, paths, ticket, security, comments, harness_exit=None, harness_printed=None):
     """Return the plan of one review round as a JSON-ready dict.
 
-    harness_paths and harness_exit are what paths.harness_check_command
-    printed and its exit code; both are required when that command is set, so
-    a missing run never lets a harness path pass as code.
+    harness_exit is the exit code of paths.harness_check_command, and
+    harness_printed whether it printed anything; when that command is set its
+    verdict, not path matching, decides whether the change touches a harness
+    path, so a rename or a path the globs miss never passes as code.
     """
-    rules_reason = None
+    harness_rules, rules_reason = False, None
     if config.get("paths", {}).get("harness_check_command"):
-        if harness_paths is None:
-            raise PanelError(2, "paths.harness_check_command: set, so the harness paths it prints are required")
-        rules_reason = harness_check_reason(harness_paths, harness_exit)
+        harness_rules, rules_reason = harness_verdict(harness_exit, harness_printed)
     paths = [path for path in paths if path]
     if not paths:
         raise PanelError(2, "no changed paths")
@@ -197,8 +191,8 @@ def build_plan(config, paths, ticket, security, comments, harness_paths=None, ha
     number, since = round_of(
         comments, config.get("project", {}).get("owners", []), review.get("round_cap", 3)
     )
-    classes = classes_of(config, paths, ticket, harness_paths or ())
-    if rules_reason:
+    classes = classes_of(config, paths, ticket)
+    if harness_rules:
         classes.add("rules")
     risky = any(matches(path, flatten(config.get("paths", {}).get("risky", {}))) for path in paths)
     table = CANDIDATE_SEATS if panel == "candidate" else INTERIM_SEATS
@@ -236,22 +230,28 @@ def build_plan(config, paths, ticket, security, comments, harness_paths=None, ha
     return result
 
 
-def harness_check_reason(harness_paths, harness_exit):
-    """Return why the harness check forces the rules panel, or None.
+def harness_verdict(harness_exit, harness_printed):
+    """Return whether the harness check adds the rules panel, and why when it fails closed.
 
     The check exits 0 (harness paths only, or none), 1 (mixed), or 2 (could
-    not run). A run that failed, or a mixed change with no path printed, may
-    hide a harness path, so the round fails closed and reviews it as one.
+    not run), and prints every changed harness path. A printed path means the
+    change touches the harness. A run that failed, or a mixed change with no
+    path printed, may hide a harness path, so the round fails closed and
+    reviews it as one; what a failed run printed is never read.
     """
     if harness_exit is None:
         raise PanelError(2, "paths.harness_check_command: set, so its exit code is required")
     if harness_exit not in (0, 1, 2):
         raise PanelError(2, f"harness check exit code: expected 0, 1, or 2, got {harness_exit!r}")
     if harness_exit == 2:
-        return "the harness check exited 2 (could not run), so the change is treated as touching a harness path"
-    if harness_exit == 1 and not harness_paths:
-        return "the harness check exited 1 (mixed) but printed no harness path, so the change is treated as touching one"
-    return None
+        return True, "the harness check exited 2 (could not run), so the change is treated as touching a harness path"
+    if harness_printed is None:
+        raise PanelError(2, f"paths.harness_check_command: exited {harness_exit}, so the paths it printed are required")
+    if harness_printed:
+        return True, None
+    if harness_exit == 1:
+        return True, "the harness check exited 1 (mixed) but printed no harness path, so the change is treated as touching one"
+    return False, None
 
 
 def seat_entry(name, model, inputs):
@@ -305,11 +305,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Plan one round of Keel review.")
     parser.add_argument("--config", required=True, help="path of the project's keel.toml")
     parser.add_argument(
-        "--paths-file", required=True, help="changed paths, NUL-separated, as `git diff -z --name-only` prints them"
+        "--paths-file", required=True, help="changed paths, NUL-separated, as `git diff -z --no-renames --name-only` prints them"
     )
     parser.add_argument(
         "--harness-paths-file",
-        help="the harness paths paths.harness_check_command printed, NUL-separated; required when it is set",
+        help="what paths.harness_check_command printed; required when it is set and exits 0 or 1, never read when it exits 2",
     )
     parser.add_argument(
         "--harness-exit",
@@ -330,9 +330,9 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         paths = read_paths(args.paths_file)
-        harness_paths = None
-        if args.harness_paths_file:
-            harness_paths = read_paths(args.harness_paths_file)
+        harness_printed = None
+        if args.harness_paths_file and args.harness_exit != 2:
+            harness_printed = bool(read_text(args.harness_paths_file, newline=""))
         ticket = read_text(args.ticket_file) if args.ticket_file else None
         comments = []
         if args.comments_file:
@@ -340,7 +340,7 @@ def main(argv=None):
                 comments = json.loads(read_text(args.comments_file))["comments"]
             except (ValueError, KeyError, TypeError) as error:
                 raise PanelError(2, f"{args.comments_file}: expected {{\"comments\": [...]}}") from error
-        plan = build_plan(config, paths, ticket, args.security, comments, harness_paths, args.harness_exit)
+        plan = build_plan(config, paths, ticket, args.security, comments, args.harness_exit, harness_printed)
     except PanelError as error:
         print(error, file=sys.stderr)
         return error.code

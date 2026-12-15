@@ -7,10 +7,12 @@ are used as they are.
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -53,11 +55,11 @@ def config(**overrides):
     return base
 
 
-def plan(paths, cfg=None, ticket=None, security="no", comments=None, harness_paths=None, harness_exit=None):
+def plan(paths, cfg=None, ticket=None, security="no", comments=None, harness_exit=None, harness_printed=None):
     """Build a plan with the default config."""
     return review_panel.build_plan(
         cfg or config(), paths, ticket=ticket, security=security, comments=comments or [],
-        harness_paths=harness_paths, harness_exit=harness_exit,
+        harness_exit=harness_exit, harness_printed=harness_printed,
     )
 
 
@@ -130,27 +132,28 @@ class ClassTest(PanelTest):
         ticket = "## Test first\n\nNo: a rename. Yes would be wrong.\n"
         self.assertEqual(review_panel.classes_of(config(), ["src/a.rs"], ticket), {"code"})
 
-    def test_harness_check_command_paths_are_rules(self):
-        cfg = config(paths={"harness_check_command": "python3 .github/scripts/harness_paths.py {base} {head}"})
-        result = plan(["Cargo.toml", "src/a.rs"], cfg=cfg, harness_paths=["Cargo.toml"], harness_exit=1)
-        self.assertEqual(result["classes"], ["code", "rules"])
-        self.assertIn("gate_weakening", seats(result))
-        self.assertNotIn("rules_reason", result)
-
     def harness_cfg(self):
         return config(paths={"harness_check_command": "python3 .github/scripts/harness_paths.py {base} {head}"})
 
+    def test_harness_check_that_printed_a_path_adds_rules(self):
+        for code in (0, 1):
+            result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=code, harness_printed=True)
+            self.assertEqual(result["classes"], ["code", "rules"])
+            self.assertIn("gate_weakening", seats(result))
+            self.assertNotIn("rules_reason", result)
+
     def test_harness_check_that_could_not_run_adds_rules_with_reason(self):
-        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_paths=[], harness_exit=2)
-        self.assertEqual(result["classes"], ["code", "rules"])
-        self.assertIn("gate_weakening", seats(result))
-        self.assertEqual(
-            result["rules_reason"],
-            "the harness check exited 2 (could not run), so the change is treated as touching a harness path",
-        )
+        for printed in (None, False, True):
+            result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=2, harness_printed=printed)
+            self.assertEqual(result["classes"], ["code", "rules"])
+            self.assertIn("gate_weakening", seats(result))
+            self.assertEqual(
+                result["rules_reason"],
+                "the harness check exited 2 (could not run), so the change is treated as touching a harness path",
+            )
 
     def test_mixed_harness_check_with_no_paths_adds_rules_with_reason(self):
-        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_paths=[], harness_exit=1)
+        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=1, harness_printed=False)
         self.assertEqual(result["classes"], ["code", "rules"])
         self.assertEqual(
             result["rules_reason"],
@@ -158,7 +161,7 @@ class ClassTest(PanelTest):
         )
 
     def test_harness_check_with_no_harness_paths_adds_no_rules(self):
-        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_paths=[], harness_exit=0)
+        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=0, harness_printed=False)
         self.assertEqual(result["classes"], ["code"])
         self.assertNotIn("gate_weakening", seats(result))
         self.assertNotIn("rules_reason", result)
@@ -167,21 +170,21 @@ class ClassTest(PanelTest):
         self.assert_error(
             2,
             "paths.harness_check_command: set, so its exit code is required",
-            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_paths=[]),
+            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_printed=False),
         )
         self.assert_error(
             2,
             "harness check exit code: expected 0, 1, or 2, got 3",
-            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_paths=[], harness_exit=3),
+            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=3, harness_printed=False),
         )
 
-    def test_harness_check_command_needs_its_paths(self):
-        cfg = config(paths={"harness_check_command": "python3 .github/scripts/harness_paths.py {base} {head}"})
-        self.assert_error(
-            2,
-            "paths.harness_check_command: set, so the harness paths it prints are required",
-            lambda: plan(["Cargo.toml"], cfg=cfg),
-        )
+    def test_harness_check_that_ran_needs_its_output(self):
+        for code in (0, 1):
+            self.assert_error(
+                2,
+                f"paths.harness_check_command: exited {code}, so the paths it printed are required",
+                lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=code),
+            )
 
     def test_mixed_paths_give_every_class(self):
         self.assertEqual(
@@ -452,15 +455,15 @@ class PlanOutputTest(PanelTest):
 
 
 class MainTest(PanelTest):
-    def run_main(self, toml, paths, ticket=None, comments=None, security="no", harness_paths=None, harness_exit=None):
+    def run_main(self, toml, paths, ticket=None, comments=None, security="no", harness_output=None, harness_exit=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "keel.toml").write_text(toml, encoding="utf-8")
             (tmp / "paths").write_text("\0".join(paths) + "\0", encoding="utf-8")
             argv = ["--config", str(tmp / "keel.toml"), "--paths-file", str(tmp / "paths"),
                     "--security", security]
-            if harness_paths is not None:
-                (tmp / "harness").write_text("".join(path + "\0" for path in harness_paths), encoding="utf-8")
+            if harness_output is not None:
+                (tmp / "harness").write_text(harness_output, encoding="utf-8")
                 argv += ["--harness-paths-file", str(tmp / "harness")]
             if harness_exit is not None:
                 argv += ["--harness-exit", str(harness_exit)]
@@ -492,15 +495,57 @@ correctness = { otherwise = "sonnet" }
 tests_and_simplicity = "sonnet"
 """
 
+    HARNESS_TOML = TOML.replace(
+        "[paths]\n", '[paths]\nharness_check_command = "check {base} {head}"\n'
+    ).replace(
+        'correctness = { otherwise = "sonnet" }\n',
+        'correctness = { harness_or_test_first = "opus", otherwise = "sonnet" }\ngate_weakening = "opus"\n',
+    )
+
+    def harness_plan(self, paths, harness_output, harness_exit):
+        code, out, err = self.run_main(self.HARNESS_TOML, paths, harness_output=harness_output, harness_exit=harness_exit)
+        self.assertEqual((code, err), (0, ""), out)
+        return json.loads(out)
+
+    def test_harness_exit_2_ignores_what_it_printed(self):
+        result = self.harness_plan(["src/a.rs"], "::error::x\n", 2)
+        self.assertEqual(result["classes"], ["code", "rules"])
+        self.assertIn("exited 2 (could not run)", result["rules_reason"])
+
+    def test_harness_exit_2_needs_no_output_file(self):
+        result = self.harness_plan(["src/a.rs"], None, 2)
+        self.assertEqual(result["classes"], ["code", "rules"])
+        self.assertIn("exited 2 (could not run)", result["rules_reason"])
+
+    def test_renamed_harness_path_is_rules(self):
+        result = self.harness_plan(["src/notes.txt"], "CLAUDE.md\0", 1)
+        self.assertEqual(result["classes"], ["code", "rules"])
+        self.assertNotIn("rules_reason", result)
+
+    def test_lone_printed_path_without_nul_is_rules(self):
+        result = self.harness_plan(["CLAUDE.md"], "CLAUDE.md", 0)
+        self.assertEqual(result["classes"], ["docs", "rules"])
+        self.assertNotIn("rules_reason", result)
+
+    def test_empty_harness_output_with_exit_0_adds_no_rules(self):
+        result = self.harness_plan(["src/a.rs"], "", 0)
+        self.assertEqual(result["classes"], ["code"])
+        self.assertNotIn("rules_reason", result)
+
+    def test_harness_exit_0_or_1_needs_the_output_file(self):
+        code, out, err = self.run_main(self.HARNESS_TOML, ["src/a.rs"], harness_exit=1)
+        self.assertEqual((code, err), (2, "paths.harness_check_command: exited 1, so the paths it printed are required\n"))
+
+    def test_paths_file_help_asks_for_no_renames(self):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"COLUMNS": "400"}), contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            review_panel.main(["--help"])
+        self.assertIn("git diff -z --no-renames --name-only", " ".join(out.getvalue().split()))
+
     def test_paths_file_is_nul_separated(self):
         code, out, err = self.run_main(self.TOML, ["docs/a\nb.md"])
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["classes"], ["docs"])
-
-    def test_harness_paths_file_is_nul_separated(self):
-        toml = self.TOML.replace("[paths]\n", '[paths]\nharness_check_command = "check {base} {head}"\n')
-        code, out, err = self.run_main(toml, ["docs/a\nb.md"], harness_paths=["docs/a\nb.md"], harness_exit=0)
-        self.assertEqual((code, err), (2, "no model configured for seat 'gate_weakening'\n"), out)
 
     def test_path_files_without_nul_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -518,20 +563,6 @@ tests_and_simplicity = "sonnet"
             self.assertEqual(review_panel.read_paths(str(listed)), ["docs/a\rb.md", "src/c\r\nd.rs"])
             listed.write_bytes(b"")
             self.assertEqual(review_panel.read_paths(str(listed)), [])
-
-    def test_reads_the_harness_paths(self):
-        toml = self.TOML.replace("[paths]\n", '[paths]\nharness_check_command = "check {base} {head}"\n')
-        code, out, err = self.run_main(toml, ["Cargo.toml"], harness_paths=["Cargo.toml"], harness_exit=0)
-        self.assertEqual((code, out.count('"rules"')), (2, 0), out)
-        self.assertEqual(err, "no model configured for seat 'gate_weakening'\n")
-
-    def test_reads_the_harness_exit_code(self):
-        toml = self.TOML.replace("[paths]\n", '[paths]\nharness_check_command = "check {base} {head}"\n')
-        code, out, err = self.run_main(toml, ["src/a.rs"], harness_paths=[], harness_exit=0)
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(json.loads(out)["classes"], ["code"])
-        code, out, err = self.run_main(toml, ["src/a.rs"], harness_paths=[], harness_exit=2)
-        self.assertEqual((code, err), (2, "no model configured for seat 'gate_weakening'\n"), out)
 
     def test_prints_the_plan(self):
         code, out, err = self.run_main(self.TOML, ["README.md", ""])
