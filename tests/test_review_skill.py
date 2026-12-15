@@ -114,36 +114,31 @@ class SkillTest(unittest.TestCase):
         self.assertEqual(len(reads), 1)
         self.assertIn("--jq '.body | capture(", reads[0])
 
-    def test_allowed_tools_hold_no_github_write_but_the_comment(self):
+    def test_allowed_tools_only_read(self):
         fields, _ = split(SKILL)
-        tools = [tool.strip() for tool in fields["allowed-tools"].split(", ")]
-        gh = {tool for tool in tools if tool.startswith("Bash(gh ")}
         self.assertEqual(
-            gh,
-            {
-                "Bash(gh api user *)",
-                "Bash(gh repo view *)",
-                "Bash(gh pr view *)",
-                "Bash(gh issue view *)",
-                "Bash(gh pr comment * --body-file *)",
-            },
-        )
-        git = {tool for tool in tools if tool.startswith("Bash(git ")}
-        self.assertEqual(
-            git,
-            {
-                "Bash(git fetch *)",
-                "Bash(git show *)",
-                "Bash(git status *)",
+            fields["allowed-tools"].split(", "),
+            [
+                "Bash(printenv KEEL_REPLAY_OUT)",
+                "Bash(mktemp -d)",
+                "Bash(git status --porcelain)",
                 "Bash(git rev-parse *)",
-                "Bash(git rev-list *)",
-                "Bash(git cat-file *)",
-                "Bash(git diff *)",
-                "Bash(git -c core.quotePath=false diff *)",
-                "Bash(git worktree *)",
-            },
+                "Bash(git cat-file -t *)",
+                "Bash(gh repo view --json nameWithOwner,defaultBranchRef)",
+                "Bash(gh api user --jq .login)",
+                "Read",
+                "Agent",
+            ],
         )
+        self.assertIn("The skill pre-approves only commands that read and can neither write a file nor run code.", body())
         self.assertIn("never use `--edit-last` or `--delete-last`", body())
+
+    def test_paths_are_nul_separated_and_harness_checked(self):
+        text = body()
+        self.assertIn("`git -c core.quotePath=false diff -z --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`", text)
+        self.assertIn("run it in the session's checkout, never in the head's", text)
+        (block,) = command_blocks(text, "review_panel.py")
+        self.assertIn("--harness-paths-file <tmp>/harness.txt", block)
 
     def test_never_loads_what_it_reviews(self):
         text = body()
@@ -156,6 +151,7 @@ class SkillTest(unittest.TestCase):
         self.assertIn("git show <head>:<path>", text)
         self.assertIn("git diff --output=", text)
         self.assertIn("It never invokes the `/security-review` skill itself", text)
+        self.assertIn("Its prompt is `${CLAUDE_PLUGIN_ROOT}/prompts/security.md`", step(text, 6))
 
     def test_every_seat_must_answer(self):
         text = body()
@@ -235,7 +231,9 @@ class SkillTest(unittest.TestCase):
         (block,) = command_blocks(body(), "review_panel.py")
         used = set(re.findall(r"--[a-z][a-z-]*", block))
         accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_panel, ["--help"])))
-        self.assertEqual(used, {"--config", "--paths-file", "--ticket-file", "--security", "--comments-file"})
+        self.assertEqual(
+            used, {"--config", "--paths-file", "--ticket-file", "--security", "--comments-file", "--harness-paths-file"}
+        )
         self.assertLessEqual(used, accepted)
 
     def test_writing_rules(self):

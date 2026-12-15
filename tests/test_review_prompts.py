@@ -19,7 +19,7 @@ LENS_PROMPTS = (
 )
 
 # Every reviewer seat shares the reviewer rules; the verifier does not.
-REVIEWER_PROMPTS = LENS_PROMPTS + ("reader", "breaker")
+REVIEWER_PROMPTS = LENS_PROMPTS + ("reader", "breaker", "security")
 
 SHARED_BLOCK = re.compile(
     r"<!-- shared reviewer rules: start -->\n.*?<!-- shared reviewer rules: end -->", re.S
@@ -145,6 +145,7 @@ class PromptTest(unittest.TestCase):
 
     def test_each_lens_is_stated(self):
         self.assertIn("Does the change weaken a gate? Ask only this.", read("gate_weakening"))
+        self.assertIn("Ask only this: can input from outside the program reach something it must not?", read("security"))
         self.assertIn("Does the change agree with the records?", read("records"))
         self.assertIn("> {lens_text}", read("invariants_lens"))
         self.assertIn("named test that proves it", read("tests_and_simplicity"))
