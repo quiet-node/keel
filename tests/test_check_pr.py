@@ -85,14 +85,9 @@ class TempDirCase(unittest.TestCase):
         return str(path)
 
     def repo_with_config(self, toml=CONFIG_TOML):
-        """Make a git repository whose one commit holds .claude/keel.toml; return its path."""
-        repo = self.tmp / "repo"
-        repo.mkdir()
-        git(repo, "init", "-b", "main")
+        """Make a directory holding .claude/keel.toml, as a checkout does; return its path."""
         self.write("repo/.claude/keel.toml", toml)
-        git(repo, "add", ".")
-        git(repo, "commit", "-m", "base")
-        return repo
+        return self.tmp / "repo"
 
     def run_main(self, *argv):
         """Run main in process; return (exit code, stdout, stderr)."""
@@ -238,7 +233,7 @@ class TitleCheckTest(unittest.TestCase):
         for title in ("fix: count once", "feat(ops)!: x", "chore: y"):
             for pattern in patterns:
                 with self.subTest(title=title, pattern=pattern.pattern):
-                    self.assertIsNone(pattern.match(title))
+                    self.assertIsNone(pattern.fullmatch(title))
         with mock.patch.object(check_commit_title, "check_title", return_value=["title error: sentinel"]):
             self.assertIn("FAIL title: title error: sentinel", lines())
 
@@ -325,6 +320,24 @@ class OutputTest(TempDirCase):
 
 
 class ConfigSourceTest(TempDirCase):
+    @classmethod
+    def setUpClass(cls):
+        """Build one repository: the base commit has the config, the head commit adds an owner."""
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.repo = Path(tmp.name)
+        git(cls.repo, "init", "-q", "-b", "main", "--template=")
+        (cls.repo / ".claude").mkdir()
+        (cls.repo / "conf").mkdir()
+        (cls.repo / ".claude" / "keel.toml").write_text(CONFIG_TOML, encoding="utf-8")
+        (cls.repo / "conf" / "bad.toml").write_text(CONFIG_TOML + "\n[\n", encoding="utf-8")
+        git(cls.repo, "add", ".")
+        git(cls.repo, "commit", "-q", "-m", "base")
+        cls.base = git(cls.repo, "rev-parse", "HEAD")
+        head_config = CONFIG_TOML.replace('owners = ["quiet-node"]', 'owners = ["quiet-node", "stranger"]')
+        (cls.repo / ".claude" / "keel.toml").write_text(head_config, encoding="utf-8")
+        git(cls.repo, "commit", "-q", "-am", "head")
+
     def inputs(self):
         """Flags for a pull request whose ticket was written by 'stranger'."""
         return [
@@ -334,42 +347,29 @@ class ConfigSourceTest(TempDirCase):
             "--ticket-file", self.write("ticket.json", json.dumps(ticket(author="stranger"))),
         ]  # fmt: skip
 
-    def repo_where_head_adds_an_owner(self):
-        """Return (repo, base commit): the head commit adds 'stranger' to project.owners."""
-        repo = self.repo_with_config()
-        base = git(repo, "rev-parse", "HEAD")
-        (repo / ".claude" / "keel.toml").write_text(
-            CONFIG_TOML.replace('owners = ["quiet-node"]', 'owners = ["quiet-node", "stranger"]'), encoding="utf-8"
-        )
-        git(repo, "commit", "-am", "head")
-        return repo, base
-
     def test_config_read_from_base(self):
-        repo, base = self.repo_where_head_adds_an_owner()
-        code, out, _ = self.run_main("--repo-dir", str(repo), "--config-ref", base, *self.inputs())
+        code, out, _ = self.run_main("--repo-dir", str(self.repo), "--config-ref", self.base, *self.inputs())
         self.assertEqual(code, 1)
         self.assertIn("FAIL ticket-ref: issue #184 is written by 'stranger', not an owner", out)
 
     def test_without_a_ref_the_checked_out_config_is_read(self):
-        repo, _ = self.repo_where_head_adds_an_owner()
-        code, out, _ = self.run_main("--repo-dir", str(repo), *self.inputs())
+        code, out, _ = self.run_main("--repo-dir", str(self.repo), *self.inputs())
         self.assertEqual((code, out), (0, "PASS ticket-ref\nPASS branch\nPASS title\n"))
 
     def test_config_path_names_the_file_under_the_ref(self):
-        repo = self.repo_with_config()
-        base = git(repo, "rev-parse", "HEAD")
         code, out, err = self.run_main(
-            "--repo-dir", str(repo), "--config-ref", base, "--config", "conf/other.toml", *self.inputs()
+            "--repo-dir", str(self.repo), "--config-ref", self.base, "--config", "conf/other.toml", *self.inputs()
         )
         self.assertEqual((code, out), (2, ""))
         self.assertIn("conf/other.toml", err)
 
     def test_invalid_config_at_the_ref_exits_2(self):
-        repo = self.repo_with_config(CONFIG_TOML + "\nunknown = 1\n")
-        base = git(repo, "rev-parse", "HEAD")
-        code, out, err = self.run_main("--repo-dir", str(repo), "--config-ref", base, *self.inputs())
+        code, out, err = self.run_main(
+            "--repo-dir", str(self.repo), "--config-ref", self.base, "--config", "conf/bad.toml", *self.inputs()
+        )
         self.assertEqual((code, out), (2, ""))
         self.assertTrue(err.startswith("config error: "), err)
+        self.assertIn(f"{self.base}:conf/bad.toml: invalid TOML", err)
 
     def test_missing_commit_types_exits_2(self):
         repo = self.repo_with_config(CONFIG_TOML.split("[commits]")[0])
@@ -378,8 +378,7 @@ class ConfigSourceTest(TempDirCase):
         self.assertIn("commits.types", err)
 
     def test_ref_that_looks_like_an_option_is_refused(self):
-        repo = self.repo_with_config()
-        code, out, err = self.run_main("--repo-dir", str(repo), "--config-ref=--output=x", *self.inputs())
+        code, out, err = self.run_main("--repo-dir", str(self.repo), "--config-ref=--output=x", *self.inputs())
         self.assertEqual((code, out), (2, ""))
         self.assertIn("--output=x", err)
 

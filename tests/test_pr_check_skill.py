@@ -20,9 +20,9 @@ class SkillTest(unittest.TestCase):
         in_order = (
             "git branch --show-current",
             "gh repo view",
+            "check_pr.py",
             "--ticket-number",
             "gh api repos/",
-            "check_pr.py",
             "--config-ref origin/",
             "Never push",
         )
