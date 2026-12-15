@@ -28,7 +28,7 @@ def block_lines(lines, header):
 
 
 def child_keys(lines, depth):
-    """Return the mapping keys that sit exactly depth spaces deep in lines."""
+    """Return the mapping keys that sit exactly depth spaces from the left edge in lines."""
     keys = []
     for line in lines:
         found = re.match(rf"^ {{{depth}}}([\w.-]+):", line)
@@ -68,11 +68,11 @@ class WorkflowTest(unittest.TestCase):
         on = block_lines(self.lines, "on:")
         self.assertEqual(child_keys(on, 2), ["workflow_call"])
         inputs = block_lines(on, "inputs:")
-        self.assertEqual(child_keys(inputs, 2), ["config_path"])
+        self.assertEqual(child_keys(inputs, 6), ["config_path"])
         config_path = "\n".join(block_lines(inputs, "config_path:"))
         self.assertRegex(config_path, r"required:\s*false")
         self.assertRegex(config_path, r"type:\s*string")
-        self.assertRegex(config_path, r"default:\s*\.claude/keel\.toml\s*$")
+        self.assertRegex(config_path, r"(?m)default:\s*\.claude/keel\.toml\s*$")
         permissions = block_lines(self.lines, "permissions:")
         granted = dict(re.findall(r"^\s+([\w-]+):\s*(\S+)\s*$", "\n".join(permissions), re.M))
         self.assertEqual(granted, {"contents": "read", "issues": "write"})
@@ -95,7 +95,7 @@ class WorkflowTest(unittest.TestCase):
     def test_scripts_come_from_pinned_keel_checkout(self):
         self.assertRegex(self.text, r"repository:\s*\$\{\{ job\.workflow_repository \}\}")
         self.assertRegex(self.text, r"ref:\s*\$\{\{ job\.workflow_sha \}\}")
-        self.assertRegex(self.text, r"path:\s*keel\s*$")
+        self.assertRegex(self.text, r"(?m)path:\s*keel\s*$")
         script = [b for b in run_blocks(self.text) if "check_issue_body.py" in b]
         self.assertEqual(len(script), 1)
         self.assertIn("keel/scripts/check_issue_body.py", script[0])
