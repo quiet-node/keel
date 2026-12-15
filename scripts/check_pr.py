@@ -226,7 +226,10 @@ def harness_problems(change, config, config_path=CONFIG_FILE):
         """Tell whether path is harness by its own name: the config file, a glob, or a printed path."""
         return keel_config.fold(path) == config_file or keel_config.matches(path, patterns) or path in printed
 
-    behind = links.behind_harness_links(change.paths, change.link_targets, named)
+    try:
+        behind = links.behind_harness_links(change.paths, change.link_targets, named)
+    except links.TooManyNames as error:
+        return [*problems, str(error)]
     harness = [path for path in change.paths if named(path) or path in change.links or path in behind]
     other = [path for path in change.paths if path not in harness]
     if harness and other:

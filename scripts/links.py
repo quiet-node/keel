@@ -5,16 +5,19 @@ an edit of AGENTS.md changes CLAUDE.md. Both check_pr.py and review_panel.py use
 two checks agree on which paths are harness (SPEC section 4.2). Standard library only.
 """
 
-import posixpath
 import subprocess
 
 import keel_config
 
 # Linux stops after 40 links in one path lookup (MAXSYMLINKS): a name that needs more opens nothing.
 MAX_FOLLOWS = 40
-# A changed path with more names than this through links counts as harness, so links that
-# multiply names end with the safe answer instead of unbounded work.
+# The most names a path may have through links, and the most lookups one link's target may take.
+# Links that multiply names past this stop the check with an error rather than a guess.
 MAX_NAMES = 4096
+
+
+class TooManyNames(ValueError):
+    """A path has more names through links than the checks follow."""
 
 
 def git(repo_dir, args, stdin=None):
@@ -26,32 +29,40 @@ def git(repo_dir, args, stdin=None):
 
 
 def resolve(link, links):
-    """Return the repository path that opening link reaches, following links as the file system does.
+    """Return every repository path that opening link may reach, following links as the file system does.
 
-    links maps the folded path of each link in the commit to its target. Each name is looked up in
-    turn, so a folder link is followed before a later "..", and a link to a link is followed to its
-    end. Return None when a target is empty or absolute, leaves the repository, or needs more than
-    MAX_FOLLOWS links.
+    links maps the folded path of each link in the commit to the (path, target) pairs of the links
+    with that folded path. Each name is looked up in turn, so a folder link is followed before a
+    later "..", and a link to a link is followed to its end. A name that equals a link's name only in
+    another case or normal form, or only after replacement decoding, may open that link or a folder,
+    so both ways are followed. A way ends unreached when a target is empty or absolute, leaves the
+    repository, or needs more than MAX_FOLLOWS links. Raise TooManyNames after MAX_NAMES lookups.
     """
-    done, pending, follows = [], link.split("/"), 0
-    while pending:
-        part = pending.pop(0)
+    reached, ways, lookups = set(), [((), tuple(link.split("/")), 0)], 0
+    while ways:
+        done, pending, follows = ways.pop()
+        if not pending:
+            reached.add("/".join(done) or ".")
+            continue
+        lookups += 1
+        if lookups > MAX_NAMES:
+            raise TooManyNames(f"{link}: more than {MAX_NAMES} lookups through symbolic links")
+        part, rest = pending[0], pending[1:]
         if part in ("", "."):
-            continue
-        if part == "..":
-            if not done:
-                return None
-            done.pop()
-            continue
-        done.append(part)
-        target = links.get(keel_config.fold("/".join(done)))
-        if target is not None:
-            follows += 1
-            if follows > MAX_FOLLOWS or not target or target.startswith("/"):
-                return None
-            done.pop()
-            pending = target.split("/") + pending
-    return "/".join(done) or "."
+            ways.append((done, rest, follows))
+        elif part == "..":
+            if done:
+                ways.append((done[:-1], rest, follows))
+        else:
+            path = "/".join((*done, part))
+            found = links.get(keel_config.fold(path), [])
+            if all(name != path for name, _ in found) or "\ufffd" in path:
+                ways.append(((*done, part), rest, follows))
+            if follows < MAX_FOLLOWS:
+                for _, target in found:
+                    if target and not target.startswith("/"):
+                        ways.append((done, tuple(target.split("/")) + rest, follows + 1))
+    return reached
 
 
 def link_targets(repo_dir, rev):
@@ -76,9 +87,9 @@ def link_targets(repo_dir, rev):
     for link, _ in links:
         header, batch = batch.split(b"\n", 1)
         size = int(header.split(b" ")[2])
-        targets[keel_config.fold(link)] = batch[:size].decode("utf-8", "replace")
+        targets.setdefault(keel_config.fold(link), []).append((link, batch[:size].decode("utf-8", "replace")))
         batch = batch[size + 1:]
-    return {(link, resolved) for link, _ in links if (resolved := resolve(link, targets)) is not None}
+    return {(link, reached) for link, _ in links for reached in resolve(link, targets)}
 
 
 def alias(path, link, target):
@@ -96,7 +107,7 @@ def alias(path, link, target):
 def has_harness_name(path, pairs, is_harness):
     """Return whether is_harness says a name of path through at most MAX_FOLLOWS links is harness.
 
-    A path with more than MAX_NAMES such names counts as harness.
+    Raise TooManyNames when path has more than MAX_NAMES such names.
     """
     seen, names = set(), {path}
     for follows in range(MAX_FOLLOWS + 1):
@@ -104,17 +115,30 @@ def has_harness_name(path, pairs, is_harness):
         if not names:
             return False
         seen |= names
-        if len(seen) > MAX_NAMES or any(is_harness(name) for name in names):
+        if len(seen) > MAX_NAMES:
+            raise TooManyNames(f"{path}: more than {MAX_NAMES} names through symbolic links")
+        if any(is_harness(name) for name in names):
             return True
         if follows < MAX_FOLLOWS:
             names = {found for name in names for link, target in pairs if (found := alias(name, link, target)) is not None}
     return False
 
 
-def behind_harness_links(paths, pairs, is_harness):
-    """Return the paths with a name through links that is_harness says is harness.
+def behind(path, pairs, harness_links):
+    """Return whether path is at or under the target of a link in harness_links."""
+    return any(link in harness_links and alias(path, link, target) is not None for link, target in pairs)
 
-    With .github -> ci, the path ci/workflows/x.yml is .github/workflows/x.yml through the link. Names
-    chain: with ci/workflows -> ../wf as well, wf/x.yml is also .github/workflows/x.yml.
+
+def behind_harness_links(paths, pairs, is_harness):
+    """Return the paths that is_harness makes harness through links.
+
+    A path is harness when one of its names through links is harness: with .github -> ci, the path
+    ci/workflows/x.yml is .github/workflows/x.yml. It is also harness when it is at or under the
+    target of a harness link, whatever its longer names match: a link with a harness name, or a link
+    at or under the target of a harness link. With hooks/lib -> ../scripts/lib and the glob hooks/*,
+    scripts/lib/x.sh is harness. Raise TooManyNames when a path has more than MAX_NAMES names.
     """
-    return {path for path in paths if has_harness_name(path, pairs, is_harness)}
+    harness_links = {link for link, _ in pairs if has_harness_name(link, pairs, is_harness)}
+    while grown := {link for link, _ in pairs if link not in harness_links and behind(link, pairs, harness_links)}:
+        harness_links |= grown
+    return {path for path in paths if has_harness_name(path, pairs, is_harness) or behind(path, pairs, harness_links)}
