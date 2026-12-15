@@ -1,7 +1,7 @@
 ---
 name: review
 description: Run one round of Keel review on a pull request and post the round comment, or in record-only mode write the round record to a file and post nothing.
-allowed-tools: Bash(python3 *), Bash(printenv *), Bash(mktemp *), Bash(git fetch *), Bash(git show *), Bash(git rev-parse *), Bash(git cat-file *), Bash(git diff *), Bash(git -c core.quotePath=false diff *), Bash(git worktree *), Bash(gh repo view *), Bash(gh pr view *), Bash(gh issue view *), Bash(gh pr comment *), Read, Write, Agent
+allowed-tools: Bash(python3 *), Bash(printenv *), Bash(mktemp *), Bash(git fetch *), Bash(git show *), Bash(git status *), Bash(git rev-parse *), Bash(git rev-list *), Bash(git cat-file *), Bash(git diff *), Bash(git -c core.quotePath=false diff *), Bash(git worktree *), Bash(gh api user *), Bash(gh repo view *), Bash(gh pr view *), Bash(gh issue view *), Bash(gh pr comment * --body-file *), Read, Write, Agent
 ---
 
 Run one round of Keel review. Decide the mode first, then work in these steps, in order.
@@ -14,12 +14,12 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
 - Record-only mode runs in the head checkout, so the head's own `CLAUDE.md` and `.claude/` load into the session and its agents. A replay result is read with that limit in mind.
 
 1. **Read the config and the ticket.** Run `mktemp -d` and note the folder it prints as `<tmp>`. It is outside the repository. Every config value below comes from `<tmp>/keel.toml`, the config as it stands on the default branch, never the copy the pull request may change.
-   - Lead mode: run `gh repo view --json nameWithOwner,defaultBranchRef`; `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. `git rev-parse --abbrev-ref HEAD` must print `<default>`: the session runs from a checkout of the default branch. If it prints anything else, tell the owner and stop. Run `git fetch origin <default>` and `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`.
-   - Lead mode, then: run `gh pr view <n> --repo <repo> --json headRefOid,baseRefName,author,body`. The ticket `<t>` is the issue the body names with `Closes #<t>` or `Part of #<t>`. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `<head>` is `headRefOid`, and `git cat-file -t <head>` must print `commit`. `<base>` is `git rev-parse origin/<baseRefName>`. Never use the pull request's `baseRefOid`: it can lag behind the base branch.
+   - Lead mode: run `gh repo view --json nameWithOwner,defaultBranchRef`; `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. Run `git fetch origin <default>`. The session runs from a clean checkout of the default branch: `git rev-parse --abbrev-ref HEAD` must print `<default>`, `git rev-parse HEAD` must equal `git rev-parse origin/<default>`, and `git status --porcelain` must print nothing. If any check fails, tell the owner and stop. Then `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`.
+   - Lead mode, then: `gh api user --jq .login` must print a login in `project.owners`, because only an owner's round comment counts; otherwise tell the owner and stop. Run `gh pr view <n> --repo <repo> --json headRefOid,baseRefName,author --jq '[.headRefOid, .baseRefName, .author.login] | @tsv'` for `<head>`, `<baseRefName>`, and `<author>`. Take the ticket number alone, without reading the body: `gh pr view <n> --repo <repo> --json body --jq '.body | capture("(?:Closes|Part of) #(?<t>[0-9]+)") | .t'` prints `<t>`. If it prints nothing, tell the owner the pull request names no ticket, and stop. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `git cat-file -t <head>` must print `commit`. `<base>` is `git rev-parse origin/<baseRefName>`. Never use the pull request's `baseRefOid`: it can lag behind the base branch.
    - Record-only mode: `<base>` is `KEEL_REPLAY_BASE` and `<head>` is `KEEL_REPLAY_HEAD`. The config is the file at `KEEL_REPLAY_CONFIG` when that variable is set (a replay design selects its panel this way): copy it to `<tmp>/keel.toml`. Otherwise run `git show origin/HEAD:.claude/keel.toml > <tmp>/keel.toml`. `<repo>` is `project.repo` from the config.
    - Take `<base>` and `<head>` as full 40-character lowercase hashes: `git rev-parse <base>` and `git rev-parse <head>`.
 
-2. **Write the inputs.** Write these to `<tmp>`. The lead never reads the diff, the pull request body beyond the ticket number, or the comments beyond what a step names: only the agents read the change.
+2. **Write the inputs.** Write these to `<tmp>`. The lead never reads the diff, the pull request body, or a comment beyond what a step names: only the agents read the change.
    - the diff: `git diff --output=<tmp>/diff.patch <base>...<head>`.
    - the changed paths, one per line: `git -c core.quotePath=false diff --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`.
    - the ticket body: in lead mode `gh issue view <t> --repo <repo> --json body --jq .body > <tmp>/ticket.md`. In record-only mode, use the file at `KEEL_REPLAY_TICKET` as it is. Call the ticket file `<ticket file>`.
@@ -35,17 +35,26 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
 
    Exit 0 prints the plan as JSON: `round`, `scope`, `since` in rounds 2 and 3, `classes`, `panel`, `seats`, and `security_review` when planned. Exit 2: show the message to the owner and stop. Exit 3: the round cap is reached. Tell the owner the pull request is split or redesigned, and stop.
 
-   After exit 0, take the checkout at the head as `<dir>`: in record-only mode the working directory; in lead mode `git worktree add --detach <tmp>/head <head>`.
+   After exit 0, take the checkout at the head as `<dir>`: in record-only mode the working directory; in lead mode `git worktree add --detach <tmp>/head <head>`. In rounds 2 and 3, list the fix commits with `git rev-list --reverse <since>..<head>`.
 
 4. **Start the reviewers.** For every seat of the plan except `verifier`, start one fresh agent: Agent tool, `subagent_type: general-purpose`, and `model` set explicitly to that seat's `model` in the plan, never a fork and never an inherited model: an agent started without `model` can inherit the lead's. Start them all in one message so they run in parallel, and wait for every result. Each prompt is the file at the seat's `prompt` path under `${CLAUDE_PLUGIN_ROOT}`, with every `{field}` filled:
    - `{n}`: the pull request number. In record-only mode: `none`.
-   - `{repo}`: `<repo>`. `{seat}`: the seat name. `{dir}`: `<dir>`. `{head}` and `{base}`: the full hashes. `{diff_file}`: `<tmp>/diff.patch`.
+   - `{repo}`: `<repo>`.
+   - `{seat}`: the seat name.
+   - `{dir}`: `<dir>`.
+   - `{head}`: the full head hash.
+   - `{base}`: the full base hash.
+   - `{diff_file}`: `<tmp>/diff.patch`.
    - `{ticket}`: `#<t>` in lead mode; the path of `<ticket file>` in record-only mode.
-   - `{scope}` and `{since}`: the plan's `scope` and `since`. In round 1, `{since}` is `none: round 1`.
+   - `{scope}`: the plan's `scope`.
+   - `{since}`: the plan's `since`. In round 1: `none: round 1`.
    - `{lens_text}`: the seat's `lens_text` in the plan.
-   - `{records}`: the config's `records` list. `{single_source_rules}`: `review.single_source_rules`. `{invariants}`: the config's `invariants` list, each with its id, its text, and whether it is release-blocking.
+   - `{records}`: the config's `records` list.
+   - `{single_source_rules}`: `review.single_source_rules`.
+   - `{invariants}`: the config's `invariants` list, each with its id, its text, and whether it is release-blocking.
    - `{breaker_invariants}`: each id in `review.breaker_invariants`, with its text and whether it is release-blocking, from the config's `invariants` list.
    - `{mutation_survivors}`: when the seat's `inputs` list it, run `commands.mutation` in `<dir>` with `{diff_file}` replaced by the diff file path, and pass its output as advisory input. If the command is denied or fails, pass `none:` and the reason. Otherwise `none`.
+   - `{claims}`: the verifier's field, filled in step 7.
 
    In record-only mode, add this line to every prompt, the verifier's included: `This round has no pull request: {n} is none. Skip every gh command in this prompt, read the ticket from the file {ticket}, and treat the pull request body as empty.` Add one last line to every prompt: `End your answer with one line: Model ID: <your exact model ID>.`
 
@@ -55,22 +64,24 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
 
 5. **Never load what is under review.** Never let a reviewer or the verifier load a skill, agent, or prompt under review. In lead mode the session runs from a checkout of the default branch, never from `<dir>`. Every agent reads the change from the diff file and from `git show <head>:<path>`, and uses `<dir>` only to run commands.
 
-6. **Run the security step.** When the plan holds `security_review`, start one more fresh agent the same way: `subagent_type: general-purpose`, `model: opus`, never a fork. Its prompt asks for the review that `/security-review` makes, of exactly the change in the diff file: read `<tmp>/diff.patch` and `git show <head>:<path>`, work in `<dir>`, never change the branch, never load a skill, agent, or prompt the change adds or changes, and return each finding with its file, line, and how to reproduce it, then the Model ID line. It never invokes the `/security-review` skill itself: that skill reads the diff of the session's own checkout, which in lead mode is the default branch, so it would review nothing. Each finding becomes a claim for the verifier, with seat `security`.
+6. **Run the security step.** When the plan holds `security_review`, start one more fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. Its prompt asks for the review that `/security-review` makes, of exactly the change in the diff file: read `<tmp>/diff.patch` and `git show <head>:<path>`, work in `<dir>`, never change the branch, never load a skill, agent, or prompt the change adds or changes, and answer `No claims.` or each finding in the claim format of the reviewer prompts, grade included, then the Model ID line. It never invokes the `/security-review` skill itself: that skill reads the diff of the session's own checkout, which in lead mode is the default branch, so it would review nothing. The security agent must answer like every planned seat: on an error or any other answer, start it again once with `model: opus`, then stop the round. Each finding becomes a claim for the verifier, with seat `security`.
 
-7. **Start the verifier.** Start one more fresh agent the same way, with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/prompts/verifier.md`, its fields filled as in step 4. Its Model ID line comes after the JSON answer. `{claims}` holds:
-   - every claim of every reviewer and of the security step, whatever grade, copied whole and numbered C1, C2, and so on across all reviewers, each with its seat;
-   - in rounds 2 and 3, every claim the last round left unsettled, with its old id: an owned defect still confirmed, a claim graded open, a claim waiting on an owner choice, and a confirmed defect that predates the pull request with no ticket. Take them only from the round comment that `review_panel.py` counted: the last comment by a listed owner whose first line is the round marker with head `since`. Prefix an id with the round that found it, such as `R1-C2`, unless it already has a prefix;
-   - in lead mode, every contest: a comment by the pull request's `author` whose first line is `Contest <id>:`, with a test command or a quoted record line. Only the first contest of each claim id counts, and none for a claim that an earlier round comment already lists under Contests.
+7. **Start the verifier.** Start one more fresh agent: Agent tool, `subagent_type: general-purpose`, with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/prompts/verifier.md`, never a fork, its fields filled as in step 4. Its Model ID line comes after the JSON answer. `{claims}` holds:
+   - every claim of every reviewer and of the security step, whatever grade, copied whole and numbered R<round>-C1, R<round>-C2, and so on across all reviewers, such as `R2-C1` in round 2, each with its seat. Ids are unique across the pull request, so a contest, a decision, or a ticket names one claim in any round;
+   - in rounds 2 and 3, every claim the last round left unsettled, with its old id: an owned defect still confirmed, a claim graded open, a claim waiting on an owner choice, a confirmed defect that predates the pull request with no ticket, and a claim whose fix has result `fail`. Take them only from the round comment that `review_panel.py` counted: the last comment by a listed owner whose first line is the round marker with head `since`;
+   - with each carried claim, the owner's decision or its ticket number when one was given: a comment by a listed owner whose first line is `Decision <id>:` or `Ticket <id>: #<number>`;
+   - in rounds 2 and 3, the fix commits listed in step 3;
+   - in lead mode, every contest: a comment by `<author>` whose first line is `Contest <id>:`, with a test command or a quoted record line. Only the first contest of each claim id counts, and none for a claim that an earlier round comment already lists under Contests.
 
-8. **Build the record.** Before the draft, check the verifier's answer: its `claims` must hold every id you sent in `{claims}`, once each. If the answer is `Empty diff:`, is not JSON, or misses an id, start a fresh verifier with the same model, the same fields, and only the missing claims, and add its answer to the first. If an id is still missing, stop the round and tell the owner.
+8. **Build the record.** Check the verifier's answer: its `claims` must hold every id you sent in `{claims}`, once each, and in rounds 2 and 3 its `fixes` must hold an entry for each fix commit listed in step 3. If the answer is `Empty diff:`, is not JSON, or misses an id or a fix commit, start a fresh verifier with the same model, the same fields, and only what is missing, and add its answer to the first. If something is still missing, stop the round and tell the owner.
 
-   Write a draft to `<tmp>/draft.json`: the verifier's four lists (`claims`, `refutations`, `contests`, `fixes`) as it returned them, without its Model ID line, plus `round` from the plan, `round_cap`, `head` as the full lowercase `<head>`, `classes` and `panel` from the plan, and `agents`. `agents` has one entry for each planned seat, for the security agent when it ran, and for the verifier, each verifier when there were two: its `seat`, its `model_id` from its Model ID line, and its `tokens`, the total tokens the Agent result reports for it. Then check the draft with round_comment.py finish:
+   Write a draft to `<tmp>/draft.json`: the verifier's four lists (`claims`, `refutations`, `contests`, `fixes`) as it returned them, without its Model ID line, plus `round` from the plan, `round_cap` (`review.round_cap` from `<tmp>/keel.toml`, or 3 when absent), `head` as the full lowercase `<head>`, `classes` and `panel` from the plan, and `agents`. `agents` has one entry for every agent started this round: each planned seat, the security agent whenever the plan holds `security_review`, every verifier, and every agent started again after a failure. Each entry holds its `seat`, its `model_id` from its Model ID line, and its `tokens`, the total tokens the Agent result reports for it. Then check the draft with round_comment.py finish:
 
    ```
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/round_comment.py" finish <tmp>/draft.json --out <record>
    ```
 
-   `<record>` is the path `KEEL_REPLAY_OUT` holds in record-only mode, and `<tmp>/record.json` in lead mode. Exit 0 writes the record with its `result`. Exit 1 names the field. The lead fixes only the fields the lead wrote: `round`, `round_cap`, `head`, `classes`, `panel`, and `agents`. When the field is in the verifier's lists, start a fresh verifier with the same claims and the error, and use its answer whole. Never edit a verdict, a refutation, a contest, or a fix, and never drop a field or a claim to make it pass.
+   `<record>` is the path `KEEL_REPLAY_OUT` holds in record-only mode, and `<tmp>/record.json` in lead mode. Exit 0 writes the record with its `result`. Exit 1 names the field. The lead fixes only the fields the lead wrote: `round`, `round_cap`, `head`, `classes`, `panel`, and `agents`. When the field is in the verifier's lists, start a fresh verifier with the same claims and the error, check its answer as in the first paragraph of this step, then use it whole. Never edit a verdict, a refutation, a contest, or a fix, and never drop a field or a claim to make it pass.
 
 9. **Post the comment, in lead mode only.** Render the record with round_comment.py render:
 
@@ -78,10 +89,10 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/round_comment.py" render <tmp>/record.json > <tmp>/round.md
    ```
 
-   Check that the head has not moved: `gh pr view <n> --repo <repo> --json headRefOid --jq .headRefOid` still prints `<head>`. If it moved, post nothing, run `git worktree remove --force <dir>`, and start the round again. Post with `gh pr comment <n> --repo <repo> --body-file <tmp>/round.md`; never pass the comment as inline text. Then run `git worktree remove --force <dir>`. In record-only mode, finish has written the record to `KEEL_REPLAY_OUT`: stop there.
+   Check that the head has not moved: `gh pr view <n> --repo <repo> --json headRefOid --jq .headRefOid` still prints `<head>`. If it moved, post nothing, run `git worktree remove --force <dir>`, and start the round again. Post with `gh pr comment <n> --repo <repo> --body-file <tmp>/round.md`; never pass the comment as inline text, and never use `--edit-last` or `--delete-last`. Then run `git worktree remove --force <dir>`. In record-only mode, finish has written the record to `KEEL_REPLAY_OUT`: stop there.
 
 10. **Say what the result means.** Read `result` from the record and tell the owner the next step:
     - `clean`: no owned defect is open and every other defect has its ticket. It counts for `<head>` only: any later push needs a new round, except a push that only merges the default branch with no conflict.
-    - `not_clean`: the author fixes each owned defect, with its reproduction committed as a failing test before the fix. Each open claim is settled by a committed test or by the owner, and each predating defect gets a ticket. The next round reads the fix commits.
+    - `not_clean`: the author fixes each owned defect, with its reproduction committed as a failing test before the fix. Each open claim is settled by a committed test or by the owner, and each predating defect gets a ticket, recorded by an owner comment whose first line is `Ticket <id>: #<number>`. The author may contest one defect once, with a comment whose first line is `Contest <id>:` followed by a test command that passes at the head or a quoted record line. The next round reads the fix commits.
     - `split_or_redesign`: an owned defect is still open at the round cap. The pull request is split or redesigned.
-    - `waiting_on_owner`: put each `owner_choice` question to the owner and wait for the decision.
+    - `waiting_on_owner`: put each `owner_choice` question to the owner and wait for the decision. The owner answers with a comment whose first line is `Decision <id>:`, and the next round carries it to the verifier.

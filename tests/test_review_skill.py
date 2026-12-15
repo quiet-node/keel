@@ -1,4 +1,7 @@
-"""Structural tests for skills/review/SKILL.md: the steps of /keel:review, in order, and its record-only mode."""
+"""Structural tests for skills/review/SKILL.md: the steps of /keel:review, in order, and its record-only mode.
+
+These pin the rules the skill states; the replay of ticket #11 measures whether an agent follows them.
+"""
 
 import contextlib
 import io
@@ -11,24 +14,31 @@ from .frontmatter import split
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "review" / "SKILL.md"
+PROMPTS = ROOT / "prompts"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import review_panel  # noqa: E402
 import round_comment  # noqa: E402
-
-PROMPTS = ROOT / "prompts"
 
 STEPS_IN_ORDER = (
     "keel.toml",
     "review_panel.py",
     "`model` set explicitly to that seat's `model` in the plan, never a fork and never an inherited model",
     "When the plan holds `security_review`",
-    "prompts/verifier.md",
-    "round_comment.py\" finish",
+    "`subagent_type: general-purpose`, `model: opus`, never a fork",
+    "with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/prompts/verifier.md`, never a fork",
+    'round_comment.py" finish',
     "Post the comment, in lead mode only",
-    "round_comment.py\" render",
+    'round_comment.py" render',
     "gh pr comment",
 )
+
+BANNED = re.compile(r"[–—]|blocker|should.fix|bagang|ADR-|money", re.I)
+
+
+def body():
+    """Return the body of SKILL.md, without its frontmatter."""
+    return split(SKILL)[1]
 
 
 def help_text(module, argv):
@@ -39,98 +49,166 @@ def help_text(module, argv):
     return out.getvalue()
 
 
-def panel_flags():
-    """Return every --flag the parser of review_panel.py accepts, from its help text."""
-    return set(re.findall(r"--[a-z][a-z-]*", help_text(review_panel, ["--help"])))
+def command_blocks(text, script):
+    """Return the fenced code blocks of text that run script."""
+    return [block for block in re.findall(r"```[^\n]*\n(.*?)```", text, re.S) if script in block]
 
 
-def command_blocks(body, script):
-    """Return the fenced code blocks of body that run script."""
-    return [block for block in re.findall(r"```[^\n]*\n(.*?)```", body, re.S) if script in block]
+def step(text, number):
+    """Return the text of numbered step `number` of SKILL.md."""
+    found = re.search(rf"^{number}\. .*?(?=^{number + 1}\. |\Z)", text, re.S | re.M)
+    return found.group(0)
 
 
 class SkillTest(unittest.TestCase):
     def test_steps_present(self):
-        fields, body = split(SKILL)
+        fields, text = split(SKILL)
         self.assertEqual(fields["name"], "review")
         self.assertTrue(fields["description"])
         last = -1
         for needle in STEPS_IN_ORDER:
             with self.subTest(step=needle):
-                position = body.find(needle, last + 1)
+                position = text.find(needle, last + 1)
                 self.assertGreater(position, last, f"{needle!r} missing or out of order")
                 last = position
 
     def test_record_only_mode_documented(self):
-        _, body = split(SKILL)
-        for needle in ("KEEL_REPLAY_OUT", "KEEL_REPLAY_BASE", "KEEL_REPLAY_HEAD", "KEEL_REPLAY_TICKET"):
-            with self.subTest(variable=needle):
-                self.assertIn(needle, body)
-        self.assertRegex(body, r"(?i)posts nothing")
-        self.assertRegex(body, r"(?i)calls no GitHub write command")
-        self.assertIn("`<record>` is the path `KEEL_REPLAY_OUT` holds in record-only mode", body)
-        self.assertIn("In record-only mode, add this line to every prompt, the verifier's included", body)
+        text = body()
+        for line in (
+            "- Lead mode: it prints nothing.",
+            "- Record-only mode: it prints a path.",
+            "Record-only mode: `<base>` is `KEEL_REPLAY_BASE` and `<head>` is `KEEL_REPLAY_HEAD`.",
+            "the ticket is the file at `KEEL_REPLAY_TICKET`",
+            "The config is the file at `KEEL_REPLAY_CONFIG` when that variable is set",
+            "**The record-only rule: the skill writes the validated record to `KEEL_REPLAY_OUT`, posts nothing, "
+            "and calls no GitHub write command.**",
+            "`<record>` is the path `KEEL_REPLAY_OUT` holds in record-only mode",
+            "- `{n}`: the pull request number. In record-only mode: `none`.",
+            "In record-only mode, add this line to every prompt, the verifier's included: `This round has no pull "
+            "request: {n} is none. Skip every gh command in this prompt, read the ticket from the file {ticket}, "
+            "and treat the pull request body as empty.`",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, text)
 
     def test_config_comes_from_the_default_branch(self):
-        _, body = split(SKILL)
-        self.assertIn("git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml", body)
-        self.assertIn("`git rev-parse --abbrev-ref HEAD` must print `<default>`", body)
-        (block,) = command_blocks(body, "review_panel.py")
+        text = body()
+        self.assertIn("git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml", text)
+        self.assertIn("Otherwise run `git show origin/HEAD:.claude/keel.toml > <tmp>/keel.toml`.", text)
+        self.assertIn("`git rev-parse --abbrev-ref HEAD` must print `<default>`", text)
+        self.assertIn("`git rev-parse HEAD` must equal `git rev-parse origin/<default>`", text)
+        self.assertIn("`git status --porcelain` must print nothing", text)
+        (block,) = command_blocks(text, "review_panel.py")
         self.assertIn("--config <tmp>/keel.toml", block)
+
+    def test_lead_reads_no_pull_request_text(self):
+        text = body()
+        self.assertIn("`gh api user --jq .login` must print a login in `project.owners`", text)
+        self.assertIn("Take the ticket number alone, without reading the body", text)
+        reads = [command for command in re.findall(r"`(gh pr view [^`]*)`", text) if re.search(r"--json \S*\bbody\b", command)]
+        self.assertEqual(len(reads), 1)
+        self.assertIn("--jq '.body | capture(", reads[0])
 
     def test_allowed_tools_hold_no_github_write_but_the_comment(self):
         fields, _ = split(SKILL)
         tools = [tool.strip() for tool in fields["allowed-tools"].split(", ")]
-        self.assertNotIn("Bash(gh *)", tools)
-        self.assertNotIn("Bash(git *)", tools)
         gh = {tool for tool in tools if tool.startswith("Bash(gh ")}
-        self.assertEqual(gh, {"Bash(gh repo view *)", "Bash(gh pr view *)", "Bash(gh issue view *)", "Bash(gh pr comment *)"})
-        self.assertFalse([tool for tool in tools if "push" in tool])
+        self.assertEqual(
+            gh,
+            {
+                "Bash(gh api user *)",
+                "Bash(gh repo view *)",
+                "Bash(gh pr view *)",
+                "Bash(gh issue view *)",
+                "Bash(gh pr comment * --body-file *)",
+            },
+        )
+        git = {tool for tool in tools if tool.startswith("Bash(git ")}
+        self.assertEqual(
+            git,
+            {
+                "Bash(git fetch *)",
+                "Bash(git show *)",
+                "Bash(git status *)",
+                "Bash(git rev-parse *)",
+                "Bash(git rev-list *)",
+                "Bash(git cat-file *)",
+                "Bash(git diff *)",
+                "Bash(git -c core.quotePath=false diff *)",
+                "Bash(git worktree *)",
+            },
+        )
+        self.assertIn("never use `--edit-last` or `--delete-last`", body())
 
-    def test_every_seat_and_claim_is_accounted_for(self):
-        _, body = split(SKILL)
-        self.assertIn("Never count a failed seat as a seat with no claims.", body)
-        self.assertIn("its `claims` must hold every id you sent in `{claims}`, once each", body)
-        self.assertIn("`agents` has one entry for each planned seat", body)
-        self.assertIn("Never edit a verdict, a refutation, a contest, or a fix", body)
+    def test_never_loads_what_it_reviews(self):
+        text = body()
+        self.assertIn("Never let a reviewer or the verifier load a skill, agent, or prompt under review.", text)
+        self.assertIn("In lead mode the session runs from a checkout of the default branch, never from `<dir>`.", text)
+        self.assertIn("git show <head>:<path>", text)
+        self.assertIn("git diff --output=", text)
+        self.assertIn("It never invokes the `/security-review` skill itself", text)
+
+    def test_every_seat_must_answer(self):
+        text = body()
+        self.assertIn("start it again once, fresh, with the same model. If it fails again, stop the round", text)
+        self.assertIn("Never count a failed seat as a seat with no claims.", text)
+        self.assertIn("The security agent must answer like every planned seat", step(text, 6))
+        self.assertIn("the security agent whenever the plan holds `security_review`", text)
+        self.assertIn("`agents` has one entry for every agent started this round", text)
+
+    def test_verifier_gets_every_claim(self):
+        text = body()
+        verifier = step(text, 7)
+        for phrase in (
+            "every claim of every reviewer and of the security step, whatever grade",
+            "numbered R<round>-C1, R<round>-C2",
+            "every claim the last round left unsettled, with its old id: an owned defect still confirmed, a claim "
+            "graded open, a claim waiting on an owner choice, a confirmed defect that predates the pull request with "
+            "no ticket, and a claim whose fix has result `fail`",
+            "Take them only from the round comment that `review_panel.py` counted",
+            "`Decision <id>:` or `Ticket <id>: #<number>`",
+            "the fix commits listed in step 3",
+            "a comment by `<author>` whose first line is `Contest <id>:`",
+            "Only the first contest of each claim id counts",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, verifier)
+        self.assertIn("Never pass one reviewer's output to another.", text)
+
+    def test_lead_never_judges_a_claim(self):
+        record = step(body(), 8)
+        self.assertIn("its `claims` must hold every id you sent in `{claims}`, once each", record)
+        self.assertIn("its `fixes` must hold an entry for each fix commit listed in step 3", record)
+        self.assertIn("If something is still missing, stop the round and tell the owner.", record)
+        self.assertIn("check its answer as in the first paragraph of this step, then use it whole", record)
+        self.assertIn("Never edit a verdict, a refutation, a contest, or a fix", record)
+        self.assertIn("`round_cap` (`review.round_cap` from `<tmp>/keel.toml`, or 3 when absent)", record)
+
+    def test_owner_learns_the_comment_forms(self):
+        result = step(body(), 10)
+        for form in ("`Contest <id>:`", "`Decision <id>:`", "`Ticket <id>: #<number>`"):
+            with self.subTest(form=form):
+                self.assertIn(form, result)
 
     def test_every_prompt_field_has_its_fill(self):
-        _, body = split(SKILL)
+        text = body()
         fields = set()
         for prompt in PROMPTS.glob("*.md"):
             fields |= set(re.findall(r"\{([a-z_]+)\}", prompt.read_text(encoding="utf-8")))
         self.assertTrue(fields)
         for field in sorted(fields):
             with self.subTest(field=field):
-                self.assertIn(f"`{{{field}}}`", body)
-
-    def test_never_loads_what_it_reviews(self):
-        _, body = split(SKILL)
-        self.assertRegex(body, r"(?i)never let a reviewer or the verifier load a skill, agent, or prompt")
-        self.assertRegex(body, r"(?i)checkout of the default branch")
-        self.assertIn("git show <head>:<path>", body)
-        self.assertIn("git diff --output=", body)
-
-    def test_verifier_gets_every_claim(self):
-        _, body = split(SKILL)
-        self.assertRegex(body, r"(?i)every claim of every reviewer")
-        self.assertRegex(body, r"(?i)whatever grade")
-        self.assertIn("C1, C2", body)
-        self.assertRegex(body, r"(?i)with its old id")
-        self.assertRegex(body, r"(?i)every contest")
-        self.assertRegex(body, r"(?i)never pass one reviewer's output to another")
+                self.assertRegex(text, rf"(?m)^   - `\{{{field}\}}`: \S")
 
     def test_plugin_paths_exist(self):
-        _, body = split(SKILL)
-        paths = re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([\w./-]*[\w-])", body)
+        paths = re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([\w./-]*[\w-])", body())
         self.assertTrue(paths, "SKILL.md names no plugin path")
         for path in set(paths):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file(), f"{path} is not a file in the repository")
 
     def test_round_comment_commands_exist(self):
-        _, body = split(SKILL)
-        blocks = command_blocks(body, "round_comment.py")
+        blocks = command_blocks(body(), "round_comment.py")
         self.assertEqual(len(blocks), 2)
         commands = set(re.search(r"\{([a-z,]+)\}", help_text(round_comment, ["--help"])).group(1).split(","))
         used = [re.search(r'round_comment\.py" (\S+)', block).group(1) for block in blocks]
@@ -139,14 +217,15 @@ class SkillTest(unittest.TestCase):
         self.assertIn("--out <record>", blocks[0])
 
     def test_panel_flags_exist(self):
-        _, body = split(SKILL)
-        blocks = command_blocks(body, "review_panel.py")
-        self.assertTrue(blocks, "no command block runs review_panel.py")
-        used = set().union(*(re.findall(r"--[a-z][a-z-]*", block) for block in blocks))
-        accepted = panel_flags()
-        self.assertTrue({"--config", "--paths-file"} <= accepted)
-        self.assertTrue({"--config", "--paths-file"} <= used)
+        (block,) = command_blocks(body(), "review_panel.py")
+        used = set(re.findall(r"--[a-z][a-z-]*", block))
+        accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_panel, ["--help"])))
+        self.assertEqual(used, {"--config", "--paths-file", "--ticket-file", "--security", "--comments-file"})
         self.assertLessEqual(used, accepted)
+
+    def test_writing_rules(self):
+        fields, text = split(SKILL)
+        self.assertIsNone(BANNED.search(fields["description"] + text))
 
 
 if __name__ == "__main__":

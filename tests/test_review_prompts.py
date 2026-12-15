@@ -49,7 +49,7 @@ BREAKER_PLACEHOLDERS = PLACEHOLDERS | {"breaker_invariants", "mutation_survivors
 # The verifier also gets every claim of the round.
 VERIFIER_PLACEHOLDERS = PLACEHOLDERS | {"claims"}
 
-BANNED = re.compile(r"blocker|should.fix|\bnotes?\b|bagang|ADR-|8 in 10|money", re.I)
+BANNED = re.compile(r"[\u2013\u2014]|blocker|should.fix|\bnotes?\b|bagang|ADR-|8 in 10|money", re.I)
 
 
 def read(name):
@@ -110,7 +110,9 @@ class PromptTest(unittest.TestCase):
     def test_code_review_step_has_a_record_only_form(self):
         for name in ("correctness", "reader"):
             with self.subTest(prompt=name):
-                self.assertIn("When `{n}` is `none`, no pull request exists: skip this step.", read(name))
+                text = read(name)
+                step_one = text[text.index("### Step 1") : text.index("### Step 2")]
+                self.assertIn("When `{n}` is `none`, no pull request exists: skip this step.", step_one)
 
     def test_reader_and_breaker(self):
         reader = read("reader")
@@ -134,6 +136,9 @@ class PromptTest(unittest.TestCase):
             "Keep every scratch file outside the repository.",
             "Never commit them, and never add them to the repository.",
             "Each invariant a scratch test breaks is a claim",
+            "A survivor alone is never a claim.",
+            "If the field says `none`, skip this step.",
+            "A scratch test that passes is not reported.",
         ):
             with self.subTest(prompt="breaker", phrase=phrase):
                 self.assertIn(phrase, breaker)
