@@ -476,6 +476,31 @@ class CommentTest(unittest.TestCase):
         for body in [main] + parts:
             self.assertLessEqual(len(body.encode("utf-8")), LIMIT)
 
+    def test_split_never_exceeds_its_budget(self):
+        for text, budget in (("ab\n\U0001F600\U0001F600", 7), ("x\n" + "\u00e9" * 50, 9), ("a" * 30, 4)):
+            with self.subTest(text=text[:10], budget=budget):
+                pieces = round_comment.split(text, budget)
+                self.assertEqual("".join(pieces), text)
+                for piece in pieces:
+                    self.assertLessEqual(len(piece.encode("utf-8")), budget)
+
+    def test_many_parts_stay_under_the_limit(self):
+        one = record(agents=[RECORD["agents"][0]])
+        one.pop("result")
+        one = round_comment.finish(one)
+        text = ("\n" + "a" * 59_500 + "\U0001F600") * 120
+        _, parts = round_comment.comment(one, [text])
+        self.assertGreater(len(parts), 100)
+        for part in parts:
+            self.assertLessEqual(len(part.encode("utf-8")), LIMIT)
+
+    def test_long_summary_fields_are_refused(self):
+        odd = record()
+        odd["agents"][0]["effort"] = "&" * 12_000
+        with self.assertRaises(round_comment.RecordError) as caught:
+            round_comment.comment(odd, reports_of(odd))
+        self.assertEqual(str(caught.exception), "agents[0]: seat, model_id, and effort are too long for a summary line")
+
     def test_oversized_verdict_fails(self):
         big = record()
         big["claims"][0]["text"] = "w" * 40_000
@@ -599,7 +624,8 @@ class MainTest(unittest.TestCase):
     def test_part_url_must_be_a_github_comment(self):
         texts = ["z" * 20_000 + "\n"] * 5
         for url in ("https://evil.example/x#issuecomment-1", "https://github.com/a/b/pull/1#issuecomment-1)](x", "javascript:x",
-                    "https://github.com/" + "a" * 220 + "/b/pull/1#issuecomment-1"):
+                    "https://github.com/" + "a" * 220 + "/b/pull/1#issuecomment-1",
+                    "https://github.com/a/b/issues/1#issuecomment-1"):
             with self.subTest(url=url), tempfile.TemporaryDirectory() as directory:
                 code, _, err = self.run_main(*self.comment_args(directory, texts, [URLS[0], url]))
                 self.assertEqual(code, 1)

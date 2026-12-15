@@ -128,16 +128,33 @@ class DecisionTest(unittest.TestCase):
         not_clean = node(round_body(round_record(claims=[owned_defect()])), author=STRANGER)
         self.assertEqual(decide([clean, not_clean]).state, "success")
 
-    def test_edit_by_non_owner_is_ignored(self):
+    def test_edit_by_non_owner_is_failure(self):
         body = round_body(round_record())
         for editors in ([STRANGER], [OWNER, STRANGER], [STRANGER, OWNER], [None]):
             with self.subTest(editors=editors):
-                self.assertEqual(decide([node(body, editors=editors)]).state, "pending")
+                self.assertStatus(
+                    decide([node(body, editors=editors)]),
+                    "failure",
+                    "round comment for head aaaaaaa was edited by someone other than an owner",
+                )
 
-    def test_edit_history_past_the_page_is_ignored(self):
+    def test_edit_history_past_the_page_is_failure(self):
         comment = node(round_body(round_record()), editors=[OWNER])
         comment["userContentEdits"]["totalCount"] = 101
-        self.assertEqual(decide([comment]).state, "pending")
+        self.assertEqual(decide([comment]).state, "failure")
+
+    def test_tampered_later_round_never_revives_an_earlier_clean_round(self):
+        clean = node(round_body(round_record(round=1)))
+        not_clean = round_body(round_record(round=2, claims=[owned_defect()]))
+        edited = node(not_clean, editors=[OWNER, STRANGER])
+        self.assertEqual(decide([clean, edited]).state, "failure")
+        long_history = node(not_clean, editors=[OWNER])
+        long_history["userContentEdits"]["totalCount"] = 101
+        self.assertEqual(decide([clean, long_history]).state, "failure")
+
+    def test_stranger_edit_of_an_older_head_round_is_irrelevant(self):
+        old = node(round_body(round_record(head=OLD)), editors=[STRANGER])
+        self.assertEqual(decide([old, node(round_body(round_record()))]).state, "success")
 
     def test_owner_edit_counts(self):
         edited = node(round_body(round_record()), editors=[OWNER, OWNER])
