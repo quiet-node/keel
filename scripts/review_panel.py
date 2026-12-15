@@ -96,16 +96,18 @@ def flatten(groups):
     return [glob for globs in groups.values() for glob in globs]
 
 
-def classes_of(config, paths, ticket):
+def classes_of(config, paths, ticket, harness_paths=()):
     """Return the classes of a change from its paths and its ticket.
 
     Each path takes the class of the first list that names it: harness (rules,
     always including .claude/keel.toml), then tests (code), then docs; any
     other path is code. A path under
     paths.test_first, or a ticket whose Test first section starts with Yes,
-    adds test-first.
+    adds test-first. A path in harness_paths, which the project's harness
+    check command printed, is rules whatever the lists say.
     """
     globs = config.get("paths", {})
+    harness_paths = set(harness_paths)
     ordered = (
         (ALWAYS_HARNESS + globs.get("harness", []), "rules"),
         (globs.get("tests", []), "code"),
@@ -113,6 +115,9 @@ def classes_of(config, paths, ticket):
     )
     found = set()
     for path in paths:
+        if path in harness_paths:
+            found.add("rules")
+            continue
         found.add(next((name for listed, name in ordered if matches(path, listed)), "code"))
     test_first_globs = flatten(globs.get("test_first", {}))
     if any(matches(path, test_first_globs) for path in paths):
@@ -148,14 +153,17 @@ def round_of(comments, owners, cap):
     """Return the round number and the head of the last round, if any.
 
     Only a comment by an owner whose first line is the round marker counts,
-    so a quoted or planted marker never moves the round. With no owners no
-    marker could count, so that is an error rather than a silent round 1.
+    so a quoted or planted marker never moves the round. GitHub logins ignore
+    case, so the comparison does too. With no owners no marker could count, so
+    that is an error rather than a silent round 1.
     """
     if comments and not owners:
         raise PanelError(2, "project.owners: required to count round markers")
+    owners = {owner.casefold() for owner in owners}
     heads = []
     for comment in comments:
-        if comment.get("author", {}).get("login") not in owners:
+        login = (comment.get("author") or {}).get("login") or ""
+        if login.casefold() not in owners:
             continue
         first_line = comment.get("body", "").split("\n", 1)[0].strip()
         found = MARKER.fullmatch(first_line)
@@ -166,8 +174,15 @@ def round_of(comments, owners, cap):
     return len(heads) + 1, heads[-1] if heads else None
 
 
-def build_plan(config, paths, ticket, security, comments):
-    """Return the plan of one review round as a JSON-ready dict."""
+def build_plan(config, paths, ticket, security, comments, harness_paths=None):
+    """Return the plan of one review round as a JSON-ready dict.
+
+    harness_paths is what paths.harness_check_command printed; it is required
+    when that command is set, so a missing run never lets a harness path pass
+    as code.
+    """
+    if config.get("paths", {}).get("harness_check_command") and harness_paths is None:
+        raise PanelError(2, "paths.harness_check_command: set, so the harness paths it prints are required")
     paths = [path for path in paths if path]
     if not paths:
         raise PanelError(2, "no changed paths")
@@ -178,7 +193,7 @@ def build_plan(config, paths, ticket, security, comments):
     number, since = round_of(
         comments, config.get("project", {}).get("owners", []), review.get("round_cap", 3)
     )
-    classes = classes_of(config, paths, ticket)
+    classes = classes_of(config, paths, ticket, harness_paths or ())
     risky = any(matches(path, flatten(config.get("paths", {}).get("risky", {}))) for path in paths)
     table = CANDIDATE_SEATS if panel == "candidate" else INTERIM_SEATS
     names = set().union(*(table[name] for name in classes))
@@ -251,7 +266,13 @@ def main(argv=None):
     """Print the plan; return the process exit code."""
     parser = argparse.ArgumentParser(description="Plan one round of Keel review.")
     parser.add_argument("--config", required=True, help="path of the project's keel.toml")
-    parser.add_argument("--paths-file", required=True, help="changed paths, one per line")
+    parser.add_argument(
+        "--paths-file", required=True, help="changed paths, NUL-separated, as `git diff -z --name-only` prints them"
+    )
+    parser.add_argument(
+        "--harness-paths-file",
+        help="the harness paths paths.harness_check_command printed, one per line; required when it is set",
+    )
     parser.add_argument("--ticket-file", help="the ticket body, as Markdown")
     parser.add_argument(
         "--security",
@@ -265,7 +286,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
-        paths = read_text(args.paths_file).splitlines()
+        paths = read_text(args.paths_file).split("\0")
+        harness_paths = None
+        if args.harness_paths_file:
+            harness_paths = [path for path in read_text(args.harness_paths_file).splitlines() if path]
         ticket = read_text(args.ticket_file) if args.ticket_file else None
         comments = []
         if args.comments_file:
@@ -273,7 +297,7 @@ def main(argv=None):
                 comments = json.loads(read_text(args.comments_file))["comments"]
             except (ValueError, KeyError, TypeError) as error:
                 raise PanelError(2, f"{args.comments_file}: expected {{\"comments\": [...]}}") from error
-        plan = build_plan(config, paths, ticket, args.security, comments)
+        plan = build_plan(config, paths, ticket, args.security, comments, harness_paths)
     except PanelError as error:
         print(error, file=sys.stderr)
         return error.code
