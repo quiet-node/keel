@@ -161,6 +161,14 @@ def load(project_dir):
 
 
 def matches(path, patterns):
-    """Tell whether the POSIX path matches any glob; ** matches any depth."""
+    """Tell whether the POSIX path matches any glob; ** matches any depth.
+
+    A pattern ending in / names a folder and everything below it.
+    """
+    if isinstance(patterns, str):
+        raise TypeError("patterns must be a list of globs, not one string")
     posix = PurePosixPath(path)
-    return any(posix.full_match(pattern) for pattern in patterns)
+    return any(
+        posix.full_match(pattern + "**" if pattern.endswith("/") else pattern)
+        for pattern in patterns
+    )
