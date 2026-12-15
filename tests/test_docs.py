@@ -49,10 +49,15 @@ class GateDocsTest(unittest.TestCase):
             "only network read before",
             "posts nothing",
             "fails closed",
+            "a job named `keel/review`",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, delivery)
         self.assertNotIn("none cancelled", delivery)
+
+    def test_spec_recovery_from_a_tampered_comment_needs_a_new_round(self):
+        rules = section((ROOT / "SPEC.md").read_text(encoding="utf-8"), "### 6.1 Rules that apply now, whatever the panel")
+        self.assertIn("deleting it alone could bring back an earlier round", rules)
 
     def test_spec_describes_the_gate(self):
         spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")

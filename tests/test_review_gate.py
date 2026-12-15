@@ -531,8 +531,15 @@ class LatestTest(unittest.TestCase):
         self.assertIsNone(review_gate.latest_of(statuses(("ci", "success", "ok"))))
         self.assertIsNone(review_gate.latest_of([{"state": "pending", "statuses": []}]))
 
+    def test_status_with_no_description_is_overwritten(self):
+        for entry in ({"context": "keel/review", "state": "success"}, {"context": "keel/review", "state": "success", "description": None}):
+            with self.subTest(entry=entry):
+                latest = review_gate.latest_of([{"statuses": [entry]}])
+                self.assertEqual(latest, ("success", None))
+                self.assertTrue(review_gate.changed(review_gate.Status("success", "clean"), latest))
+
     def test_bad_combined_status_is_an_error(self):
-        for pages in ([], {}, [{"statuses": "x"}], [{"statuses": [{"context": "keel/review", "state": "success"}]}]):
+        for pages in ([], {}, [{"statuses": "x"}], [{"statuses": [{"context": "keel/review", "description": "x"}]}]):
             with self.subTest(pages=pages):
                 with self.assertRaises(review_gate.GateError):
                     review_gate.latest_of(pages)

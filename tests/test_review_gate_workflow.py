@@ -58,6 +58,24 @@ def run_of(step):
     return textwrap.dedent(block).rstrip("\n") + "\n"
 
 
+def run_step(step, env, gh_body):
+    """Run one step under bash with a fake `gh` whose shell body is gh_body; return (exit code, outputs, gh calls)."""
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        (tmp / "bin").mkdir()
+        fake = tmp / "bin" / "gh"
+        fake.write_text(f'#!/bin/sh\necho "$*" >> "{tmp}/gh.log"\n{gh_body}\n', encoding="utf-8")
+        fake.chmod(0o755)
+        output = tmp / "output"
+        output.touch()
+        full = {"PATH": f"{tmp / 'bin'}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "GITHUB_OUTPUT": str(output),
+                "GITHUB_REPOSITORY": REPOSITORY, "RUNNER_TEMP": str(tmp), **env}
+        done = subprocess.run(["bash", "-e", "-c", run_of(step)], env=full, capture_output=True, text=True)
+        outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+        calls = (tmp / "gh.log").read_text(encoding="utf-8") if (tmp / "gh.log").exists() else ""
+        return done.returncode, outputs, calls
+
+
 def first_step(event_name, event, pull=None):
     """Run the job's first step under bash for one event and return (exit code, outputs, gh calls).
 
@@ -201,12 +219,23 @@ class GateWorkflowTest(unittest.TestCase):
         closing = steps()[-1]
         self.assertEqual(condition(closing), FAIL_CLOSED)
         self.assertIn("HEAD_SHA: ${{ steps.pull.outputs.head }}", closing)
-        self.assertEqual(
-            run_of(closing).strip(),
-            'gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f state=pending -f context=keel/review '
-            '-f description="Keel review gate could not decide this head" > /dev/null',
-        )
         self.assertEqual(text().count("state=pending"), 1)
+        post = (
+            f"api --method POST repos/{REPOSITORY}/statuses/{HEAD} -f state=pending -f context=keel/review "
+            "-f description=Keel review gate could not decide this head\n"
+        )
+        cases = (
+            ("an earlier success", 'case "$*" in *POST*) ;; *) echo "success clean Keel review round 1" ;; esac', True),
+            ("a failed read", 'case "$*" in *POST*) ;; *) exit 1 ;; esac', True),
+            ("no gate status yet", "true", True),
+            ("the same pending", 'case "$*" in *POST*) ;; *) echo "pending Keel review gate could not decide this head" ;; esac', False),
+        )
+        for name, gh_body, posts in cases:
+            with self.subTest(latest=name):
+                code, _, calls = run_step(closing, {"HEAD_SHA": HEAD}, gh_body)
+                self.assertEqual(code, 0)
+                self.assertIn(f"api repos/{REPOSITORY}/commits/{HEAD}/status?per_page=100", calls)
+                self.assertEqual(calls.endswith(post), posts, calls)
 
     def test_concurrency_per_pull_request(self):
         concurrency = wt.mapping(wt.block_under(job(), "concurrency:"))
