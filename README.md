@@ -11,6 +11,32 @@ Keel is a Claude Code plugin that gives an agent-built repository one consistent
 
 Each project keeps its own values (invariants, risky paths, commands, size limit, models) in `.claude/keel.toml`.
 
+## Replay
+
+`scripts/replay.py` replays frozen review designs on a project's known defects and clean controls ([SPEC.md](SPEC.md) section 6.4). It reports catches, noise, and tokens as facts; it gives no adoption verdict, and it never posts to GitHub.
+
+```
+python3 scripts/replay.py --corpus corpus.json --design interim.json --design candidate.json --runs 3 --out-dir out/
+```
+
+Add `--plan` to print the number of runs and stop. The first `--design` is the baseline.
+
+**Cost.** One review round costs about $16, and every run is one round. A full replay of 36 entries, 2 designs, and 3 runs is 216 runs, about $3,500; the cost runs from hundreds to thousands of dollars with the corpus and the number of designs. The tool prints the planned run count before it starts, and `--plan` prints it and stops, so check the count first.
+
+Each run is sealed. The design command starts in a fresh checkout of the entry's `base`, so the reviewed change's own `CLAUDE.md` and `.claude/` never load. The `head` is a separate read-only checkout at `KEEL_REPLAY_HEAD_DIR`. The command also gets `KEEL_REPLAY_BASE`, `KEEL_REPLAY_HEAD`, `KEEL_REPLAY_OUT` (where it writes its round record), and `KEEL_REPLAY_TICKET`. Both checkouts are removed afterward. The tool checks each design's frozen hash before and after every run. A design that edits its frozen files fails that run, and the replay stops with exit 2 after it writes the report for the runs done.
+
+The runner sets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for every design command, whatever the caller's environment says. One review with the advisor on cost $13 of its $29 in two calls that sent the whole history to a stronger model; a check on a trivial prompt (`--model haiku`) showed an `advisor_message` iteration and a second model in `modelUsage` with the advisor on, and neither with it off. A design that runs `claude -p` should also pass `--setting-sources project --strict-mcp-config --disable-slash-commands`, which skips the user's settings, `CLAUDE.md`, MCP servers, and skills while the base checkout's own project config still loads. Those flags belong to the design's `command`, not to the runner.
+
+The corpus is a JSON file. `defects` hold `id`, `pr`, `base`, `head`, `ticket_file`, `locations`, and an optional `match_regex`; `controls` hold `id`, `pr`, `base`, `head`, and `ticket_file`. Each defect location carries its own file and its own optional `line_ranges`:
+
+```json
+{"id": "D1", "pr": 7, "base": "<40 hex>", "head": "<40 hex>", "ticket_file": "tickets/pr-7.md",
+ "locations": [{"file": "src/a.rs", "line_ranges": [[10, 40]]}, {"file": "src/b.rs"}],
+ "match_regex": "(?i)drops a row"}
+```
+
+Unknown keys are allowed and ignored, at every level, so a project can keep its own notes in the corpus.
+
 The design is in [SPEC.md](SPEC.md). Keel is under construction; see the open issues.
 
 ## Install

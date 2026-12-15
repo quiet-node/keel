@@ -263,6 +263,8 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 
 - `/security-review` runs as a tool step only when the diff touches a risky path listed in `keel.toml`, or when the ticket's Test first section marks the change security-sensitive. When unsure, run it.
 - A new module that takes input from outside the program joins the risky list in the same pull request. [T3 5/5]
+- The security step is a fresh Opus agent that makes the review `/security-review` makes, of the pull request's diff file and the files at the head. It does not invoke the `/security-review` skill, because that skill reads the diff of the session's own checkout, which is the default branch during a review, so it would review nothing. [CTO 2026-12-15]
+- Known limit: `/keel:review` pre-approves only commands that read and can neither write a file nor run code. Its script runs, its writes, and its post go through the session's own permission rules, so a headless run, such as the replay's record-only mode, must pass its own allow list, and the rule that record-only mode writes nothing to GitHub rests on the skill's text and that list. [CTO 2026-12-15]
 - Bagang-specific: T3 also asks Bagang to repair the checkout tooling of its security step and to measure the step's yield again (section 8.2 notes).
 
 **Round comment** [T4 5/5; R2 5/5; Owner 2026-12-15]
@@ -325,12 +327,19 @@ This design replaces the interim panel for code pull requests only after the rep
 - **Docs and rules pull requests: unchanged** from the interim panel. [R1 5/5]
 - **Adoption test.** [R1 5/5; R7 5/5]
   - Freeze both designs' prompts. Replay each 3 times, once, with tokens recorded.
-  - Inputs: the pre-fix heads of every known defect in the project's corpus, plus clean controls. Each run is sealed at its head, with the base, rules, and records pinned to that time.
+  - Inputs: the pre-fix heads of every known defect in the project's corpus, plus clean controls. Each run starts in a clean checkout of the entry's base, so the reviewed change's own `CLAUDE.md` and `.claude/` never load into its own review; the head is a separate read-only checkout. The base, rules, and records are pinned to that time. [CTO 2026-12-15]
   - The candidate must catch at least what the interim panel catches, at no more tokens per pull request. For Bagang that includes D10 (found only by the data-and-money lens) and D23 (found only by correctness).
   - Report recall per defect and noise per clean control, with run-to-run spread.
   - A seat that catches nothing the others miss is dropped. A third whole-PR reader is kept only if the replay shows unique catches. [T1 4/5; T4 5/5]
 - If adopted, a test-first round costs 3 or 4 agent runs. [T4 5/5]
 - The replay needs a custom script; `/eval-builder` does not evaluate a multi-agent panel. [R7 5/5]
+- **Replay corpus file.** The project supplies it as JSON; `scripts/replay.py` reads it. [Spec, ticket #11]
+  - `defects`: each has `id`, `pr`, `base` and `head` (40 hex each, `head` is the pre-fix head), `ticket_file`, and `locations`, a list of at least one `{file, line_ranges}`. Each location carries its own file and its own optional `line_ranges` (a list of `[start, end]` lines, 1-based, inclusive); a location without `line_ranges` covers the whole file. A defect may also carry `match_regex`.
+  - `controls`: each has `id`, `pr`, `base`, `head`, and `ticket_file`.
+  - Ids are unique across both lists. Paths in the file, including `ticket_file`, are relative to the directory of the corpus file.
+  - Unknown keys, at any level, are allowed and ignored, so a project can keep its own notes in the file.
+  - A run catches a defect when a claim graded `defect` with a confirmed verdict sits in one of the defect's locations (same file; line inside that location's ranges, when it has any) and its text matches `match_regex`, when the defect has one.
+- **Frozen design file.** `name`, `command` (an argument list), `frozen_files` (the prompt files, relative to the design file), and `frozen_sha256`: the SHA-256 of the files sorted by path, each as its path, a zero byte, its content, and a zero byte. A design whose hash differs never runs. [Spec, ticket #11]
 
 ## 7. Tests and benchmarks Keel requires of a project
 
@@ -405,11 +414,13 @@ Everything that differs between projects. Keel reads nothing project-specific fr
 | `pull_requests.size` | Size limit and the globs that count as product lines. |
 | `paths` | Harness, tests, docs, test-first, and risky globs; an optional harness check command. |
 | `commands` | Fast check, test, test list, coverage, dependency check, mutation, and nightly commands. |
-| `tests` | Required-test registry, the invariant model test, assertion names for the tidy-up check, timing patterns, rerun count, load recipe, coverage floor. |
+| `tests` | Required-test registry, the invariant model test, assertion names and the test-name regex for the tidy-up check, timing patterns, rerun count, load recipe, coverage floor. |
 | `benchmarks` | Benchmark command, gate percent, whether the gate is required yet. |
 | `review` | Models per agent and class, lens texts, breaker invariants, round cap. |
 
 Paths are glob patterns. `**` matches any depth. A pattern ending in `/` names a folder and everything below it. A file is matched by the first list that names it. [Spec]
+
+The harness check command, `paths.harness_check_command`, runs as `<command> {base} {head}` with both hashes filled in. It prints every changed harness path on stdout, each followed by a NUL, then exits 0 when the change touches harness paths only or none, 1 when it mixes harness and other paths, and 2 when it could not run. The command is project config read from the base commit, so it is trusted. The pull request check uses the exit code. The review panel uses the command's verdict, not path matching. On exit 0 or 1 with any output, it adds the rules panel. On exit 0 with no output, it adds nothing. On exit 2, or exit 1 with no output, it fails closed: it adds the rules panel and records why in its plan. On exit 2 it never reads the output. [CTO 2026-12-15]
 
 The file is TOML, read with Python's standard `tomllib`, because the standard library has no YAML parser and Keel takes no third-party package. [CTO 2026-12-15] TOML has no null, so a value the project has not decided is a key left out of the file. [Spec]
 
@@ -555,6 +566,7 @@ mutation = "cargo mutants --in-diff {diff_file}"   # S6: advisory; not installed
 required = []                                # S3: one entry per test an ADR-0026 decision requires
 invariant_model = "every_order tests in src/storage/imports/tests.rs"   # S2: confirm the exact test names
 assertions = ["assert!", "assert_eq!", "assert_ne!", "prop_assert!", "prop_assert_eq!"]   # tidy-up check
+test_name_regex = "^\\S+: test$"           # tidy-up check: the lines of test_list that are test names; default every non-blank line; confirm
 timing_patterns = ["tokio::time", "std::thread::sleep", "Instant", "reqwest", "TcpListener"]   # S5
 reruns = 20                                  # S5
 load = "two busy loops (#181)"               # S5 final text; Chen's per-core amendment not adopted
