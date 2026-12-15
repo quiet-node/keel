@@ -144,7 +144,11 @@ class SkillTest(unittest.TestCase):
 
     def test_paths_file_carries_modes(self):
         text = body()
-        self.assertIn("`git -c core.quotePath=false diff -z --raw --no-renames --output=<tmp>/paths.txt <base>...<head>`", text)
+        self.assertIn(
+            "`git -c core.quotePath=false diff -z --raw --no-renames --ignore-submodules=none --output=<tmp>/paths.txt <base>...<head>`",
+            text,
+        )
+        self.assertIn("`git diff --output=<tmp>/diff.patch --ignore-submodules=none <base>...<head>`", text)
         self.assertNotIn("--name-only", text)
         self.assertIn("symbolic link", step(text, 2))
 

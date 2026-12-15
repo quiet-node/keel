@@ -698,6 +698,93 @@ class HarnessTest(TempDirCase):
         result = lines(config=config, change=check_pr.read_diff(str(repo), base, head))
         self.assertIn("FAIL harness-alone: changed harness paths [AGENTS.md] together with other paths [src/a.rs]", result)
 
+    def test_target_through_a_folder_link_is_harness(self):
+        line = self.link_change(
+            {"real/AGENTS.md": "a\n", "src/a.rs": "x\n"}, {"CLAUDE.md": "d/AGENTS.md", "d": "real"},
+            {"real/AGENTS.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
+        )
+        self.assertEqual(
+            line, "FAIL harness-alone: changed harness paths [real/AGENTS.md] together with other paths [src/a.rs]"
+        )
+
+    def test_dot_dot_after_a_folder_link_leaves_the_link_target(self):
+        base = {"AGENTS.md": "decoy\n", "sub/AGENTS.md": "a\n", "sub/deep/x": "x\n", "src/a.rs": "x\n"}
+        line = self.link_change(
+            base, {"CLAUDE.md": "d/../AGENTS.md", "d": "sub/deep"},
+            {"sub/AGENTS.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
+        )
+        self.assertEqual(
+            line, "FAIL harness-alone: changed harness paths [sub/AGENTS.md] together with other paths [src/a.rs]"
+        )
+
+    def test_target_at_the_end_of_a_link_chain_is_harness(self):
+        line = self.link_change(
+            {"real.md": "a\n", "src/a.rs": "x\n"}, {"CLAUDE.md": "AGENTS.md", "AGENTS.md": "real.md"},
+            {"real.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
+        )
+        self.assertEqual(line, "FAIL harness-alone: changed harness paths [real.md] together with other paths [src/a.rs]")
+
+    def test_target_of_a_link_inside_a_harness_link_folder_is_harness(self):
+        line = self.link_change(
+            {"ci/a.yml": "a\n", "wf/x.yml": "a\n", "src/a.rs": "x\n"}, {".github": "ci", "ci/workflows": "../wf"},
+            {"wf/x.yml": "b\n", "src/a.rs": "y\n"}, [".github/**"],
+        )
+        self.assertEqual(line, "FAIL harness-alone: changed harness paths [wf/x.yml] together with other paths [src/a.rs]")
+
+    def test_link_loops_end(self):
+        line = self.link_change(
+            {"docs/a.md": "a\n", "src/a.rs": "x\n"}, {"docs/self": ".", "loop": "loop", "CLAUDE.md": "loop"},
+            {"docs/a.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
+        )
+        self.assertEqual(line, "PASS harness-alone")
+
+    def test_too_many_names_through_links_fail_closed(self):
+        line = self.link_change(
+            {"docs/a.md": "a\n", "src/a.rs": "x\n"}, {"docs/x": ".", "docs/y": ".", "docs/z": "."},
+            {"docs/a.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
+        )
+        self.assertEqual(line, "FAIL harness-alone: changed harness paths [docs/a.md] together with other paths [src/a.rs]")
+
+    def plumb(self, repo, stdin, *args):
+        """Run git in repo on bytes, for names that are not UTF-8; return stdout stripped."""
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], input=stdin, capture_output=True, check=True, env=GIT_ENV
+        ).stdout.strip()
+
+    def test_link_target_that_is_not_utf_8_is_harness(self):
+        repo = self.repo("bytes")
+        self.commit(repo, {"src/a.rs": "x\n"})
+        target = self.plumb(repo, b"ci\xff", "hash-object", "-w", "--stdin")
+        old = self.plumb(repo, b"a\n", "hash-object", "-w", "--stdin")
+        entries = b"120000 " + target + b"\t.github\x00100644 " + old + b"\tci\xff/w.yml\x00"
+        self.plumb(repo, entries, "update-index", "--add", "-z", "--index-info")
+        git(repo, "commit", "-q", "-m", "base")
+        base = git(repo, "rev-parse", "HEAD")
+        new = self.plumb(repo, b"b\n", "hash-object", "-w", "--stdin")
+        self.plumb(repo, b"100644 " + new + b"\tci\xff/w.yml\0", "update-index", "-z", "--index-info")
+        (repo / "src" / "a.rs").write_text("y\n", encoding="utf-8")
+        git(repo, "add", "src/a.rs")
+        git(repo, "commit", "-q", "-m", "head")
+        config = {**FULL, "paths": {"harness": [".github/**"]}}
+        change = check_pr.read_diff(str(repo), base, git(repo, "rev-parse", "HEAD"))
+        line = [line for line in lines(config=config, change=change) if "harness-alone" in line][0]
+        self.assertTrue(line.startswith("FAIL harness-alone: changed harness paths [ci"), line)
+
+    def test_submodule_hidden_by_gitmodules_is_harness(self):
+        repo = self.repo("hidden")
+        gitmodules = '[submodule "x"]\n\tpath = vendor/x\n\turl = ./x\n\tignore = all\n'
+        base = self.commit(repo, {".gitmodules": gitmodules, "src/a.rs": "x\n"})
+        (repo / "src" / "a.rs").write_text("y\n", encoding="utf-8")
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{base},vendor/x")
+        git(repo, "add", "src/a.rs")
+        git(repo, "commit", "-q", "-m", "sub")
+        change = check_pr.read_diff(str(repo), base, git(repo, "rev-parse", "HEAD"))
+        self.assertIn("vendor/x", change.links)
+        self.assertIn(
+            "FAIL harness-alone: changed harness paths [vendor/x] together with other paths [src/a.rs]",
+            lines(config=FULL, change=change),
+        )
+
     def test_submodule_is_harness(self):
         repo = self.repo("sub")
         base = self.commit(repo, {"src/a.rs": "x\n"})
