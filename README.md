@@ -25,6 +25,8 @@ Add `--plan` to print the number of runs and stop. The first `--design` is the b
 
 Each run is sealed. The design command starts in a fresh checkout of the entry's `base`, so the reviewed change's own `CLAUDE.md` and `.claude/` never load. The `head` is a separate read-only checkout at `KEEL_REPLAY_HEAD_DIR`. The command also gets `KEEL_REPLAY_BASE`, `KEEL_REPLAY_HEAD`, `KEEL_REPLAY_OUT` (where it writes its round record), and `KEEL_REPLAY_TICKET`. Both checkouts are removed afterward.
 
+The runner sets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for every design command, whatever the caller's environment says. One review with the advisor on cost $13 of its $29 in two calls that sent the whole history to a stronger model; a check on a trivial prompt (`--model haiku`) showed an `advisor_message` iteration and a second model in `modelUsage` with the advisor on, and neither with it off. A design that runs `claude -p` should also pass `--setting-sources project --strict-mcp-config --disable-slash-commands`, which skips the user's settings, `CLAUDE.md`, MCP servers, and skills while the base checkout's own project config still loads. Those flags belong to the design's `command`, not to the runner.
+
 The corpus is a JSON file. `defects` hold `id`, `pr`, `base`, `head`, `ticket_file`, `locations`, and an optional `match_regex`; `controls` hold `id`, `pr`, `base`, `head`, and `ticket_file`. Each defect location carries its own file and its own optional `line_ranges`:
 
 ```json

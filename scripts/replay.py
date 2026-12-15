@@ -26,6 +26,11 @@ HEX40 = re.compile(r"[0-9a-fA-F]{40}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
+# A review session must not call the advisor tool (it sends the whole history to a stronger
+# model, uncached) or load auto memory. Documented Claude Code variables, checked by a real run.
+SESSION_ISOLATION = {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+
+
 class ReplayError(Exception):
     """A problem with the inputs; the tool prints the message and exits 2."""
 
@@ -287,6 +292,7 @@ def execute_run(repo, design, entry, run, out_dir):
             ) as head_dir:
                 environment = {
                     **os.environ,
+                    **SESSION_ISOLATION,
                     "KEEL_REPLAY_BASE": entry.base,
                     "KEEL_REPLAY_HEAD": entry.head,
                     "KEEL_REPLAY_HEAD_DIR": str(head_dir),
