@@ -12,12 +12,13 @@ in the project.
 Exit 0 on success, 1 when a check fails or no Keel reference exists, 2 on bad input or an
 unwritable target.
 
-The scan is line based. A line that starts with `uses:` or `- uses:` and names a Keel workflow is
-a reference. Any other line, comments aside, that names `<keel-repo>/.github/workflows/` (a flow
-mapping, a quoted key, a value on the next line, an anchor) is refused: `check` fails on it and
-`move` exits 2 and writes nothing, so no spelling of YAML can hide a reference. `move` changes only
-the characters after the `@` of the references, replaces each changed file by renaming a temporary
-file over it, and writes only regular files directly under .github/workflows/.
+The scan is line based and reads plain text only, not what a YAML parser would decode (such as the
+escapes of a double-quoted string). A line that starts with `uses:` or `- uses:` and names a Keel
+workflow once is a reference. Any other line, comments aside, that names `<keel-repo>/.github/workflows/`
+(a flow mapping, a quoted key, a value on the next line, an anchor, a second mention on the same line,
+a `name:` or `run:` value) is refused: `check` fails on it and `move` exits 2 and writes nothing.
+`move` changes only the characters after the `@` of the references, replaces each changed file by
+renaming a temporary file over it, and writes only regular files directly under .github/workflows/.
 """
 
 import argparse
@@ -42,16 +43,21 @@ class PinError(Exception):
 
 
 def uses_pattern(keel_repo):
-    """Return the compiled pattern of a `uses:` line that calls a workflow of keel_repo.
+    """Return the compiled pattern of a plain `uses:` line that calls a workflow of keel_repo.
 
     GitHub reads owner and repository names without regard to case, so the repository part is
-    matched the same way; otherwise `Quiet-Node/Keel/...@main` would slip past the check.
+    matched the same way; otherwise `Quiet-Node/Keel/...@main` would slip past the check. A line
+    is plain only when the Keel path appears on it once: a second mention after the reference
+    (`uses: <pinned> }, c: { uses: <other>`) makes the line not match.
     """
+    repo = b"(?i:" + re.escape(keel_repo.encode()) + b")/\\.github/workflows/"
     return re.compile(
         rb"(?P<head>[ \t]*(?:-[ \t]+)?uses:[ \t]*[\"']?)"
-        + b"(?i:"
-        + re.escape(keel_repo.encode())
-        + b")/\\.github/workflows/(?P<path>[^@\\s\"']+)(?:@(?P<ref>[^\\s\"']*))?"
+        + repo
+        + rb"(?P<path>[^@\s\"']+)(?:@(?P<ref>[^\s\"']*))?"
+        + rb"(?!.*(?<![\w.-])"
+        + repo
+        + rb")"
     )
 
 
