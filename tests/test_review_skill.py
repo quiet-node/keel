@@ -136,7 +136,7 @@ class SkillTest(unittest.TestCase):
     def test_paths_are_nul_separated_and_harness_checked(self):
         text = body()
         self.assertIn("run it in the session's checkout, never in the head's", text)
-        self.assertIn("The panel takes the check's verdict, not path matching", text)
+        self.assertIn("The check only adds harness paths", text)
         self.assertNotIn("the panel refuses a non-empty file with no NUL", text)
         (block,) = command_blocks(text, "review_panel.py")
         self.assertIn("--harness-paths-file <tmp>/harness.txt --harness-exit <harness exit code>", block)

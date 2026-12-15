@@ -703,7 +703,8 @@ class HarnessTest(TempDirCase):
         base = self.commit(repo, {"src/a.rs": "x\n"})
         (repo / "src" / "a.rs").write_text("y\n", encoding="utf-8")
         git(repo, "update-index", "--add", "--cacheinfo", f"160000,{base},vendor/x")
-        git(repo, "commit", "-q", "-am", "sub")
+        git(repo, "add", "src/a.rs")
+        git(repo, "commit", "-q", "-m", "sub")
         change = check_pr.read_diff(str(repo), base, git(repo, "rev-parse", "HEAD"))
         self.assertIn("vendor/x", change.links)
         self.assertIn(

@@ -137,6 +137,7 @@ class SpecText(unittest.TestCase):
         self.assertIn("Matching ignores case", config_section)
         self.assertIn("classes each printed path as harness only", config_section)
         self.assertIn("A symbolic link (git mode `120000`)", ci_section)
+        self.assertIn("The harness set is a union, never a subtraction.", ci_section)
 
 
 class Load(unittest.TestCase):

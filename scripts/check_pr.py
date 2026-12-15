@@ -44,6 +44,7 @@ from pathlib import Path
 
 import check_commit_title
 import keel_config
+import links
 import ticket_sections
 
 TICKET_REF = re.compile(r"\b(?:closes|part of)\s+#(\d+)\b", re.IGNORECASE | re.ASCII)
@@ -68,7 +69,8 @@ class Skip:
 class Diff:
     """What a pull request changes between base and head, and the test lists at both.
 
-    links holds each changed path that is a symbolic link at base or at head.
+    links holds each changed path that is a symbolic link or a submodule at base or at head, and
+    link_targets the (link, target) pairs of every symbolic link at base and at head.
     """
 
     repo_dir: str
@@ -80,6 +82,7 @@ class Diff:
     base_tests: str | None = None
     head_tests: str | None = None
     links: frozenset = frozenset()
+    link_targets: frozenset = frozenset()
 
 
 def ticket_numbers(body):
@@ -183,10 +186,11 @@ def size_problems(change, config, issue):
 
 
 def run_harness_command(change, command):
-    """Run the project's harness check command with {base} and {head} filled in; return its problems.
+    """Run the project's harness check command with {base} and {head} filled in.
 
-    On a non-zero exit the problem lists the harness paths the command printed on stdout, separated by
-    NUL, and keeps the lines of its stderr.
+    Return (problems, printed): printed is the NUL-separated paths it wrote on stdout on exit 0 or 1,
+    never read on any other exit. On a non-zero exit the problem lists those paths and keeps the lines
+    of its stderr.
     """
     try:
         argv = [
@@ -195,31 +199,36 @@ def run_harness_command(change, command):
         ]
         result = subprocess.run(argv, cwd=change.repo_dir, capture_output=True, check=False)
     except (OSError, ValueError) as error:
-        return [f"harness check command could not run: {getattr(error, 'strerror', None) or error}"]
-    if result.returncode == 0:
-        return []
+        return [f"harness check command could not run: {getattr(error, 'strerror', None) or error}"], []
     paths = [path for path in result.stdout.decode("utf-8", "replace").split("\0") if path]
+    printed = paths if result.returncode in (0, 1) else []
+    if result.returncode == 0:
+        return [], printed
     notes = [line.strip() for line in result.stderr.decode("utf-8", "replace").split("\n") if line.strip()]
     parts = ([f"harness paths [{', '.join(paths)}]"] if paths else []) + notes
-    return [f"harness check command exited {result.returncode}" + (f": {' | '.join(parts)}" if parts else "")]
+    return [f"harness check command exited {result.returncode}" + (f": {' | '.join(parts)}" if parts else "")], printed
 
 
 def harness_problems(change, config, config_path=CONFIG_FILE):
     """Return why the pull request mixes harness paths with other paths.
 
-    config_path, in any case, and every symbolic link are always harness paths.
+    The harness set is a union (SPEC section 4.2): config_path in any case, every symbolic link and
+    submodule, the paths.harness globs, every path the check command prints, and every path at or
+    under the target of a link whose own path is one of those. The command only adds paths.
     """
     settings = config.get("paths", {})
     command = settings.get("harness_check_command")
-    patterns = [] if command else settings.get("harness", [])
+    patterns = settings.get("harness", [])
+    problems, printed = run_harness_command(change, command) if command else ([], [])
     config_file = keel_config.fold(posixpath.normpath(config_path))
-    harness = [
-        path
-        for path in change.paths
-        if keel_config.fold(path) == config_file or path in change.links or keel_config.matches(path, patterns)
-    ]
+
+    def named(path):
+        """Tell whether path is harness by its own name: the config file, a glob, or a printed path."""
+        return keel_config.fold(path) == config_file or keel_config.matches(path, patterns) or path in printed
+
+    behind = links.behind_harness_links(change.paths, change.link_targets, named)
+    harness = [path for path in change.paths if named(path) or path in change.links or path in behind]
     other = [path for path in change.paths if path not in harness]
-    problems = run_harness_command(change, command) if command else []
     if harness and other:
         problems.append(
             f"changed harness paths [{', '.join(harness)}] together with other paths [{', '.join(other)}]"
@@ -396,7 +405,7 @@ def git_output(repo_dir, *args):
 
 
 def read_diff(repo_dir, base, head, base_tests=None, head_tests=None):
-    """Read from git what the pull request changes: base...head, renames not followed, symbolic links marked."""
+    """Read from git what the pull request changes: base...head, renames not followed, links marked."""
     for rev in (base, head):
         if rev.startswith("-"):
             raise InputError(f"{rev}: not a git revision")
@@ -404,11 +413,12 @@ def read_diff(repo_dir, base, head, base_tests=None, head_tests=None):
     options = ["--no-renames", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
     added = parse_numstat(git_output(repo_dir, "diff", *options, "--numstat", "-z", span))
     try:
-        paths, links = keel_config.read_raw_diff(git_output(repo_dir, "diff", *options, "--raw", "-z", span))
+        paths, special = keel_config.read_raw_diff(git_output(repo_dir, "diff", *options, "--raw", "-z", span))
+        targets = links.link_targets(repo_dir, base) | links.link_targets(repo_dir, head)
     except ValueError as error:
-        raise InputError(f"git diff --raw: {error}") from error
+        raise InputError(f"git: {error}") from error
     text = git_output(repo_dir, "-c", "core.quotepath=off", "diff", *options, "-U0", span)
-    return Diff(repo_dir, base, head, added, paths, text, base_tests, head_tests, frozenset(links))
+    return Diff(repo_dir, base, head, added, paths, text, base_tests, head_tests, frozenset(special), frozenset(targets))
 
 
 def parse_args(argv):

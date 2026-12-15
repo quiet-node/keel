@@ -18,6 +18,8 @@ SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema" / "keel.schema.j
 # One record of `git diff --raw` without renames: modes, object names, and a one-letter status.
 RAW_RECORD = re.compile(r":(?P<old>[0-7]{6}) (?P<new>[0-7]{6}) [0-9a-f]+\.{0,3} [0-9a-f]+\.{0,3} [ADMTUX]")
 SYMLINK_MODE = "120000"
+# A symbolic link or a submodule (gitlink) entry is always a harness path (SPEC section 4.2).
+HARNESS_MODES = {SYMLINK_MODE, "160000"}
 
 
 def type_name(value):
@@ -205,7 +207,8 @@ def read_raw_diff(raw):
     """Return (paths, links) from `git diff -z --raw --no-renames` output.
 
     paths lists every changed path in order; links holds each path that is a
-    symbolic link (mode 120000) at the base or at the head. Raise ValueError
+    symbolic link (mode 120000) or a submodule (mode 160000) at the base or at
+    the head. Raise ValueError
     on any record that is not a raw record of one path, so a list without
     file modes is never read as one with no symbolic link.
     """
@@ -221,6 +224,6 @@ def read_raw_diff(raw):
         if found is None or not path:
             raise ValueError(f"not a raw record of one path: {meta!r}")
         paths.append(path)
-        if SYMLINK_MODE in found.group("old", "new"):
+        if HARNESS_MODES & set(found.group("old", "new")):
             links.add(path)
     return paths, links

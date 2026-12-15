@@ -85,6 +85,23 @@ def matches(path, globs):
     return keel_config.matches(path, globs)
 
 
+def behind_harness_links(paths, pairs, is_harness):
+    """Return the paths behind a harness link, through the link reader."""
+    import links
+
+    return links.behind_harness_links(paths, pairs, is_harness)
+
+
+def read_link_targets(repo_dir, revs):
+    """Return the (link, target) pairs of every symbolic link at each rev, or raise PanelError naming the problem."""
+    import links
+
+    try:
+        return set().union(*(links.link_targets(repo_dir, rev) for rev in revs))
+    except ValueError as error:
+        raise PanelError(2, f"cannot read symbolic links: {error}") from error
+
+
 def test_first_section(body):
     """Return the ticket's Test first text or None, through the parser of #7."""
     import ticket_sections
@@ -174,25 +191,31 @@ def round_of(comments, owners, cap):
     return len(heads) + 1, heads[-1] if heads else None
 
 
-def build_plan(config, paths, ticket, security, comments, harness_exit=None, harness_printed=None, links=frozenset()):
+def build_plan(
+    config, paths, ticket, security, comments, harness_exit=None, harness_printed=None, links=frozenset(),
+    link_targets=frozenset(),
+):
     """Return the plan of one review round as a JSON-ready dict.
 
     harness_exit is the exit code of paths.harness_check_command, and
     harness_printed the paths it printed; when that command is set its
-    verdict, not path matching, decides whether the change touches a harness
-    path, so a rename or a path the globs miss never passes as code, and each
-    printed path is classed as harness alone. links are the changed paths that
-    are symbolic links, which are always harness paths.
+    verdict adds the rules panel, so a rename or a path the globs miss never
+    passes as code, and each printed path is classed as harness alone. The
+    command only adds: links, the changed symbolic link and submodule paths,
+    are always harness, and so is each changed path behind a link_targets
+    pair (link, target) whose link is harness by name (SPEC section 4.2).
     """
     harness_rules, rules_reason = False, None
-    harness = set(links)
+    harness, printed = set(links), set()
     if config.get("paths", {}).get("harness_check_command"):
         harness_rules, rules_reason = harness_verdict(harness_exit, harness_printed)
         if harness_exit != 2:
-            harness.update(harness_printed)
+            printed = set(harness_printed)
     paths = [path for path in paths if path]
     if not paths:
         raise PanelError(2, "no changed paths")
+    named = ALWAYS_HARNESS + config.get("paths", {}).get("harness", [])
+    harness |= printed | behind_harness_links(paths, link_targets, lambda path: path in printed or matches(path, named))
     if security not in SECURITY_INPUTS:
         raise PanelError(2, f"security: expected 'yes', 'no', or 'unknown', got {security!r}")
     review = config.get("review", {})
@@ -333,6 +356,9 @@ def main(argv=None):
         type=int,
         help="the exit code of paths.harness_check_command: 0, 1, or 2; required when it is set",
     )
+    parser.add_argument("--base", required=True, help="the base commit, whose symbolic links are read")
+    parser.add_argument("--head", required=True, help="the head commit, whose symbolic links are read")
+    parser.add_argument("--repo-dir", default=".", help="the repository holding both commits, default the current directory")
     parser.add_argument("--ticket-file", help="the ticket body, as Markdown")
     parser.add_argument(
         "--security",
@@ -357,7 +383,10 @@ def main(argv=None):
                 comments = json.loads(read_text(args.comments_file))["comments"]
             except (ValueError, KeyError, TypeError) as error:
                 raise PanelError(2, f"{args.comments_file}: expected {{\"comments\": [...]}}") from error
-        plan = build_plan(config, paths, ticket, args.security, comments, args.harness_exit, harness_printed, links)
+        targets = read_link_targets(args.repo_dir, (args.base, args.head))
+        plan = build_plan(
+            config, paths, ticket, args.security, comments, args.harness_exit, harness_printed, links, targets
+        )
     except PanelError as error:
         print(error, file=sys.stderr)
         return error.code
