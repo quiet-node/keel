@@ -152,6 +152,13 @@ class SkillTest(unittest.TestCase):
             with self.subTest(path=path.name):
                 self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?i)rounds 2 and 3")
 
+    def test_no_round_after_split_or_redesign(self):
+        text = body()
+        self.assertIn(
+            "`split_or_redesign`: an owned defect is still open at or after the round cap. Run no further round on this pull request: it is split or redesigned.",
+            text,
+        )
+
     def test_spec_rounds_have_no_cap(self):
         spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
         self.assertIn("- Round 2 and every later round read the fix commits in full", spec)
