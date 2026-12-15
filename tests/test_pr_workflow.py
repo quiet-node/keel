@@ -182,12 +182,21 @@ class WorkflowTest(unittest.TestCase):
     def test_tidy_up_job_never_runs_head_code(self):
         text = self.job_text("tidy-up")
         self.assertNotIn("cd head", text)
-        self.assertIn('(cd base && bash -c "$test_list") > "$RUNNER_TEMP/base-tests"', text)
         self.assertRegex(
             text,
             r"uses: actions/download-artifact@[0-9a-f]{40} # v\S+\n\s+with:\n\s+name: head-tests\n"
             r"\s+path: \$\{\{ runner\.temp \}\}/head-tests-dir\n",
         )
+
+    def test_base_tests_are_listed_at_the_merge_base(self):
+        text = self.job_text("tidy-up")
+        self.assertIn('merge_base=$(git -C base merge-base "$BASE_SHA" "$HEAD_SHA")', text)
+        self.assertIn('git -C base worktree add --detach "$RUNNER_TEMP/merge-base-tree" "$merge_base"', text)
+        self.assertIn('(cd "$RUNNER_TEMP/merge-base-tree" && bash -c "$test_list") > "$RUNNER_TEMP/base-tests"', text)
+        self.assertNotIn("cd base &&", text)
+        self.assertLess(text.index("git -C base fetch"), text.index("merge-base"))
+        self.assertLess(text.index(f"uses: {LOCAL_ACTION}"), text.index("merge-base-tree"))
+        self.assertIn('check_config.py --json "base/$CONFIG_PATH"', text)
 
     def test_no_script_runs_after_head_code(self):
         for name, lines in self.jobs.items():
