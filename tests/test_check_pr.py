@@ -222,6 +222,13 @@ class BranchTest(unittest.TestCase):
             with self.subTest(branch=branch):
                 self.assertIn("PASS branch", lines(branch=branch))
 
+    def test_lone_surrogate_in_a_branch_is_escaped_and_printable(self):
+        (line,) = [line for line in lines(branch="fix/184-\ud800x") if line.startswith("FAIL branch")]
+        self.assertEqual(
+            line, "FAIL branch: branch slug '\\ud800x' is not lowercase letters, digits, and hyphens"
+        )
+        line.encode("utf-8")
+
     def test_slug_with_slash_fails(self):
         result = lines(branch="fix/184-a/b")
         self.assertIn("FAIL branch: branch slug 'a/b' is not lowercase letters, digits, and hyphens", result)
