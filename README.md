@@ -55,7 +55,7 @@ python3 -m unittest
 claude plugin validate .
 ```
 
-The scripts use Python 3.11 or later and the standard library only.
+The scripts use Python 3.13 or later and the standard library only.
 
 ## License
 

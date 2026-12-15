@@ -415,6 +415,8 @@ The file is TOML, read with Python's standard `tomllib`, because the standard li
 
 `schema/keel.schema.json` defines every key above, with its type. Only `version` and `project` (with `repo`, `default_branch`, and `owners`) are required; a skill that needs another section reports its absence. A key the schema does not name is an error. `scripts/check_config.py <path>` checks a file against the schema: it exits 0 when the file is valid, and exits 1 and names each bad key and its problem when it is not. [Spec]
 
+Keel's skills and checks read the config through `scripts/keel_config.py` (Python 3.13 or later, standard library only): `load(project_dir)` returns the validated `<project_dir>/.claude/keel.toml` as a dict, or raises `ConfigError` with one `key: problem` line per problem; `matches(path, patterns)` tells whether a POSIX path matches any glob, with `**` matching any depth (`PurePosixPath.full_match`). `check_config.py` is a thin command line over the same code. [CTO 2026-12-15]
+
 ### 8.2 Bagang example
 
 Values come from Bagang's records as of 2026-12-15. Lines marked `# confirm` are this draft's mapping of a record's topics to paths, and the adoption pull request confirms them.
