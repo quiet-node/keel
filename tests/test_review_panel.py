@@ -285,6 +285,17 @@ class SymlinkTest(PanelTest):
         result = plan(["ci/workflows/x.yml"], link_targets=[(".github", "ci")])
         self.assertEqual(result["classes"], ["rules"])
 
+    def test_target_of_a_link_named_by_a_folder_glob_is_harness(self):
+        cfg = config(paths={"harness": ["hooks/*"]})
+        result = plan(["scripts/lib/x.sh", "src/a.rs"], cfg=cfg, link_targets=[("hooks/lib", "scripts/lib")])
+        self.assertEqual(result["classes"], ["code", "rules"])
+
+    def test_too_many_names_through_links_exits_2(self):
+        with self.assertRaises(review_panel.PanelError) as raised:
+            plan(["src/a.rs"], link_targets=[("docs/x", "."), ("docs/y", ".")])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("names through symbolic links", str(raised.exception))
+
     def test_target_of_a_plain_link_keeps_its_class(self):
         result = plan(["README.md"], link_targets=[("docs/x.md", "README.md")])
         self.assertEqual(result["classes"], ["docs"])

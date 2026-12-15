@@ -738,12 +738,85 @@ class HarnessTest(TempDirCase):
         )
         self.assertEqual(line, "PASS harness-alone")
 
-    def test_too_many_names_through_links_fail_closed(self):
+    def test_too_many_names_through_links_fail(self):
         line = self.link_change(
-            {"docs/a.md": "a\n", "src/a.rs": "x\n"}, {"docs/x": ".", "docs/y": ".", "docs/z": "."},
-            {"docs/a.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
+            {"CLAUDE.md": "a\n", "src/a.rs": "x\n"}, {"docs/x": "..", "docs/y": ".."},
+            {"CLAUDE.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
         )
-        self.assertEqual(line, "FAIL harness-alone: changed harness paths [docs/a.md] together with other paths [src/a.rs]")
+        self.assertTrue(line.startswith("FAIL harness-alone: "), line)
+        self.assertIn("names through symbolic links", line)
+
+    def test_target_of_a_link_named_by_a_folder_glob_is_harness(self):
+        line = self.link_change(
+            {"scripts/lib/x.sh": "a\n", "src/a.rs": "x\n"}, {"hooks/lib": "../scripts/lib"},
+            {"scripts/lib/x.sh": "b\n", "src/a.rs": "y\n"}, ["hooks/*"],
+        )
+        self.assertEqual(
+            line, "FAIL harness-alone: changed harness paths [scripts/lib/x.sh] together with other paths [src/a.rs]"
+        )
+
+    def test_link_inside_the_target_of_a_harness_link_carries_it(self):
+        line = self.link_change(
+            {"scripts/lib/a.sh": "a\n", "vendor/v/y.sh": "a\n", "src/a.rs": "x\n"},
+            {"hooks/lib": "../scripts/lib", "scripts/lib/sub": "../../vendor/v"},
+            {"vendor/v/y.sh": "b\n", "src/a.rs": "y\n"}, ["hooks/*"],
+        )
+        self.assertEqual(
+            line, "FAIL harness-alone: changed harness paths [vendor/v/y.sh] together with other paths [src/a.rs]"
+        )
+
+    def tree_change(self, base, head, harness):
+        """Return the harness-alone line for a change built with git plumbing.
+
+        base and head map path bytes to (mode, content bytes); head holds only what changes. Plumbing
+        builds names a case-insensitive or UTF-8-only file system cannot hold.
+        """
+        repo = self.repo("tree")
+        revs = []
+        for entries in (base, head):
+            index = b""
+            for path, (mode, content) in entries.items():
+                blob = self.plumb(repo, content, "hash-object", "-w", "--stdin")
+                index += mode + b" " + blob + b"\t" + path + b"\x00"
+            self.plumb(repo, index, "update-index", "--add", "-z", "--index-info")
+            git(repo, "commit", "-q", "-m", "c")
+            revs.append(git(repo, "rev-parse", "HEAD"))
+        config = {**FULL, "paths": {"harness": harness}}
+        change = check_pr.read_diff(str(repo), *revs)
+        return [line for line in lines(config=config, change=change) if "harness-alone" in line][0]
+
+    def test_link_in_another_case_does_not_hide_a_harness_target(self):
+        line = self.tree_change(
+            {
+                b"CLAUDE.md": (b"120000", b"AGENTS.md"), b"claude.md": (b"120000", b"decoy.md"),
+                b"AGENTS.md": (b"100644", b"a\n"), b"decoy.md": (b"100644", b"d\n"), b"src/a.rs": (b"100644", b"x\n"),
+            },
+            {b"AGENTS.md": (b"100644", b"b\n"), b"src/a.rs": (b"100644", b"y\n")},
+            ["CLAUDE.md"],
+        )
+        self.assertEqual(line, "FAIL harness-alone: changed harness paths [AGENTS.md] together with other paths [src/a.rs]")
+
+    def test_link_named_like_a_folder_does_not_hide_a_harness_target(self):
+        line = self.tree_change(
+            {
+                b"CLAUDE.md": (b"120000", b"Rules/main.md"), b"rules": (b"120000", b"decoy"),
+                b"Rules/main.md": (b"100644", b"a\n"), b"src/a.rs": (b"100644", b"x\n"),
+            },
+            {b"Rules/main.md": (b"100644", b"b\n"), b"src/a.rs": (b"100644", b"y\n")},
+            ["CLAUDE.md"],
+        )
+        self.assertEqual(
+            line, "FAIL harness-alone: changed harness paths [Rules/main.md] together with other paths [src/a.rs]"
+        )
+        line = self.tree_change(
+            {
+                b"CLAUDE.md": (b"120000", b"d\xfe/main.md"), b"d\xff": (b"120000", b"decoy"),
+                b"d\xfe/main.md": (b"100644", b"a\n"), b"src/a.rs": (b"100644", b"x\n"),
+            },
+            {b"d\xfe/main.md": (b"100644", b"b\n"), b"src/a.rs": (b"100644", b"y\n")},
+            ["CLAUDE.md"],
+        )
+        self.assertTrue(line.startswith("FAIL harness-alone: changed harness paths [d"), line)
 
     def plumb(self, repo, stdin, *args):
         """Run git in repo on bytes, for names that are not UTF-8; return stdout stripped."""
