@@ -40,6 +40,11 @@ PLACEHOLDERS = {
     "invariants",
 }
 
+# The verifier also gets every claim of the round.
+VERIFIER_PLACEHOLDERS = PLACEHOLDERS | {"claims"}
+
+BANNED = re.compile(r"blocker|should.fix|\bnotes?\b|bagang|ADR-|8 in 10|money", re.I)
+
 
 def read(name):
     """Return the text of prompts/<name>.md."""
@@ -101,16 +106,62 @@ class PromptTest(unittest.TestCase):
         self.assertIn("named test that proves it", read("tests_and_simplicity"))
 
     def test_no_old_grade_or_project_value(self):
-        banned = re.compile(r"blocker|should.fix|\bnotes?\b|bagang|ADR-|8 in 10|money", re.I)
-        for name in LENS_PROMPTS:
+        for name in LENS_PROMPTS + ("verifier",):
             with self.subTest(prompt=name):
-                self.assertIsNone(banned.search(read(name)))
+                self.assertIsNone(BANNED.search(read(name)))
 
     def test_placeholders_are_the_fields_the_skill_fills(self):
         for name in LENS_PROMPTS:
             with self.subTest(prompt=name):
                 used = set(re.findall(r"\{([a-z_]+)\}", read(name)))
                 self.assertLessEqual(used, PLACEHOLDERS)
+
+    def test_verifier_states_every_rule(self):
+        phrases = (
+            "You read and run checks, and you never change the branch.",
+            "You receive every claim from every reviewer, whatever grade the reviewer gave it.",
+            "You confirm a claim only with a scratch test or command that fails at the head.",
+            "A timing or ordering claim needs a test that forces the order of steps, or a loaded rerun",
+            "A claim a test cannot show, such as pull request body or hint text, you confirm by quoting the line.",
+            'You decide "predates" by running the same reproduction on the base',
+            "whether the pull request touches that code or makes the state newly reachable",
+            "A claim you can neither reproduce nor refute stays open, with the reason it could not be run.",
+            "Every verdict names the command or the quoted line it rests on.",
+            "A run at the head passes, and that run reaches the state the claim names.",
+            "A quoted record line permits the behavior, and no release-blocking invariant breaks.",
+            '"The ticket asks for it" never refutes a claim that breaks a release-blocking invariant.',
+            "A performance claim is a defect only when you show it on a big input",
+            "You judge a contest only on a test that passes at the head or a quoted record line.",
+            "run its reproduction on the commit before the fix and require a test failure",
+            "A compile failure does not count.",
+            "A fix of a flaky test is exempt and passes the loaded rerun instead.",
+            "A fix to text, or to a duplicated rule, cites the line it changed.",
+            "Answer in the round record format",
+        )
+        text = read("verifier")
+        for phrase in phrases:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_verifier_answers_with_record_fields(self):
+        text = read("verifier")
+        for field in (
+            "owned_by_pr",
+            "open_reason",
+            "owner_choice",
+            "outcome",
+            "evidence",
+            "step_reaching_state",
+            "fail_before_pass_command",
+            "exempt",
+        ):
+            with self.subTest(field=field):
+                self.assertIn(f'"{field}"', text)
+
+    def test_verifier_placeholders(self):
+        used = set(re.findall(r"\{([a-z_]+)\}", read("verifier")))
+        self.assertLessEqual(used, VERIFIER_PLACEHOLDERS)
+        self.assertIn("claims", used)
 
 
 if __name__ == "__main__":
