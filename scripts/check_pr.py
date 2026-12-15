@@ -410,7 +410,9 @@ def read_diff(repo_dir, base, head, base_tests=None, head_tests=None):
         if rev.startswith("-"):
             raise InputError(f"{rev}: not a git revision")
     span = f"{base}...{head}"
-    options = ["--no-renames", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
+    options = [
+        "--no-renames", "--no-ext-diff", "--no-color", "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/"
+    ]
     added = parse_numstat(git_output(repo_dir, "diff", *options, "--numstat", "-z", span))
     try:
         paths, special = keel_config.read_raw_diff(git_output(repo_dir, "diff", *options, "--raw", "-z", span))

@@ -10,6 +10,12 @@ import subprocess
 
 import keel_config
 
+# Linux stops after 40 links in one path lookup (MAXSYMLINKS): a name that needs more opens nothing.
+MAX_FOLLOWS = 40
+# A changed path with more names than this through links counts as harness, so links that
+# multiply names end with the safe answer instead of unbounded work.
+MAX_NAMES = 4096
+
 
 def git(repo_dir, args, stdin=None):
     """Run git in repo_dir and return its standard output as bytes; raise ValueError when it fails."""
@@ -19,16 +25,41 @@ def git(repo_dir, args, stdin=None):
     return result.stdout
 
 
-def resolve(link, target):
-    """Return the repository path a link's target names, or None when it leaves the repository."""
-    if target.startswith("/"):
-        return None
-    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(link), target))
-    return None if resolved == ".." or resolved.startswith("../") else resolved
+def resolve(link, links):
+    """Return the repository path that opening link reaches, following links as the file system does.
+
+    links maps the folded path of each link in the commit to its target. Each name is looked up in
+    turn, so a folder link is followed before a later "..", and a link to a link is followed to its
+    end. Return None when a target is empty or absolute, leaves the repository, or needs more than
+    MAX_FOLLOWS links.
+    """
+    done, pending, follows = [], link.split("/"), 0
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not done:
+                return None
+            done.pop()
+            continue
+        done.append(part)
+        target = links.get(keel_config.fold("/".join(done)))
+        if target is not None:
+            follows += 1
+            if follows > MAX_FOLLOWS or not target or target.startswith("/"):
+                return None
+            done.pop()
+            pending = target.split("/") + pending
+    return "/".join(done) or "."
 
 
 def link_targets(repo_dir, rev):
-    """Return the set of (link, target) pairs of every symbolic link in commit rev whose target is inside it."""
+    """Return the set of (link, target) pairs of every symbolic link in commit rev whose target is inside it.
+
+    Names and targets that are not UTF-8 decode with replacement characters, as check_pr.py decodes
+    changed paths, so a target and the paths under it compare equal.
+    """
     if rev.startswith("-"):
         raise ValueError(f"{rev}: not a git revision")
     links = []
@@ -37,20 +68,17 @@ def link_targets(repo_dir, rev):
             meta, path = entry.split(b"\t", 1)
             mode, _, name = meta.decode("ascii").split(" ")
             if mode == keel_config.SYMLINK_MODE:
-                links.append((path.decode("utf-8", "surrogateescape"), name))
+                links.append((path.decode("utf-8", "replace"), name))
     if not links:
         return set()
     batch = git(repo_dir, ["cat-file", "--batch"], "".join(f"{name}\n" for _, name in links).encode("ascii"))
-    pairs = set()
+    targets = {}
     for link, _ in links:
         header, batch = batch.split(b"\n", 1)
         size = int(header.split(b" ")[2])
-        target = batch[:size].decode("utf-8", "surrogateescape")
+        targets[keel_config.fold(link)] = batch[:size].decode("utf-8", "replace")
         batch = batch[size + 1:]
-        resolved = resolve(link, target)
-        if resolved is not None:
-            pairs.add((link, resolved))
-    return pairs
+    return {(link, resolved) for link, _ in links if (resolved := resolve(link, targets)) is not None}
 
 
 def alias(path, link, target):
@@ -65,14 +93,28 @@ def alias(path, link, target):
     return None
 
 
-def behind_harness_links(paths, pairs, is_harness):
-    """Return the paths at or under a link's target whose name through that link is_harness says is harness.
+def has_harness_name(path, pairs, is_harness):
+    """Return whether is_harness says a name of path through at most MAX_FOLLOWS links is harness.
 
-    With .github -> ci, the path ci/workflows/x.yml is .github/workflows/x.yml through the link.
+    A path with more than MAX_NAMES such names counts as harness.
     """
-    return {
-        path
-        for path in paths
-        for link, target in pairs
-        if (name := alias(path, link, target)) is not None and is_harness(name)
-    }
+    seen, names = set(), {path}
+    for follows in range(MAX_FOLLOWS + 1):
+        names -= seen
+        if not names:
+            return False
+        seen |= names
+        if len(seen) > MAX_NAMES or any(is_harness(name) for name in names):
+            return True
+        if follows < MAX_FOLLOWS:
+            names = {found for name in names for link, target in pairs if (found := alias(name, link, target)) is not None}
+    return False
+
+
+def behind_harness_links(paths, pairs, is_harness):
+    """Return the paths with a name through links that is_harness says is harness.
+
+    With .github -> ci, the path ci/workflows/x.yml is .github/workflows/x.yml through the link. Names
+    chain: with ci/workflows -> ../wf as well, wf/x.yml is also .github/workflows/x.yml.
+    """
+    return {path for path in paths if has_harness_name(path, pairs, is_harness)}

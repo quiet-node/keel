@@ -21,8 +21,8 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
    - Take `<base>` and `<head>` as full 40-character lowercase hashes: `git rev-parse <base>` and `git rev-parse <head>`.
 
 2. **Write the inputs.** Write these to `<tmp>`. The lead never reads the diff, the pull request body, or a comment beyond what a step names: only the agents read the change.
-   - the diff: `git diff --output=<tmp>/diff.patch <base>...<head>`.
-   - the changed paths with their file modes, NUL-separated, so no path name is quoted or split and the panel sees each symbolic link: `git -c core.quotePath=false diff -z --raw --no-renames --output=<tmp>/paths.txt <base>...<head>`.
+   - the diff: `git diff --output=<tmp>/diff.patch --ignore-submodules=none <base>...<head>`.
+   - the changed paths with their file modes, NUL-separated, so no path name is quoted or split and the panel sees each symbolic link and each submodule, even one that `.gitmodules` marks `ignore = all`: `git -c core.quotePath=false diff -z --raw --no-renames --ignore-submodules=none --output=<tmp>/paths.txt <base>...<head>`.
    - when the config sets `paths.harness_check_command`, the harness paths it prints: run it in the session's checkout, never in the head's, with `{base}` and `{head}` replaced by the hashes, write its stdout to `<tmp>/harness.txt`, and note its exit code: 0, 1, and 2 are its answers, so pass each to the panel. The check only adds harness paths: the panel still classes the config file, each symbolic link and submodule, the `paths.harness` globs, and each path behind a harness link as harness, and any output on exit 0 or 1 adds the rules panel, and exit 2, or exit 1 with no output, adds it with the reason (SPEC section 8.1). If it exits with any other code, stop and tell the owner.
    - the ticket body: in lead mode `gh issue view <t> --repo <repo> --json body --jq .body > <tmp>/ticket.md`. In record-only mode, use the file at `KEEL_REPLAY_TICKET` as it is. Call the ticket file `<ticket file>`.
    - in lead mode only, the prior comments: `gh pr view <n> --repo <repo> --json comments > <tmp>/comments.json`.
