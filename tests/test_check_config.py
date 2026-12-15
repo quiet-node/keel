@@ -145,6 +145,16 @@ class InvalidFile(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr.splitlines(), ['"a\\nb": unknown key'])
 
+    def test_breaker_invariant_must_name_a_listed_invariant(self):
+        text = (
+            MINIMAL
+            + '[[invariants]]\nid = "counted-once"\ntext = "x"\n'
+            + '[review]\nbreaker_invariants = ["counted-once", "counted-twice"]\n'
+        )
+        self.assert_fails_with(
+            text, "review.breaker_invariants[1]: unknown invariant id 'counted-twice'"
+        )
+
     def test_toml_syntax_error(self):
         result = run_checker("version = \n")
         self.assertEqual(result.returncode, 1)
