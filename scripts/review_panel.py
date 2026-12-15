@@ -145,6 +145,16 @@ def seat_model(seat, models, condition):
     return entry
 
 
+def is_owner(login, owners):
+    """Tell whether login is one of owners, compared without case as GitHub compares logins."""
+    return login is not None and login.casefold() in {owner.casefold() for owner in owners}
+
+
+def first_line(body):
+    """Return the first line of a comment body, stripped: the only line a round marker may sit on."""
+    return body.split("\n", 1)[0].strip()
+
+
 def round_of(comments, owners, cap):
     """Return the round number and the head of the last round, if any.
 
@@ -155,14 +165,11 @@ def round_of(comments, owners, cap):
     """
     if comments and not owners:
         raise PanelError(2, "project.owners: required to count round markers")
-    owners = {owner.casefold() for owner in owners}
     heads = []
     for comment in comments:
-        login = (comment.get("author") or {}).get("login") or ""
-        if login.casefold() not in owners:
+        if not is_owner((comment.get("author") or {}).get("login"), owners):
             continue
-        first_line = comment.get("body", "").split("\n", 1)[0].strip()
-        found = MARKER.fullmatch(first_line)
+        found = MARKER.fullmatch(first_line(comment.get("body", "")))
         if found:
             heads.append(found.group(2))
     if len(heads) >= cap:

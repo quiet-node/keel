@@ -53,9 +53,9 @@ def condition(step):
 
 
 def run_of(step):
-    """Return the dedented `run:` text of a step."""
+    """Return the dedented `run:` text of a step, ending in one newline."""
     (block,) = wt.run_blocks(step.split("\n"))
-    return textwrap.dedent(block)
+    return textwrap.dedent(block).rstrip("\n") + "\n"
 
 
 def first_step(event_name, event, pull=None):

@@ -1,6 +1,6 @@
 # Copy to .github/workflows/keel-review-gate.yml in the project.
 # Replace the zeros with the full 40-character Keel commit hash to adopt; `python3 scripts/pin.py move . --to <hash>` moves it later.
-# Then require the status check keel/review, with GitHub Actions as its source, in the default branch's ruleset (README, Install).
+# Then add the status check keel/review, with GitHub Actions as its source, next to the checks the default branch's ruleset already requires (README, Install).
 name: Keel review gate
 
 on:
