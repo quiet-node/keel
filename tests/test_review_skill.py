@@ -18,6 +18,7 @@ PROMPTS = ROOT / "prompts"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import review_panel  # noqa: E402
+import review_ready  # noqa: E402
 import round_comment  # noqa: E402
 
 STEPS_IN_ORDER = (
@@ -249,6 +250,44 @@ class SkillTest(unittest.TestCase):
              "--harness-exit"}
         )
         self.assertLessEqual(used, accepted)
+
+    def test_readiness_runs_before_any_agent(self):
+        text = body()
+        self.assertIn("--jq '.body | capture(\"(?<k>Closes|Part of) #(?<t>[0-9]+)\") | \"\\(.k) \\(.t)\"'", text)
+        (block,) = command_blocks(text, "review_ready.py")
+        used = set(re.findall(r"--[a-z][a-z-]*", block))
+        accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_ready, ["--help"])))
+        self.assertEqual(
+            used,
+            {"--config", "--check-runs-file", "--ticket", "--link", "--labels-file", "--comments-file", "--commits-file"},
+        )
+        self.assertLessEqual(used, accepted)
+        self.assertLess(text.index("review_ready.py"), text.index("review_panel.py"))
+        for line in (
+            "`gh api -X GET repos/<repo>/commits/<head>/check-runs -f check_name=<check> -f filter=latest > <tmp>/check-runs.json`",
+            "`git rev-list --first-parent --parents <base>..<head> > <tmp>/commits.txt`",
+            "Exit 1 or 2: show its message to the owner and stop. No agent starts.",
+            "Record-only mode skips this check: it has no pull request and no CI.",
+            "When it prints a `trial` that is not null, copy it into the draft as `trial`.",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, text)
+
+    def test_spec_states_readiness(self):
+        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+        rules = spec[spec.index("### 6.1 Rules") : spec.index("### 6.2 Models")]
+        for phrase in (
+            "**Before a round starts** [CTO 2026-12-15]",
+            "the check named by `review.required_check` is green at the head",
+            "an owner comment whose first line is `Trial <hash>:` confirms a trial of a commit of the pull request",
+            "Without `review.required_check`, `/keel:review` stops in lead mode",
+            "- the commit the owner tried, and every commit after it, when the ticket needs a trial;",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rules)
+        config = spec[spec.index("### 8.1") : spec.index("## 9.")]
+        self.assertIn("required CI check", config)
+        self.assertIn('required_check = "required"', config)
 
     def test_writing_rules(self):
         fields, text = split(SKILL)
