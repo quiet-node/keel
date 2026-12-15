@@ -166,6 +166,11 @@ class BranchTest(unittest.TestCase):
                 result = lines(branch=branch)
                 self.assertIn(f"FAIL branch: branch '{branch}' is not <type>/<n>-<slug>", result)
 
+    def test_slug_may_hold_any_run_of_lowercase_letters_digits_and_hyphens(self):
+        for branch in ("fix/184-undo--mark", "fix/184-x-", "fix/184--x", "fix/184-0", "fix/184-a-1-b"):
+            with self.subTest(branch=branch):
+                self.assertIn("PASS branch", lines(branch=branch))
+
     def test_slug_with_slash_fails(self):
         result = lines(branch="fix/184-a/b")
         self.assertIn("FAIL branch: branch slug 'a/b' is not lowercase letters, digits, and hyphens", result)
