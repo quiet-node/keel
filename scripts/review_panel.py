@@ -57,6 +57,7 @@ VERIFIER_INPUTS = ["diff", "ticket", "records", "single_source_rules", "invarian
 ALWAYS_HARNESS = [".claude/keel.toml"]
 
 MARKER = re.compile(r"<!-- keel-review-round: (\d+) head: ([0-9a-f]{40}) -->")
+MARKER_LINE = "<!-- keel-review-round: {round} head: {head} -->"
 
 
 class PanelError(Exception):
