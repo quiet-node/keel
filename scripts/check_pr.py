@@ -47,7 +47,7 @@ import ticket_sections
 
 TICKET_REF = re.compile(r"\b(?:closes|part of)\s+#(\d+)\b", re.IGNORECASE | re.ASCII)
 BRANCH = re.compile(r"(?P<type>[^/]+)/(?P<number>\d+)-(?P<slug>.+)", re.ASCII)
-SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*", re.ASCII)
+SLUG = re.compile(r"[a-z0-9-]+", re.ASCII)
 DIFF_HEADER = re.compile(r"diff --git a/(.+) b/\1")
 CONFIG_FILE = ".claude/keel.toml"
 

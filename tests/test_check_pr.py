@@ -219,6 +219,11 @@ class BranchTest(unittest.TestCase):
                 result = lines(branch=branch)
                 self.assertIn(f"FAIL branch: branch '{branch}' is not <type>/<n>-<slug>", result)
 
+    def test_slug_may_hold_any_run_of_lowercase_letters_digits_and_hyphens(self):
+        for branch in ("fix/184-undo--mark", "fix/184-x-", "fix/184--x", "fix/184-0", "fix/184-a-1-b"):
+            with self.subTest(branch=branch):
+                self.assertIn("PASS branch", lines(branch=branch))
+
     def test_slug_with_slash_fails(self):
         result = lines(branch="fix/184-a/b")
         self.assertIn("FAIL branch: branch slug 'a/b' is not lowercase letters, digits, and hyphens", result)
@@ -683,6 +688,30 @@ class TidyUpTest(TempDirCase):
     def test_hunk_content_that_looks_like_a_header_is_content(self):
         text = EDIT_DIFF.replace("-    let x = 1;", "--- assert!(x)")
         self.assertIn("changed assertion line: src/a.rs: --- assert!(x)", self.tidy(text=text))
+
+    def test_line_separators_inside_a_changed_line_do_not_hide_an_assertion(self):
+        """Python's splitlines also breaks at these; git does not, so neither may the check."""
+        separators = {"cr": "\r", "ff": "\x0c", "fs": "\x1c", "nel": "\x85", "ls": "\u2028", "ps": "\u2029"}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        git(repo, "init", "-q", "-b", "main", "--template=")
+        (repo / "src").mkdir()
+        (repo / "src" / "keep.rs").write_text("keep\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "base")
+        base = git(repo, "rev-parse", "HEAD")
+        for name, separator in separators.items():
+            with open(repo / "src" / f"{name}.rs", "w", encoding="utf-8", newline="") as handle:
+                handle.write(f"// x{separator}assert!(true);\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "head")
+        change = check_pr.read_diff(str(repo), base, git(repo, "rev-parse", "HEAD"), NAMES, NAMES)
+        problems = check_pr.tidy_up_problems(change, FULL)
+        self.assertEqual(len(problems), len(separators), problems)
+        for name in separators:
+            with self.subTest(separator=name):
+                self.assertTrue(any(f"src/{name}.rs" in problem for problem in problems), problems)
 
     def test_token_in_a_changed_comment_counts(self):
         text = EDIT_DIFF.replace("let y = 1;", "let y = 1; // assert! here")
