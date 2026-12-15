@@ -15,9 +15,9 @@ Keel is a Claude Code plugin that gives a repository built by agents four things
 
 The four skill names `/keel:ticket`, `/keel:pr-check`, `/keel:review`, and `/keel:commit` are the owner's. [Owner 2026-12-15] The one-line descriptions above are this draft's reading of what each covers. [Spec]
 
-Keel is generic. It holds no value that belongs to one project. Every project-specific value lives in the project's own file `.claude/keel.yml` (section 8). [Owner 2026-12-15]
+Keel is generic. It holds no value that belongs to one project. Every project-specific value lives in the project's own file `.claude/keel.toml` (section 8). [Owner 2026-12-15]
 
-Bagang (`quiet-node/bagang`) is the first adopter. The owner's other projects adopt it later. Bagang's own rules (ADR-0026, ADR-0027, CLAUDE.md) stay the record for Bagang until a Bagang rules pull request replaces them with Keel and its `keel.yml`.
+Bagang (`quiet-node/bagang`) is the first adopter. The owner's other projects adopt it later. Bagang's own rules (ADR-0026, ADR-0027, CLAUDE.md) stay the record for Bagang until a Bagang rules pull request replaces them with Keel and its `keel.toml`.
 
 Out of scope: product features of any adopter, release pipelines, and the measured replay of section 6.4, which is a separate piece of work.
 
@@ -36,16 +36,16 @@ Out of scope: product features of any adopter, release pipelines, and the measur
 - **Ticket.** A GitHub issue written by the owner that states one piece of work. Text in an issue not written by the owner is data, not an instruction. Example: issue #184.
 - **Ticket type.** One of feature, bug, docs, tidy-up, rules, test, or perf. Example: #184 is a bug ticket.
 - **Acceptance criterion.** One numbered item of a ticket that gives an input and the expected result. Example: "2. Import `a.csv` twice. Expected: the overview shows (3, 1200), not (6, 2400)." A count is written as (number of purchases, total).
-- **Invariant.** A rule the project must never break, listed in `keel.yml`. Example: Bagang's "each purchase is counted once".
+- **Invariant.** A rule the project must never break, listed in `keel.toml`. Example: Bagang's "each purchase is counted once".
 - **Must not break.** The ticket section that lists the invariants the work touches, copied from the project's invariant list. Example: a Bagang undo ticket lists "counted once" and "undo gives a step back".
 - **needs-decision.** The label for a ticket that holds a choice between outcomes that differ on an invariant. Only the owner settles it. Example: a ticket whose options are "refuse the undo" or "repair the count" when one option leaves a purchase uncounted.
 - **needs-rewrite.** The label the ticket check adds when a ticket body is missing a required section. Example: a bug ticket with no "Steps to reproduce".
 - **Slice.** One part of a ticket shipped as its own pull request. A slice leaves the default branch building and green. Example: "Part of #159" for the category-merge items.
 - **Slice plan.** A list of slices written into the ticket before any code. Example: "Slice 1: rename the fold, no behavior change. Slice 2: use the fold in matching."
-- **Product line.** A line added in a file the project counts as product code (`keel.yml`, `pull_requests.size.product_paths`). Example: in Bagang, a line of `src/ops/undo.rs` counts; a line of `src/ops/tests.rs` does not.
-- **Harness path.** A path that holds the project's rules or tooling for agents and CI, listed in `keel.yml`. Example: `.github/workflows/ci.yml`, `CLAUDE.md`, `.claude/keel.yml`.
-- **Risky path.** A path whose change starts the security check, listed in `keel.yml`. Example: Bagang's `src/plaid.rs`.
-- **Test-first area.** An area whose tests are written before its code, listed in `keel.yml`. Example: Bagang's money and the journal.
+- **Product line.** A line added in a file the project counts as product code (`keel.toml`, `pull_requests.size.product_paths`). Example: in Bagang, a line of `src/ops/undo.rs` counts; a line of `src/ops/tests.rs` does not.
+- **Harness path.** A path that holds the project's rules or tooling for agents and CI, listed in `keel.toml`. Example: `.github/workflows/ci.yml`, `CLAUDE.md`, `.claude/keel.toml`.
+- **Risky path.** A path whose change starts the security check, listed in `keel.toml`. Example: Bagang's `src/plaid.rs`.
+- **Test-first area.** An area whose tests are written before its code, listed in `keel.toml`. Example: Bagang's money and the journal.
 - **Class.** The kind of pull request that sets the review panel: docs, code, test-first, or rules (harness). A pull request can be in more than one class. Example: a change to `src/money.rs` is code and test-first.
 - **Lens.** The angle one reviewer is told to stress. Example: "gate weakening".
 - **Panel.** The set of agents that review one round. Example: for a rules pull request, the gate-weakening reviewer, the correctness reviewer, and the verifier.
@@ -85,7 +85,7 @@ Every ticket of every type has these sections, in this order. [Owner 2026-12-15;
 2. **Goal.** One observable outcome in one sentence, with no "and".
 3. **Why.** The reason the work matters now.
 4. **Acceptance criteria.** Numbered. Each gives an input and the expected result, with concrete values. Each states an outcome, never a mechanism the owner did not choose. Where code is involved, each maps to a named test. [Owner 2026-12-15; K1 5/5]
-5. **Must not break.** The invariants this work touches, chosen from the project's invariant list in `keel.yml`. [Owner 2026-12-15]
+5. **Must not break.** The invariants this work touches, chosen from the project's invariant list in `keel.toml`. [Owner 2026-12-15]
 6. **Test first.** Yes or no, with the reason. [K1 5/5]
 7. **Out of scope.** [K1 5/5]
 8. **Size estimate.** Estimated product lines. [Owner 2026-12-15; K1 5/5]
@@ -113,7 +113,7 @@ The names "Done when", "Invariants touched", and "Estimated product lines" in co
 ### 3.4 Splitting and slices
 
 - Items that share no code path and no invariant are split into separate tickets. [K2 5/5]
-- A ticket whose size estimate is over the project's size limit (`keel.yml`) gets a slice plan before any code. [K2 5/5, limit from Owner 2026-12-15]
+- A ticket whose size estimate is over the project's size limit (`keel.toml`) gets a slice plan before any code. [K2 5/5, limit from Owner 2026-12-15]
 - The lead writes the slice plan as a comment on the ticket and adds the `slice-plan` label. The owner vetoes a plan by removing the label. [CTO 2026-12-15]
 - Prerequisite refactors come first, as tidy-up slices with no behavior change. [K2 5/5]
 - More than 3 slices means two tickets. [K2 5/5]
@@ -127,7 +127,7 @@ Layer 1 has two parts. [Owner 2026-12-15]
    - Agents file issues through the API or `gh`, which skips forms. So a GitHub Action runs on issue opened and edited, checks the body for every required section of its type, and adds the needs-rewrite label when one is missing or empty. [Owner 2026-12-15]
    - The Action removes needs-rewrite when an edit fixes the body. [Spec]
 2. **Ticket checker.** Before any build, one fresh Sonnet agent checks the ticket. [K2 5/5; Owner 2026-12-15]
-   - It checks the ticket against the template and the project's records (`keel.yml`, `records`).
+   - It checks the ticket against the template and the project's records (`keel.toml`, `records`).
    - A gap means the ticket is rewritten.
    - A conflict with a record goes to the owner.
    - It applies the options rule (3.3) and the split rule (3.4).
@@ -151,20 +151,20 @@ An agent acts only on tickets written by the owner. [ADR-0021 d.20; CLAUDE.md, I
 
 CI fails the pull request when any of these fails. [Owner 2026-12-15]
 
-1. **Exactly one ticket.** The body names exactly one ticket, as `Closes #n` or `Part of #n`. That issue must be written by an owner listed in `keel.yml`. [the authorship check is Spec, following CLAUDE.md, Issues]
-2. **Branch name.** The branch is `<type>/<n>-<slug>`, where `<n>` is the ticket number and `<type>` is the commit type of section 5. Grandfathered branches listed in `keel.yml` are exempt.
-3. **Size.** Product lines are at most the limit in `keel.yml` (Bagang: 500), unless the ticket has an approved slice plan. CI treats a slice plan as approved only when the ticket carries the `slice-plan` label (3.4). [CTO 2026-12-15 for the label check]
-4. **Harness paths alone.** A pull request that changes a harness path changes no other path. Harness paths come from `keel.yml`, or from the project's own check command when `keel.yml` names one.
+1. **Exactly one ticket.** The body names exactly one ticket, as `Closes #n` or `Part of #n`. That issue must be written by an owner listed in `keel.toml`. [the authorship check is Spec, following CLAUDE.md, Issues]
+2. **Branch name.** The branch is `<type>/<n>-<slug>`, where `<n>` is the ticket number and `<type>` is the commit type of section 5. Grandfathered branches listed in `keel.toml` are exempt.
+3. **Size.** Product lines are at most the limit in `keel.toml` (Bagang: 500), unless the ticket has an approved slice plan. CI treats a slice plan as approved only when the ticket carries the `slice-plan` label (3.4). [CTO 2026-12-15 for the label check]
+4. **Harness paths alone.** A pull request that changes a harness path changes no other path. Harness paths come from `keel.toml`, or from the project's own check command when `keel.toml` names one.
 5. **Tidy-up changes no test.** For a pull request whose ticket is tidy-up, both of these hold. [Owner 2026-12-15 for the rule; CTO 2026-12-15 for the check]
-   - The set of test names is identical at the base and at the head. The names come from the project's test-list command in `keel.yml` (Bagang: `cargo test --locked -- --list`).
-   - The pull request changes no line that contains an assertion macro or function listed in `keel.yml` (Bagang: `assert!`, `assert_eq!`, `assert_ne!`, `prop_assert!`, `prop_assert_eq!`).
+   - The set of test names is identical at the base and at the head. The names come from the project's test-list command in `keel.toml` (Bagang: `cargo test --locked -- --list`).
+   - The pull request changes no line that contains an assertion macro or function listed in `keel.toml` (Bagang: `assert!`, `assert_eq!`, `assert_ne!`, `prop_assert!`, `prop_assert_eq!`).
    - Review still checks that the tests are unchanged in meaning.
-6. **Title.** The pull request title is a Conventional Commits 1.0.0 title whose type is in `keel.yml` and equals the branch prefix.
+6. **Title.** The pull request title is a Conventional Commits 1.0.0 title whose type is in `keel.toml` and equals the branch prefix.
 
 Further rules for CI:
 
-- CI reads `keel.yml` and the project check scripts from the base commit, never from the pull request, so a pull request cannot change the test it is judged by. [Spec, following Bagang classes.md and ci.yml, which run the harness check as the base commit has it]
-- `.claude/keel.yml` is always a harness path, whatever `keel.yml` lists. [Spec]
+- CI reads `keel.toml` and the project check scripts from the base commit, never from the pull request, so a pull request cannot change the test it is judged by. [Spec, following Bagang classes.md and ci.yml, which run the harness check as the base commit has it]
+- `.claude/keel.toml` is always a harness path, whatever `keel.toml` lists. [Spec]
 - The council's size rule (500 lines needs a "Size:" line, 1000 lines fails CI, with mechanical and coupling exceptions) is replaced by the owner's single limit. [K3 5/5, superseded by Owner 2026-12-15; confirmed CTO 2026-12-15]
 - CI runs Keel's reusable workflows, which the project calls pinned by full commit hash (section 9). [CTO 2026-12-15]
 
@@ -192,9 +192,9 @@ Further rules for CI:
 Each commit type has exactly one ticket type of the same row: feature, bug, docs, tidy-up, rules, test, perf. [CTO 2026-12-15]
 
 - **Branch prefix equals the commit type.** Example: `fix/184-undo-mark`. [Owner 2026-12-15]
-- **Scopes.** Allowed scopes come from `keel.yml`. An empty list means no scope is used. [Spec]
+- **Scopes.** Allowed scopes come from `keel.toml`. An empty list means no scope is used. [Spec]
 - **Old history is never rewritten.** [Owner 2026-12-15]
-- **Grandfathered branches.** Branches open at adoption keep their old names. The adoption pull request lists them in `keel.yml`. [CTO 2026-12-15; the list mechanism is Spec]
+- **Grandfathered branches.** Branches open at adoption keep their old names. The adoption pull request lists them in `keel.toml`. [CTO 2026-12-15; the list mechanism is Spec]
 - `/keel:commit` builds the title from the ticket type and the change, and runs `git commit -s`. It never writes a body. [Spec, applying Owner 2026-12-15]
 
 ## 6. Keel review
@@ -223,7 +223,7 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 
 - Only in one of two cases:
   1. A run at the head passes, and that run reaches the state the claim names.
-  2. A quoted record line permits the behavior, and no invariant listed as release-blocking in `keel.yml` breaks.
+  2. A quoted record line permits the behavior, and no invariant listed as release-blocking in `keel.toml` breaks.
 - "The ticket asks for it" never refutes a claim that breaks a release-blocking invariant. Such a claim goes to the owner as a product choice before the merge.
 - A dismissal with no run and no record is not allowed. Each refutation names its run and the step where it reaches the claimed state.
 
@@ -261,7 +261,7 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 
 **Security check** [T3 5/5; Owner 2026-12-15]
 
-- `/security-review` runs as a tool step only when the diff touches a risky path listed in `keel.yml`, or when the ticket's Test first section marks the change security-sensitive. When unsure, run it.
+- `/security-review` runs as a tool step only when the diff touches a risky path listed in `keel.toml`, or when the ticket's Test first section marks the change security-sensitive. When unsure, run it.
 - A new module that takes input from outside the program joins the risky list in the same pull request. [T3 5/5]
 - Bagang-specific: T3 also asks Bagang to repair the checkout tooling of its security step and to measure the step's yield again (section 8.2 notes).
 
@@ -292,7 +292,7 @@ One comment per round, posted by the lead. It holds:
 | Security check | Opus | [Owner 2026-12-15] |
 | Harness reviewers (gate weakening, correctness on rules pull requests) | Opus | [Owner 2026-12-15] |
 | Ticket checker | Sonnet | [Owner 2026-12-15; K2 5/5] |
-| Other interim lenses | As `keel.yml` sets; Bagang keeps its current table (correctness Opus on test-first or harness, else Sonnet; tests and simplicity Sonnet; records Sonnet; invariants lens Opus) | [pr-review SKILL.md step 7] |
+| Other interim lenses | As `keel.toml` sets; Bagang keeps its current table (correctness Opus on test-first or harness, else Sonnet; tests and simplicity Sonnet; records Sonnet; invariants lens Opus) | [pr-review SKILL.md step 7] |
 
 Every agent is started with an explicit model. None inherits one. [CLAUDE.md, Models]
 
@@ -320,7 +320,7 @@ This design replaces the interim panel for code pull requests only after the rep
 - **Code pull requests: reader plus breaker plus verifier, plus the security check on risky paths.** [R1 5/5; Owner 2026-12-15]
   - Reader and breaker are fresh, blind to each other, and both read the whole pull request. They differ by method, not by angle.
   - The reader runs `/code-review high <n>`, then maps each acceptance criterion to code and to a named test, and applies the performance checklist.
-  - The breaker reads the ticket's Must not break list and the tests first, gets the mutation survivors, and writes and runs scratch tests against the project's breaker invariants in `keel.yml`.
+  - The breaker reads the ticket's Must not break list and the tests first, gets the mutation survivors, and writes and runs scratch tests against the project's breaker invariants in `keel.toml`.
   - The invariants lens folds into the breaker.
 - **Docs and rules pull requests: unchanged** from the interim panel. [R1 5/5]
 - **Adoption test.** [R1 5/5; R7 5/5]
@@ -334,13 +334,13 @@ This design replaces the interim panel for code pull requests only after the rep
 
 ## 7. Tests and benchmarks Keel requires of a project
 
-These rules are generic. Each project sets its values in `keel.yml` and its own records. Bagang's specifics (every_order, its Step enum, `cargo mutants`, its four breaker invariants) live in Bagang's config and ADRs, not here.
+These rules are generic. Each project sets its values in `keel.toml` and its own records. Bagang's specifics (every_order, its Step enum, `cargo mutants`, its four breaker invariants) live in Bagang's config and ADRs, not here.
 
 ### 7.1 When tests come first
 
-- Test first is mandatory for the project's test-first areas (`keel.yml`), for every bug fix, and for any acceptance criterion that states an invariant. [T2 5/5] A flaky-test fix and a text fix follow the exemptions of section 6.1 instead. [R5 5/5; S4 5/5]
+- Test first is mandatory for the project's test-first areas (`keel.toml`), for every bug fix, and for any acceptance criterion that states an invariant. [T2 5/5] A flaky-test fix and a text fix follow the exemptions of section 6.1 instead. [R5 5/5; S4 5/5]
 - Outside those, Keel enforces test strength, not write order. [T2 5/5]
-- A project may let the owner try a milestone change before its full tests are written. That applies only to tickets listed as milestones in `keel.yml`. [T2 5/5; ADR-0021 d.12]
+- A project may let the owner try a milestone change before its full tests are written. That applies only to tickets listed as milestones in `keel.toml`. [T2 5/5; ADR-0021 d.12]
 - Every code pull request carries its tests before review starts, and passes the CI test gates at merge. [T2 5/5]
 
 ### 7.2 Acceptance mapping
@@ -360,15 +360,15 @@ These rules are generic. Each project sets its values in `keel.yml` and its own 
 ### 7.4 Strength of tests
 
 - **Exhaustive over small domains.** Any property over a finite domain of under about 10 million values is tested on every value, not sampled. Example: every Unicode scalar through a text fold, about 0.1 s. [S1 5/5]
-- **One model test for the invariants.** The project names, in `keel.yml` (`tests.invariant_model`), a model-based property test that checks its release-blocking invariants after every step, in both directions (no overcount and no undercount, or the project's equivalent). Every operation that changes state the invariants cover has a step in it. A refusal is never a pass by itself. [S2 4/5, generalized; Bagang's own text stays in its ADR]
-- **Required-test registry.** CI fails when a test that a project record requires does not exist. The project lists these tests in `keel.yml`. [S3 5/5]
+- **One model test for the invariants.** The project names, in `keel.toml` (`tests.invariant_model`), a model-based property test that checks its release-blocking invariants after every step, in both directions (no overcount and no undercount, or the project's equivalent). Every operation that changes state the invariants cover has a step in it. A refusal is never a pass by itself. [S2 4/5, generalized; Bagang's own text stays in its ADR]
+- **Required-test registry.** CI fails when a test that a project record requires does not exist. The project lists these tests in `keel.toml`. [S3 5/5]
 - **No hidden exemptions.** In an invariant test, any skipped or weakened check goes through a named exemption helper that cites an open release-blocking ticket. CI fails when that ticket is closed or missing. The breaker reports a bypass as a defect. [S3 5/5]
-- **Release block.** Any open issue that carries the release-blocking label blocks the release: the release workflow fails while one exists. `keel.yml` names the label (Bagang: `money-loss`). [S3 5/5; R4 4/5; CTO 2026-12-15] Which invariants beyond money and count are release-blocking, and who may remove the label, are open owner calls (section 11.1).
-- **Coverage floor.** CI enforces the line coverage floor in `keel.yml`. [S6 5/5; ADR-0026 d.24]
+- **Release block.** Any open issue that carries the release-blocking label blocks the release: the release workflow fails while one exists. `keel.toml` names the label (Bagang: `money-loss`). [S3 5/5; R4 4/5; CTO 2026-12-15] Which invariants beyond money and count are release-blocking, and who may remove the label, are open owner calls (section 11.1).
+- **Coverage floor.** CI enforces the line coverage floor in `keel.toml`. [S6 5/5; ADR-0026 d.24]
 
 ### 7.5 Flaky-test gate
 
-- Each new or changed test that matches the timing patterns in `keel.yml` (wall-clock time, sleeps, timeouts, keep-alives, real sockets) reruns in CI under induced CPU load. The rerun count and the load recipe come from `keel.yml`. [S5 4/5]
+- Each new or changed test that matches the timing patterns in `keel.toml` (wall-clock time, sleeps, timeouts, keep-alives, real sockets) reruns in CI under induced CPU load. The rerun count and the load recipe come from `keel.toml`. [S5 4/5]
 - Property tests are not rerun this way; the nightly run serves them better. [S5 4/5]
 
 ### 7.6 Mutation testing and nightly runs (optional per project)
@@ -378,16 +378,16 @@ These rules are generic. Each project sets its values in `keel.yml` and its own 
 
 ### 7.7 Benchmarks
 
-- The project supplies timed tests on its busy paths, and the command that runs them, in `keel.yml`. Example: a 10,000-transaction import for Bagang. [Owner 2026-12-15]
-- CI fails on a slowdown past a set percent, set in `keel.yml`. [Owner 2026-12-15]
+- The project supplies timed tests on its busy paths, and the command that runs them, in `keel.toml`. Example: a 10,000-transaction import for Bagang. [Owner 2026-12-15]
+- CI fails on a slowdown past a set percent, set in `keel.toml`. [Owner 2026-12-15]
 - Risk: a wall-clock percent gate on GitHub-hosted runners is noisy, because runner speed varies from run to run. So: [CTO 2026-12-15]
   - A wall-clock percent gate is advisory until the project shows it stable: repeated runs of an unchanged head stay inside the set percent. Only then is it required.
   - A project may instead use assertions that do not depend on runner speed: a scaling assertion (time at 10 times the input stays under about 10 times the time, not 100 times), or an instruction-count assertion.
 - A performance claim in review counts only when the verifier shows it on a big input (section 6.1). [Owner 2026-12-15]
 
-## 8. Project config: `.claude/keel.yml`
+## 8. Project config: `.claude/keel.toml`
 
-### 8.1 What belongs in `keel.yml`
+### 8.1 What belongs in `keel.toml`
 
 Everything that differs between projects. Keel reads nothing project-specific from anywhere else. [Owner 2026-12-15]
 
@@ -409,159 +409,178 @@ Everything that differs between projects. Keel reads nothing project-specific fr
 | `benchmarks` | Benchmark command, gate percent, whether the gate is required yet. |
 | `review` | Models per agent and class, lens texts, breaker invariants, round cap. |
 
-Paths are glob patterns. `**` matches any depth. A file is matched by the first list that names it. [Spec]
+Paths are glob patterns. `**` matches any depth. A pattern ending in `/` names a folder and everything below it. A file is matched by the first list that names it. [Spec]
+
+The file is TOML, read with Python's standard `tomllib`, because the standard library has no YAML parser and Keel takes no third-party package. [CTO 2026-12-15] TOML has no null, so a value the project has not decided is a key left out of the file. [Spec]
+
+`schema/keel.schema.json` defines every key above, with its type. Only `version` and `project` (with `repo`, `default_branch`, and `owners`) are required; a skill that needs another section reports its absence. A key the schema does not name is an error. `scripts/check_config.py <path>` checks a file against the schema: it exits 0 when the file is valid, and exits 1 and names each bad key and its problem when it is not. [Spec]
+
+Keel's skills and checks read the config through `scripts/keel_config.py` (Python 3.13 or later, standard library only): `load(project_dir)` returns the validated `<project_dir>/.claude/keel.toml` as a dict, or raises `ConfigError` with one `key: problem` line per problem; `matches(path, patterns)` tells whether a POSIX path matches any glob, with `**` matching any depth (`PurePosixPath.full_match`). `check_config.py` is a thin command line over the same code. [CTO 2026-12-15]
 
 ### 8.2 Bagang example
 
 Values come from Bagang's records as of 2026-12-15. Lines marked `# confirm` are this draft's mapping of a record's topics to paths, and the adoption pull request confirms them.
 
-```yaml
-# .claude/keel.yml for quiet-node/bagang
-version: 1
+```toml
+# .claude/keel.toml for quiet-node/bagang
+version = 1
 
-project:
-  repo: quiet-node/bagang
-  default_branch: main
-  owners: [quiet-node]                       # CLAUDE.md, Issues: only owner-written issues are tickets
+# Read by the ticket checker and reviewers.
+records = [
+  "CLAUDE.md",
+  "docs/decisions/",
+  "docs/prd/product-requirements.md",
+  "REVIEW.md",                               # R7: to be added; states invariants and escape lessons
+]
 
-records:                                     # read by the ticket checker and reviewers
-  - CLAUDE.md
-  - docs/decisions/
-  - docs/prd/product-requirements.md
-  - REVIEW.md                                # R7: to be added; states invariants and escape lessons
+[project]
+repo = "quiet-node/bagang"
+default_branch = "main"
+owners = ["quiet-node"]                      # CLAUDE.md, Issues: only owner-written issues are tickets
 
-invariants:                                  # K1 fixed list
-  - id: counted-once
-    text: Each purchase is counted once.
-    release_blocking: true                   # R4: a money or count defect gets money-loss
-  - id: never-below-reported
-    text: A count is never below what the bank reports.
-    release_blocking: true                   # R4: count
-  - id: journaled
-    text: Every change is recorded in the journal.
-    release_blocking: null                   # owner call (section 11.1)
-  - id: undo-step-back
-    text: Undo gives the owner a step back.
-    release_blocking: null                   # owner call (section 11.1)
-  - id: key-scope
-    text: A key acts only within its scope.
-    release_blocking: null                   # owner call (section 11.1)
-  - id: no-secret-in-logs
-    text: No log line holds a key, a token, or bank text.
-    release_blocking: null                   # owner call (section 11.1)
+# K1 fixed list. A release_blocking line left out is an owner call (section 11.1).
+[[invariants]]
+id = "counted-once"
+text = "Each purchase is counted once."
+release_blocking = true                      # R4: a money or count defect gets money-loss
 
-tickets:
-  types:
-    feature: feat
-    bug: fix
-    docs: docs
-    tidy-up: refactor
-    rules: chore
-    test: test
-    perf: perf
-  milestones: [9, 11, 13, 19, 31, 32]       # ADR-0021 d.12, plus any ticket labeled owner-trial
+[[invariants]]
+id = "never-below-reported"
+text = "A count is never below what the bank reports."
+release_blocking = true                      # R4: count
 
-labels:
-  needs_rewrite: needs-rewrite               # to be created
-  needs_decision: needs-decision             # to be created
-  release_blocking: money-loss               # to be created; who may remove it is open
-  bug: bug                                   # exists
-  owner_trial: owner-trial                   # exists
-  slice_plan: slice-plan                     # to be created; the lead adds it, the owner removes it to veto
+[[invariants]]
+id = "journaled"
+text = "Every change is recorded in the journal."
 
-commits:
-  types: [feat, fix, docs, refactor, chore, test, perf]
-  scopes: []                                 # none decided
-  signoff: true
+[[invariants]]
+id = "undo-step-back"
+text = "Undo gives the owner a step back."
 
-branches:
-  grandfathered: []                          # filled by the adoption pull request
+[[invariants]]
+id = "key-scope"
+text = "A key acts only within its scope."
 
-pull_requests:
-  size:
-    limit: 500                               # Owner 2026-12-15
-    product_paths: ["src/**/*.rs"]
-    exclude: ["src/**/tests.rs", "src/**/tests/**", "src/storage/testing.rs"]   # confirm
+[[invariants]]
+id = "no-secret-in-logs"
+text = "No log line holds a key, a token, or bank text."
 
-paths:
-  harness:                                   # ADR-0021 d.15
-    - ".github/**"
-    - ".claude/**"
-    - ".cargo/**"
-    - "CLAUDE.md"
-    - "CODEOWNERS"
-    - "deny.toml"
-    - "rust-toolchain.toml"
-    - "rust-toolchain"
-    - "clippy.toml"
-    - ".clippy.toml"
-    - "docs/decisions/0020-code-layout-and-rust-tools.md"
-    - "docs/decisions/0021-gates-and-harness-build-order.md"
-    - "docs/decisions/0026-test-strategy-and-engineering-standards.md"
-    - "docs/decisions/0027-pull-request-review.md"
-  # A glob list cannot express the [lints] and [profile.*] split of Cargo.toml,
-  # case-insensitive names, or symbolic links, so Bagang keeps its own check.
-  harness_check_command: "python3 .github/scripts/harness_paths.py {base} {head}"
-  tests: ["src/**/tests.rs", "src/**/tests/**", "tests/**"]
-  docs: ["**/*.md"]                          # harness wins over docs, so CLAUDE.md is harness
-  test_first:                                # ADR-0026 d.13 areas; confirm each glob
-    money: ["src/money.rs", "src/money/**"]
-    journal_and_undo: ["src/storage/journal.rs", "src/storage/journal/**", "src/storage/undo.rs", "src/storage/undo/**", "src/storage/owner_undo.rs", "src/storage/owner_undo/**", "src/ops/undo.rs", "src/ops/undo/**", "src/ops/owner_undo.rs", "src/ops/owner_undo/**"]
-    keys_and_authorization: ["src/key_file.rs", "src/key_file/**", "src/storage/keys.rs", "src/ops/keys.rs", "src/ops/keys/**", "src/server/**"]
-    upgrades: ["src/storage/upgrade.rs", "src/storage/upgrade/**", "tests/upgrades/**"]
-    backup_and_restore: ["src/storage/backup.rs", "src/storage/backup/**", "src/storage/restore.rs", "src/storage/restore/**", "src/ops/backup.rs", "src/ops/restore.rs", "src/ops/restore/**"]
-    import_and_matching: ["src/import.rs", "src/import/**", "src/storage/imports.rs", "src/storage/imports/**", "src/storage/duplicates.rs", "src/storage/duplicates/**", "src/ops/imports.rs", "src/ops/imports/**", "src/ops/duplicates.rs", "src/ops/duplicates/**", "src/sync.rs", "src/sync/**", "src/storage/sync.rs", "src/storage/sync/**"]
-    secrets: ["src/secret.rs", "src/secret/**", "src/ops/plaid_keys.rs", "src/ops/plaid_keys/**"]
-  risky:                                     # T3 list; confirm each glob
-    keys_and_authorization: ["src/key_file.rs", "src/key_file/**", "src/storage/keys.rs", "src/ops/keys.rs", "src/ops/keys/**"]
-    secrets: ["src/secret.rs", "src/secret/**", "src/ops/plaid_keys.rs", "src/ops/plaid_keys/**"]
-    sign_in: ["src/sign_in.rs", "src/sign_in/**", "src/storage/sign_in.rs", "src/storage/sign_in/**"]
-    http_and_mcp_servers: ["src/server.rs", "src/server/**"]
-    plaid: ["src/plaid.rs", "src/plaid/**"]
-    bank_text_and_file_parsing: ["src/bank_text.rs", "src/bank_text/**", "src/import.rs", "src/import/**"]
-    sql_text: ["src/storage.rs", "src/storage/**"]
+[tickets]
+milestones = [9, 11, 13, 19, 31, 32]         # ADR-0021 d.12, plus any ticket labeled owner-trial
 
-commands:                                    # .github/workflows/ci.yml as of 2026-12-15
-  fast:
-    - "cargo fmt --check"
-    - "cargo clippy --all-targets --locked -- -D warnings"
-  test: "cargo test --locked"
-  test_list: "cargo test --locked -- --list"   # tidy-up check: test names at base and head
-  coverage: "cargo llvm-cov --locked --fail-under-lines 85"
-  deny: "cargo deny --locked check advisories licenses bans sources"
-  mutation: "cargo mutants --in-diff {diff_file}"   # S6: advisory; not installed in CI yet
-  nightly: null                              # S6: first read PROPTEST_CASES in code (14 calls hard-code it)
+[tickets.types]
+feature = "feat"
+bug = "fix"
+docs = "docs"
+tidy-up = "refactor"
+rules = "chore"
+test = "test"
+perf = "perf"
 
-tests:
-  required: []                               # S3: one entry per test an ADR-0026 decision requires
-  invariant_model: "every_order tests in src/storage/imports/tests.rs"   # S2: confirm the exact test names
-  assertions: ["assert!", "assert_eq!", "assert_ne!", "prop_assert!", "prop_assert_eq!"]   # tidy-up check
-  timing_patterns: ["tokio::time", "std::thread::sleep", "Instant", "reqwest", "TcpListener"]   # S5
-  reruns: 20                                 # S5
-  load: "two busy loops (#181)"              # S5 final text; Chen's per-core amendment not adopted
-  coverage_floor_percent: 85
+[labels]
+needs_rewrite = "needs-rewrite"              # to be created
+needs_decision = "needs-decision"            # to be created
+release_blocking = "money-loss"              # to be created; who may remove it is open
+bug = "bug"                                  # exists
+owner_trial = "owner-trial"                  # exists
+slice_plan = "slice-plan"                    # to be created; the lead adds it, the owner removes it to veto
 
-benchmarks:
-  command: null                              # no benches/ yet; a ticket adds the 10,000-transaction import
-  max_slowdown_percent: null                 # set when the benchmark exists
-  required: false                            # true only after the gate is shown stable
+[commits]
+types = ["feat", "fix", "docs", "refactor", "chore", "test", "perf"]
+scopes = []                                  # none decided
+signoff = true
 
-review:
-  round_cap: 3
-  models:
-    verifier: opus
-    reader: {risky_or_test_first: opus, otherwise: sonnet}
-    breaker: {risky_or_test_first: opus, otherwise: sonnet}
-    security: opus
-    gate_weakening: opus
-    correctness: {harness_or_test_first: opus, otherwise: sonnet}
-    tests_and_simplicity: sonnet
-    records: sonnet
-    invariants_lens: opus
-    ticket_checker: sonnet
-  invariants_lens_text: "Can the change lose, duplicate, or miscount a transaction or a cent, and can a crash or a repeat leave a wrong state?"   # ADR-0027 d.2
-  breaker_invariants: [counted-once, never-below-reported, journaled, undo-step-back]   # R1
-  single_source_rules: [money, count, undo]  # R4: a second copy of these is a defect
+[branches]
+grandfathered = []                           # filled by the adoption pull request
+
+[pull_requests.size]
+limit = 500                                  # Owner 2026-12-15
+product_paths = ["src/**/*.rs"]
+exclude = ["src/**/tests.rs", "src/**/tests/**", "src/storage/testing.rs"]   # confirm
+
+[paths]
+harness = [                                  # ADR-0021 d.15
+  ".github/**",
+  ".claude/**",
+  ".cargo/**",
+  "CLAUDE.md",
+  "CODEOWNERS",
+  "deny.toml",
+  "rust-toolchain.toml",
+  "rust-toolchain",
+  "clippy.toml",
+  ".clippy.toml",
+  "docs/decisions/0020-code-layout-and-rust-tools.md",
+  "docs/decisions/0021-gates-and-harness-build-order.md",
+  "docs/decisions/0026-test-strategy-and-engineering-standards.md",
+  "docs/decisions/0027-pull-request-review.md",
+]
+# A glob list cannot express the [lints] and [profile.*] split of Cargo.toml,
+# case-insensitive names, or symbolic links, so Bagang keeps its own check.
+harness_check_command = "python3 .github/scripts/harness_paths.py {base} {head}"
+tests = ["src/**/tests.rs", "src/**/tests/**", "tests/**"]
+docs = ["**/*.md"]                           # harness wins over docs, so CLAUDE.md is harness
+
+[paths.test_first]                           # ADR-0026 d.13 areas; confirm each glob
+money = ["src/money.rs", "src/money/**"]
+journal_and_undo = ["src/storage/journal.rs", "src/storage/journal/**", "src/storage/undo.rs", "src/storage/undo/**", "src/storage/owner_undo.rs", "src/storage/owner_undo/**", "src/ops/undo.rs", "src/ops/undo/**", "src/ops/owner_undo.rs", "src/ops/owner_undo/**"]
+keys_and_authorization = ["src/key_file.rs", "src/key_file/**", "src/storage/keys.rs", "src/ops/keys.rs", "src/ops/keys/**", "src/server/**"]
+upgrades = ["src/storage/upgrade.rs", "src/storage/upgrade/**", "tests/upgrades/**"]
+backup_and_restore = ["src/storage/backup.rs", "src/storage/backup/**", "src/storage/restore.rs", "src/storage/restore/**", "src/ops/backup.rs", "src/ops/restore.rs", "src/ops/restore/**"]
+import_and_matching = ["src/import.rs", "src/import/**", "src/storage/imports.rs", "src/storage/imports/**", "src/storage/duplicates.rs", "src/storage/duplicates/**", "src/ops/imports.rs", "src/ops/imports/**", "src/ops/duplicates.rs", "src/ops/duplicates/**", "src/sync.rs", "src/sync/**", "src/storage/sync.rs", "src/storage/sync/**"]
+secrets = ["src/secret.rs", "src/secret/**", "src/ops/plaid_keys.rs", "src/ops/plaid_keys/**"]
+
+[paths.risky]                                # T3 list; confirm each glob
+keys_and_authorization = ["src/key_file.rs", "src/key_file/**", "src/storage/keys.rs", "src/ops/keys.rs", "src/ops/keys/**"]
+secrets = ["src/secret.rs", "src/secret/**", "src/ops/plaid_keys.rs", "src/ops/plaid_keys/**"]
+sign_in = ["src/sign_in.rs", "src/sign_in/**", "src/storage/sign_in.rs", "src/storage/sign_in/**"]
+http_and_mcp_servers = ["src/server.rs", "src/server/**"]
+plaid = ["src/plaid.rs", "src/plaid/**"]
+bank_text_and_file_parsing = ["src/bank_text.rs", "src/bank_text/**", "src/import.rs", "src/import/**"]
+sql_text = ["src/storage.rs", "src/storage/**"]
+
+# .github/workflows/ci.yml as of 2026-12-15. No nightly key: S6 first reads PROPTEST_CASES in code (14 calls hard-code it).
+[commands]
+fast = [
+  "cargo fmt --check",
+  "cargo clippy --all-targets --locked -- -D warnings",
+]
+test = "cargo test --locked"
+test_list = "cargo test --locked -- --list"  # tidy-up check: test names at base and head
+coverage = "cargo llvm-cov --locked --fail-under-lines 85"
+deny = "cargo deny --locked check advisories licenses bans sources"
+mutation = "cargo mutants --in-diff {diff_file}"   # S6: advisory; not installed in CI yet
+
+[tests]
+required = []                                # S3: one entry per test an ADR-0026 decision requires
+invariant_model = "every_order tests in src/storage/imports/tests.rs"   # S2: confirm the exact test names
+assertions = ["assert!", "assert_eq!", "assert_ne!", "prop_assert!", "prop_assert_eq!"]   # tidy-up check
+timing_patterns = ["tokio::time", "std::thread::sleep", "Instant", "reqwest", "TcpListener"]   # S5
+reruns = 20                                  # S5
+load = "two busy loops (#181)"               # S5 final text; Chen's per-core amendment not adopted
+coverage_floor_percent = 85
+
+# No command and no max_slowdown_percent: no benches/ yet; a ticket adds the 10,000-transaction import.
+[benchmarks]
+required = false                             # true only after the gate is shown stable
+
+[review]
+round_cap = 3
+invariants_lens_text = "Can the change lose, duplicate, or miscount a transaction or a cent, and can a crash or a repeat leave a wrong state?"   # ADR-0027 d.2
+breaker_invariants = ["counted-once", "never-below-reported", "journaled", "undo-step-back"]   # R1
+single_source_rules = ["money", "count", "undo"]   # R4: a second copy of these is a defect
+
+[review.models]
+verifier = "opus"
+reader = { risky_or_test_first = "opus", otherwise = "sonnet" }
+breaker = { risky_or_test_first = "opus", otherwise = "sonnet" }
+security = "opus"
+gate_weakening = "opus"
+correctness = { harness_or_test_first = "opus", otherwise = "sonnet" }
+tests_and_simplicity = "sonnet"
+records = "sonnet"
+invariants_lens = "opus"
+ticket_checker = "sonnet"
 ```
 
 Notes on the Bagang values:
@@ -576,13 +595,13 @@ Bagang-only items that stay in Bagang's ADRs, not in Keel: the every_order Step 
 The plugin and pinning rules below are CTO rulings. [CTO 2026-12-15]
 
 - Keel ships as a Claude Code plugin from the public repository `quiet-node/keel`.
-- A marketplace entry pins Keel by its full commit `sha`.
+- A marketplace entry pins Keel by its full commit `sha`. The pin has two levels: the project's `extraKnownMarketplaces` entry pins the Keel commit that holds `marketplace.json` (its `ref`), and that file's plugin entry pins the plugin files by their own full `sha`. [CTO 2026-12-15]
 - The project enables Keel in its checked-in `.claude/settings.json`, with `extraKnownMarketplaces` and `enabledPlugins`.
-- Each clone runs `claude plugin install keel@<marketplace> --scope project` once.
+- Each clone runs two commands once, in this order: `claude plugin marketplace add "quiet-node/keel#<keel-sha>" --scope project`, then `claude plugin install keel@<marketplace> --scope project`. `install` alone fails with `Plugin "keel" not found in marketplace "keel"`, because the command does not add a marketplace that only `extraKnownMarketplaces` declares. [CTO 2026-12-15]
 - Cloud sessions skip `extraKnownMarketplaces`.
 - Upgrading the pin in a project is a rules (harness) pull request in that project, with a `chore` title.
 
-**Spike ticket, first.** That Keel's skills can read `${CLAUDE_PROJECT_DIR}/.claude/keel.yml` is inferred, not documented. The first Keel ticket is a spike that confirms it on a real clone of Bagang. [CTO 2026-12-15] The spike also records how a cloud session gets Keel, given that it skips `extraKnownMarketplaces`. [Spec]
+**Spike ticket, first.** That Keel's skills can read `${CLAUDE_PROJECT_DIR}/.claude/keel.toml` is inferred, not documented. The first Keel ticket is a spike that confirms it on a real clone of Bagang. [CTO 2026-12-15] The spike also records how a cloud session gets Keel, given that it skips `extraKnownMarketplaces`. [Spec]
 
 - Fallback if the spike fails: the project vendors a pinned copy of Keel into its own `.claude/`. [CTO 2026-12-15]
 
@@ -590,7 +609,7 @@ The plugin and pinning rules below are CTO rulings. [CTO 2026-12-15]
 
 - A plugin installs skills for agent sessions; it cannot install GitHub workflows.
 - Keel is public (owner, 2026-12-15), so any project can call its reusable workflows.
-- Keel exposes the ticket check and the pull request checks as `workflow_call` workflows that read the caller's `.claude/keel.yml`.
+- Keel exposes the ticket check and the pull request checks as `workflow_call` workflows that read the caller's `.claude/keel.toml`.
 - A project calls them by full commit hash: `uses: quiet-node/keel/.github/workflows/<name>.yml@<40-character hash>`.
 - Moving the pin is a rules pull request in the project.
 - The scripts are Python 3 with the standard library only. No third-party packages.
@@ -605,7 +624,7 @@ Until `/keel:review` exists and is pinned, Keel's own pull requests are reviewed
 - **Same rules by hand.** The lead applies section 6.1 by hand: the verifier gets every claim, two grades, one contest, failing test first for behavior fixes, R6 round scope, and one round comment with model IDs, tokens, and the command behind each verdict. [Spec, applying section 6.1]
 - **Commits.** Keel's own commits and squash titles follow section 5 from its first commit. [Spec, applying Owner 2026-12-15]
 - **After bootstrap.** Once `/keel:review` is merged, a Keel pull request is reviewed by the previously pinned Keel version, never by the version in the pull request. [Spec, following the base-branch rule of pr-review SKILL.md step 2]
-- **Suggested order.** The spike of section 9; `keel.yml` schema and `/keel:commit`; `/keel:ticket` with the issue forms and issue Action; `/keel:pr-check` with the reusable workflows; `/keel:review`. Then Bagang adopts Keel in one rules pull request. [Spec]
+- **Suggested order.** The spike of section 9; `keel.toml` schema and `/keel:commit`; `/keel:ticket` with the issue forms and issue Action; `/keel:pr-check` with the reusable workflows; `/keel:review`. Then Bagang adopts Keel in one rules pull request. [Spec]
 
 ## 11. Open decisions
 

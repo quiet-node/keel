@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quiet-node/keel/schema/keel.schema.json",
+  "title": "Keel project config (.claude/keel.toml)",
+  "description": "Every key of SPEC section 8. TOML has no null: a value not yet decided is a key left out.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "project"],
+  "properties": {
+    "version": { "type": "integer", "const": 1, "description": "Schema version of this file." },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "default_branch", "owners"],
+      "properties": {
+        "repo": { "type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$", "description": "owner/name." },
+        "default_branch": { "type": "string", "minLength": 1 },
+        "owners": { "$ref": "#/$defs/names", "minItems": 1, "description": "Logins whose issues count as tickets." }
+      }
+    },
+    "records": { "$ref": "#/$defs/paths", "description": "Records the ticket checker and reviewers read." },
+    "invariants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "text"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+          "text": { "type": "string", "minLength": 1 },
+          "release_blocking": { "type": "boolean", "description": "Left out while the owner has not decided." }
+        }
+      }
+    },
+    "tickets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["types"],
+      "properties": {
+        "types": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["feature", "bug", "docs", "tidy-up", "rules", "test", "perf"],
+          "description": "Each ticket type and the commit type it maps to.",
+          "properties": {
+            "feature": { "type": "string", "minLength": 1 },
+            "bug": { "type": "string", "minLength": 1 },
+            "docs": { "type": "string", "minLength": 1 },
+            "tidy-up": { "type": "string", "minLength": 1 },
+            "rules": { "type": "string", "minLength": 1 },
+            "test": { "type": "string", "minLength": 1 },
+            "perf": { "type": "string", "minLength": 1 }
+          }
+        },
+        "milestones": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 },
+          "description": "Tickets the owner tries before full tests."
+        }
+      }
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["needs_rewrite", "needs_decision", "release_blocking", "bug", "owner_trial", "slice_plan"],
+      "properties": {
+        "needs_rewrite": { "type": "string", "minLength": 1 },
+        "needs_decision": { "type": "string", "minLength": 1 },
+        "release_blocking": { "type": "string", "minLength": 1 },
+        "bug": { "type": "string", "minLength": 1 },
+        "owner_trial": { "type": "string", "minLength": 1 },
+        "slice_plan": { "type": "string", "minLength": 1 }
+      }
+    },
+    "commits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["types"],
+      "properties": {
+        "types": { "$ref": "#/$defs/names", "minItems": 1 },
+        "scopes": { "$ref": "#/$defs/names", "description": "An empty list means no scope is used." },
+        "signoff": { "type": "boolean" }
+      }
+    },
+    "branches": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "grandfathered": { "$ref": "#/$defs/names", "description": "Branches open at adoption that keep their old names." }
+      }
+    },
+    "pull_requests": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["limit", "product_paths"],
+          "properties": {
+            "limit": { "type": "integer", "minimum": 1 },
+            "product_paths": { "$ref": "#/$defs/paths" },
+            "exclude": { "$ref": "#/$defs/paths" }
+          }
+        }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "harness": { "$ref": "#/$defs/paths" },
+        "harness_check_command": { "type": "string", "minLength": 1 },
+        "tests": { "$ref": "#/$defs/paths" },
+        "docs": { "$ref": "#/$defs/paths" },
+        "test_first": { "$ref": "#/$defs/pathGroups" },
+        "risky": { "$ref": "#/$defs/pathGroups" }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fast": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "test": { "type": "string", "minLength": 1 },
+        "test_list": { "type": "string", "minLength": 1 },
+        "coverage": { "type": "string", "minLength": 1 },
+        "deny": { "type": "string", "minLength": 1 },
+        "mutation": { "type": "string", "minLength": 1 },
+        "nightly": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": { "$ref": "#/$defs/names" },
+        "invariant_model": { "type": "string", "minLength": 1 },
+        "assertions": { "$ref": "#/$defs/names" },
+        "timing_patterns": { "$ref": "#/$defs/names" },
+        "reruns": { "type": "integer", "minimum": 1 },
+        "load": { "type": "string", "minLength": 1 },
+        "coverage_floor_percent": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "benchmarks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "type": "string", "minLength": 1 },
+        "max_slowdown_percent": { "type": "number", "minimum": 0 },
+        "required": { "type": "boolean" }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "round_cap": { "type": "integer", "minimum": 1 },
+        "invariants_lens_text": { "type": "string", "minLength": 1 },
+        "breaker_invariants": { "$ref": "#/$defs/names", "description": "Ids from the invariants list." },
+        "single_source_rules": { "$ref": "#/$defs/names" },
+        "models": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "verifier": { "$ref": "#/$defs/model" },
+            "reader": { "$ref": "#/$defs/model" },
+            "breaker": { "$ref": "#/$defs/model" },
+            "security": { "$ref": "#/$defs/model" },
+            "gate_weakening": { "$ref": "#/$defs/model" },
+            "correctness": { "$ref": "#/$defs/model" },
+            "tests_and_simplicity": { "$ref": "#/$defs/model" },
+            "records": { "$ref": "#/$defs/model" },
+            "invariants_lens": { "$ref": "#/$defs/model" },
+            "ticket_checker": { "$ref": "#/$defs/model" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "names": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Glob patterns; ** matches any depth." },
+    "pathGroups": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/paths" },
+      "description": "Named groups of globs; the project chooses the group names."
+    },
+    "model": {
+      "description": "One model for every class, or a model per class of pull request.",
+      "anyOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["otherwise"],
+          "properties": {
+            "risky_or_test_first": { "type": "string", "minLength": 1 },
+            "harness_or_test_first": { "type": "string", "minLength": 1 },
+            "otherwise": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    }
+  }
+}

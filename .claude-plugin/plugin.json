@@ -1,0 +1,8 @@
+{
+  "name": "keel",
+  "description": "One way for agent-built repositories to write tickets, check pull requests, review changes, and write commits.",
+  "author": { "name": "quiet-node" },
+  "homepage": "https://github.com/quiet-node/keel",
+  "repository": "https://github.com/quiet-node/keel",
+  "license": "MIT"
+}
