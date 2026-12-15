@@ -9,10 +9,12 @@ from .frontmatter import split
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import keel_config  # noqa: E402
 import ticket_sections  # noqa: E402
 
 AGENT = ROOT / "agents" / "ticket-checker.md"
 READ_ONLY = {"Read", "Grep", "Glob"}
+FIXTURES = ROOT / "tests" / "fixtures" / "tickets"
 
 
 class AgentTest(unittest.TestCase):
@@ -49,6 +51,13 @@ class AgentTest(unittest.TestCase):
         for name in extras:
             with self.subTest(section=name):
                 self.assertNotIn(name, self.body)
+
+    def test_fixture_tickets_have_every_section(self):
+        config = keel_config.load_file(FIXTURES / "project" / ".claude" / "keel.toml")
+        for path in sorted(FIXTURES.glob("*.md")):
+            with self.subTest(fixture=path.name):
+                body = path.read_text(encoding="utf-8")
+                self.assertEqual(ticket_sections.missing_sections(body, config), [])
 
 
 if __name__ == "__main__":
