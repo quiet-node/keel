@@ -37,15 +37,22 @@ def make_body(ticket_type="feature", drop=(), blank=(), heading="##", newline="\
     return newline.join(parts)
 
 
-def run_main(*argv, config=CONFIG):
-    """Run main in process with load_file patched; return (exit code, stdout, load mock)."""
-    out = io.StringIO()
+def run_all(*argv, config=CONFIG):
+    """Run main in process with load_file patched; return (exit code, stdout, stderr, load mock)."""
+    out, err = io.StringIO(), io.StringIO()
     with (
         mock.patch.object(check_issue_body.keel_config, "load_file", return_value=config) as load,
         contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
     ):
         code = check_issue_body.main(list(argv))
-    return code, out.getvalue(), load
+    return code, out.getvalue(), err.getvalue(), load
+
+
+def run_main(*argv, config=CONFIG):
+    """Like run_all, without stderr: (exit code, stdout, load mock)."""
+    code, out, _, load = run_all(*argv, config=config)
+    return code, out, load
 
 
 class FileCase(unittest.TestCase):
@@ -132,10 +139,38 @@ class BodyTest(FileCase):
             ),
         )
 
+    def test_type_left_empty_by_stripping_is_unknown_not_skipped(self):
+        for text in ("(feature)", "( feature )"):
+            with self.subTest(type=text):
+                body = make_body("feature", drop=("Who uses it", "Usage example"))
+                body = body.replace("## Type\nfeature", f"## Type\n{text}")
+                code, out, _ = self.check(body)
+                self.assertEqual(code, 1)
+                self.assertTrue(out.startswith(f"unknown type '{text}'"), out)
+
     def test_config_is_loaded_from_the_config_path(self):
         path = self.write("body.md", make_body())
         _, _, load = run_main("--body-file", path, "--config", "/x/custom.toml")
         load.assert_called_once_with("/x/custom.toml")
+
+    def test_config_without_the_tickets_section_is_a_config_error(self):
+        path = self.write("body.md", make_body())
+        config = {"project": {"owners": ["quiet-node"]}}
+        code, out, err, _ = run_all("--body-file", path, "--config", CONFIG_PATH, config=config)
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err.count("\n"), 1)
+        self.assertTrue(err.startswith("config error: tickets.types"), err)
+
+    def test_unreadable_body_file_exits_2_without_a_traceback(self):
+        latin1 = self.tmp / "latin1.md"
+        latin1.write_bytes(b"## Goal\n\xff\xfe")
+        bad = {"missing": "/nonexistent/body.md", "directory": str(self.tmp), "not utf-8": str(latin1)}
+        for label, path in bad.items():
+            with self.subTest(file=label):
+                code, out, err, _ = run_all("--body-file", path, "--config", CONFIG_PATH)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("error: "), err)
+                self.assertNotIn("Traceback", err)
 
     def test_config_error_exits_2(self):
         path = self.write("body.md", make_body())
@@ -213,6 +248,34 @@ class EventTest(FileCase):
 
     def test_null_body_adds_label(self):
         self.assertEqual(self.decide(make_event(None)), {"add": ["needs-rewrite"], "remove": []})
+
+    def test_parenthesis_only_type_is_bad(self):
+        body = make_body("feature", drop=("Who uses it",)).replace("## Type\nfeature", "## Type\n(feature)")
+        self.assertEqual(self.decide(make_event(body)), {"add": ["needs-rewrite"], "remove": []})
+        labeled = make_event(body, labels=["needs-rewrite"], action="edited")
+        self.assertEqual(self.decide(labeled), {"add": [], "remove": []})
+
+    def test_config_without_the_labels_section_is_a_config_error(self):
+        path = self.write("event.json", json.dumps(make_event(make_body())))
+        config = {key: value for key, value in CONFIG.items() if key != "labels"}
+        code, out, err, _ = run_all("--event-path", path, "--config", CONFIG_PATH, config=config)
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err.count("\n"), 1)
+        self.assertTrue(err.startswith("config error: labels.needs_rewrite"), err)
+
+    def test_unusable_event_file_exits_2_without_a_traceback(self):
+        cases = {
+            "missing": "/nonexistent/event.json",
+            "not json": self.write("event.json", "{bad"),
+            "no issue": self.write("event.json", "{}"),
+            "not an object": self.write("event.json", "[]"),
+        }
+        for label, path in cases.items():
+            with self.subTest(event=label):
+                code, out, err, _ = run_all("--event-path", path, "--config", CONFIG_PATH)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("error: "), err)
+                self.assertNotIn("Traceback", err)
 
     def test_stdout_is_one_json_object(self):
         path = self.write("event.json", json.dumps(make_event(make_body(drop=("Goal",)))))
