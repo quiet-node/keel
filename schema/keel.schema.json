@@ -137,6 +137,7 @@
         "required": { "$ref": "#/$defs/names" },
         "invariant_model": { "type": "string", "minLength": 1 },
         "assertions": { "$ref": "#/$defs/names" },
+        "test_name_regex": { "type": "string", "minLength": 1, "description": "Selects the lines of commands.test_list that are test names; default every non-blank line." },
         "timing_patterns": { "$ref": "#/$defs/names" },
         "reruns": { "type": "integer", "minimum": 1 },
         "load": { "type": "string", "minLength": 1 },
