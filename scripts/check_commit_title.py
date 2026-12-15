@@ -25,6 +25,8 @@ def check_title(title, types, scopes, squash):
     if "\n" in title or "\r" in title:
         return ["title error: the title must be one line"]
     errors = []
+    if any(char in title for char in '`$"\\'):
+        errors.append('title error: the title must not contain ` $ " or \\: the shell would change it')
     if title != title.strip():
         errors.append("title error: the title has leading or trailing space")
     match = TITLE_PATTERN.match(title.strip())

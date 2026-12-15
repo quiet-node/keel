@@ -99,6 +99,14 @@ class TitleTest(CliCase):
     def test_multiline_title_rejected(self):
         self.assert_fails(self.title("feat: x\nmore"), "the title must be one line")
 
+    def test_shell_special_characters_rejected(self):
+        for char in ("`", "$", '"', "\\"):
+            with self.subTest(char=char):
+                self.assert_fails(
+                    self.title(f"fix: handle {char}None{char} in parser"),
+                    "title error: the title must not contain ` $ \" or \\",
+                )
+
     def test_title_without_colon_rejected(self):
         self.assert_fails(self.title("add a thing"), "expected '<type>(<scope>)!: <description>'")
 
