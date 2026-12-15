@@ -43,6 +43,20 @@ class AgentTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.body)
 
+    def test_recheck_inputs_and_scope(self):
+        for needle in (
+            "On a re-check",
+            "your previous answer",
+            "`diff -u`",
+            "still open, and why it is not fixed",
+            "A fixed finding gets no line.",
+            "only on lines the diff changes",
+            "an `OWNER` conflict anywhere",
+            "Never report a new `REWRITE` finding on a line the diff does not change.",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.body)
+
     def test_verdict_is_the_first_line(self):
         self.assertRegex(self.body, r"(?i)first line")
 
