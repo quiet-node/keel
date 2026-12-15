@@ -49,6 +49,10 @@ class ValidFile(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
 
+    def test_huge_integer_is_still_a_valid_integer(self):
+        result = run_checker(MINIMAL + "[tests]\nreruns = 1" + "0" * 400 + "\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_json_flag_prints_the_parsed_config(self):
         result = run_checker(MINIMAL, "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -162,6 +166,12 @@ class InvalidFile(unittest.TestCase):
 
     def test_deeply_nested_array_is_one_error_line_not_a_traceback(self):
         result = run_checker("x = " + "[" * 600 + "]" * 600 + "\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("invalid TOML", result.stderr)
+
+    def test_integer_over_the_digit_limit_is_one_error_line(self):
+        result = run_checker("x = 1" + "0" * 5000 + "\n")
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("Traceback", result.stderr)
         self.assertIn("invalid TOML", result.stderr)
