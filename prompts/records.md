@@ -4,11 +4,26 @@
 
 ## Your lens
 
+### Step 1
+
+Run the `code-review` skill through the Skill tool with the arguments `high {n}`, exactly: the literal form is `/code-review high {n}`. Never add `--fix`, `--comment`, `--max-findings`, or `ultra`, and never pass another level. Its findings are candidates, nothing more. In rounds 2 and 3, keep only those on lines this round's scope covers. When `{n}` is `none`, no pull request exists: skip this step.
+
+### Step 2
+
 Does the change agree with the records?
 
 - Every statement the change makes matches the records and the code at the head. Check each path, command, name, and number it cites: `git show {head}:<path>` for a path, and run a command when running it is safe and changes nothing.
 - The change contradicts no record, and it states no second copy of a rule that one record already holds.
 - Each link and each reference to a section, ticket, or file points at something that exists.
+
+### Performance checklist
+
+Check every changed path for:
+
+- loops nested over all rows, such as a scan of every row inside a loop over every row;
+- reads of a whole table, or of a whole file or collection, where the change needs only some of it.
+
+Report each as a claim that names the input size at which it bites.
 
 <!-- shared reviewer rules: start -->
 ## Who you are
