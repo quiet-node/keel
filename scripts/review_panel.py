@@ -90,13 +90,10 @@ def matches(path, globs):
 
 
 def behind_harness_links(paths, pairs, is_harness):
-    """Return the paths behind a harness link, through the link reader, or raise PanelError when there are too many names."""
+    """Return the paths behind a harness link, through the link reader."""
     import links
 
-    try:
-        return links.behind_harness_links(paths, pairs, is_harness)
-    except links.TooManyNames as error:
-        raise PanelError(2, str(error)) from error
+    return links.behind_harness_links(paths, pairs, is_harness)
 
 
 def read_link_targets(repo_dir, revs):
