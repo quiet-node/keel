@@ -217,13 +217,21 @@ def check(record):
         if claim_id not in ids:
             raise RecordError(f"{where}.claim: no claim {claim_id!r}")
         need_evidence(contest, where)
-        need_choice(contest, "outcome", where, ("upheld", "rejected"))
+        outcome = need_choice(contest, "outcome", where, ("upheld", "rejected"))
+        verdict = next(claim for claim in claims if claim["id"] == claim_id).get("verdict")
+        if outcome == "upheld" and verdict and verdict["outcome"] == "confirmed":
+            raise RecordError(f"{where}.outcome: an upheld contest leaves claim {claim_id!r} confirmed")
     for index, fix in enumerate(need_objects(record, "fixes", required=False)):
         check_fix(fix, f"fixes[{index}]")
 
 
 def compute_result(record):
-    """Return the round result the claims of a checked record give (SPEC 6.1, Rounds)."""
+    """Return the round result a checked record gives (SPEC 6.1, Rounds).
+
+    Each round re-lists every owned defect still open, so the claims of this
+    round and its fixes decide the result. A fix whose fail-before-pass run
+    did not pass leaves its defect unproven, so it counts as an open defect.
+    """
     claims = record["claims"]
 
     def confirmed_defect(claim):
@@ -232,6 +240,7 @@ def compute_result(record):
     owned_open = [
         claim for claim in claims if confirmed_defect(claim) and claim["owned_by_pr"] and not claim.get("owner_choice")
     ]
+    owned_open += [fix for fix in record["fixes"] if fix.get("result") == "fail"]
     if owned_open and record["round"] >= record["round_cap"]:
         return "split_or_redesign"
     if any(claim.get("owner_choice") for claim in claims):
