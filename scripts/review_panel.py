@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Plan one round of Keel review (SPEC section 6) for a pull request.
+
+Reads the project's keel.toml, the changed paths, the ticket, and the prior
+round comments, and prints the plan as JSON: the round and its scope, the
+classes, the panel, and for each seat its prompt, model, and inputs.
+
+Exit 0 with the plan on stdout. Exit 2 on a config or input problem, and
+exit 3 when the round cap is reached, each with one line on stderr.
+Standard library only.
+"""
+
+import argparse
+import json
+import re
+import sys
+
+PANELS = ("interim", "candidate")
+SECURITY_INPUTS = ("yes", "no", "unknown")
+
+# Seats always print in this order, so a union of panels names each seat once.
+SEAT_ORDER = (
+    "gate_weakening",
+    "records",
+    "reader",
+    "correctness",
+    "tests_and_simplicity",
+    "invariants_lens",
+    "breaker",
+    "verifier",
+)
+
+INTERIM_SEATS = {
+    "docs": {"records"},
+    "code": {"correctness", "tests_and_simplicity"},
+    "test-first": {"correctness", "tests_and_simplicity", "invariants_lens", "breaker"},
+    "rules": {"gate_weakening", "correctness"},
+}
+
+# The candidate panel replaces the code and test-first seats only (SPEC 6.4).
+CANDIDATE_SEATS = {
+    **INTERIM_SEATS,
+    "code": {"reader", "breaker"},
+    "test-first": {"reader", "breaker"},
+}
+
+CLASS_ORDER = ("docs", "code", "test-first", "rules")
+
+# SPEC 6.2 fixes these models for every project.
+VERIFIER_MODEL = "opus"
+SECURITY_MODEL = "opus"
+
+REVIEWER_INPUTS = ["diff", "ticket", "records"]
+VERIFIER_INPUTS = ["diff", "ticket", "records", "invariants", "claims"]
+
+MARKER = re.compile(r"<!-- keel-review-round: (\d+) head: ([0-9a-f]{40}) -->")
+
+
+class PanelError(Exception):
+    """A problem that stops the plan, with the exit code it maps to."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def load_config(path):
+    """Return the parsed keel.toml at path, through the loader of #5."""
+    import keel_config
+
+    try:
+        return keel_config.load(path)
+    except ValueError as error:
+        raise PanelError(2, str(error)) from error
+
+
+def matches(path, globs):
+    """Tell whether path matches any glob, through the matcher of #5."""
+    import keel_config
+
+    return keel_config.matches(path, globs)
+
+
+def test_first_section(body):
+    """Return the ticket's Test first text or None, through the parser of #7."""
+    import ticket_sections
+
+    return ticket_sections.section(body, "Test first")
+
+
+def flatten(groups):
+    """Return every glob of a table of named glob lists."""
+    return [glob for globs in groups.values() for glob in globs]
+
+
+def classes_of(config, paths, ticket):
+    """Return the classes of a change from its paths and its ticket.
+
+    Each path takes the class of the first list that names it: harness (rules),
+    then tests (code), then docs; any other path is code. A path under
+    paths.test_first, or a ticket whose Test first section starts with Yes,
+    adds test-first.
+    """
+    globs = config.get("paths", {})
+    ordered = (("harness", "rules"), ("tests", "code"), ("docs", "docs"))
+    found = set()
+    for path in paths:
+        found.add(
+            next((name for key, name in ordered if matches(path, globs.get(key, []))), "code")
+        )
+    test_first_globs = flatten(globs.get("test_first", {}))
+    if any(matches(path, test_first_globs) for path in paths):
+        found.add("test-first")
+    text = test_first_section(ticket) if ticket else None
+    if text and re.match(r"yes\b", text.strip(), re.I):
+        found.add("test-first")
+    return found
+
+
+def panel_of(review):
+    """Return review.panel, which is interim when absent."""
+    panel = review.get("panel", "interim")
+    if panel not in PANELS:
+        raise PanelError(2, f"review.panel: expected 'interim' or 'candidate', got {panel!r}")
+    return panel
+
+
+def seat_model(seat, models, condition):
+    """Return the configured model of a seat; never pick a default.
+
+    A model entry is a string, or a table keyed by condition and "otherwise".
+    """
+    entry = models.get(seat)
+    if isinstance(entry, dict):
+        entry = entry.get(condition or "otherwise")
+    if not isinstance(entry, str) or not entry:
+        raise PanelError(2, f"no model configured for seat '{seat}'")
+    return entry
+
+
+def round_of(comments, owners, cap):
+    """Return the round number and the head of the last round, if any.
+
+    Only a comment by an owner whose first line is the round marker counts,
+    so a quoted or planted marker never moves the round.
+    """
+    heads = []
+    for comment in comments:
+        if comment.get("author", {}).get("login") not in owners:
+            continue
+        first_line = comment.get("body", "").split("\n", 1)[0].strip()
+        found = MARKER.fullmatch(first_line)
+        if found:
+            heads.append(found.group(2))
+    if len(heads) >= cap:
+        raise PanelError(3, f"round cap {cap} reached: split or redesign the pull request")
+    return len(heads) + 1, heads[-1] if heads else None
+
+
+def build_plan(config, paths, ticket, security, comments):
+    """Return the plan of one review round as a JSON-ready dict."""
+    paths = [path for path in paths if path]
+    if not paths:
+        raise PanelError(2, "no changed paths")
+    if security not in SECURITY_INPUTS:
+        raise PanelError(2, f"security: expected 'yes', 'no', or 'unknown', got {security!r}")
+    review = config.get("review", {})
+    panel = panel_of(review)
+    number, since = round_of(
+        comments, config.get("project", {}).get("owners", []), review.get("round_cap", 3)
+    )
+    classes = classes_of(config, paths, ticket)
+    risky = any(matches(path, flatten(config.get("paths", {}).get("risky", {}))) for path in paths)
+    table = CANDIDATE_SEATS if panel == "candidate" else INTERIM_SEATS
+    names = set().union(*(table[name] for name in classes))
+    conditions = {
+        "reader": "risky_or_test_first" if risky or "test-first" in classes else None,
+        "breaker": "risky_or_test_first" if risky or "test-first" in classes else None,
+        "correctness": "harness_or_test_first" if classes & {"rules", "test-first"} else None,
+    }
+    seats = []
+    for name in SEAT_ORDER:
+        if name == "verifier":
+            seats.append(seat_entry(name, VERIFIER_MODEL, VERIFIER_INPUTS))
+            continue
+        if name not in names:
+            continue
+        model = seat_model(name, review.get("models", {}), conditions.get(name))
+        item = seat_entry(name, model, reviewer_inputs(name, config))
+        if name == "invariants_lens":
+            item["lens_text"] = invariants_lens_text(review)
+        seats.append(item)
+    result = {
+        "round": number,
+        "scope": "fix_commits" if since else "whole_pr",
+        "classes": [name for name in CLASS_ORDER if name in classes],
+        "panel": panel,
+        "seats": seats,
+    }
+    if since:
+        result["since"] = since
+    if risky or security != "no":
+        result["security_review"] = {"model": SECURITY_MODEL}
+    return result
+
+
+def seat_entry(name, model, inputs):
+    """Return one seat of the plan."""
+    return {"seat": name, "prompt": f"prompts/{name}.md", "model": model, "inputs": inputs}
+
+
+def reviewer_inputs(name, config):
+    """Return what a reviewer seat is given besides its prompt."""
+    inputs = list(REVIEWER_INPUTS)
+    if name == "breaker":
+        inputs.append("breaker_invariants")
+        if config.get("commands", {}).get("mutation"):
+            inputs.append("mutation_survivors")
+    return inputs
+
+
+def invariants_lens_text(review):
+    """Return review.invariants_lens_text, which the invariants seat needs."""
+    text = review.get("invariants_lens_text")
+    if not isinstance(text, str) or not text:
+        raise PanelError(2, "review.invariants_lens_text: required for seat 'invariants_lens'")
+    return text
+
+
+def read_text(path):
+    """Return the text of a file, or raise PanelError naming it."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except OSError as error:
+        raise PanelError(2, f"{path}: cannot read: {error.strerror}") from error
+
+
+def main(argv=None):
+    """Print the plan; return the process exit code."""
+    parser = argparse.ArgumentParser(description="Plan one round of Keel review.")
+    parser.add_argument("--config", required=True, help="path of the project's keel.toml")
+    parser.add_argument("--paths-file", required=True, help="changed paths, one per line")
+    parser.add_argument("--ticket-file", help="the ticket body, as Markdown")
+    parser.add_argument(
+        "--security",
+        choices=SECURITY_INPUTS,
+        default="unknown",
+        help="whether the ticket marks the change security-sensitive",
+    )
+    parser.add_argument(
+        "--comments-file", help="prior comments, as `gh pr view <n> --json comments` prints them"
+    )
+    args = parser.parse_args(argv)
+    try:
+        config = load_config(args.config)
+        paths = read_text(args.paths_file).splitlines()
+        ticket = read_text(args.ticket_file) if args.ticket_file else None
+        comments = []
+        if args.comments_file:
+            try:
+                comments = json.loads(read_text(args.comments_file))["comments"]
+            except (ValueError, KeyError, TypeError) as error:
+                raise PanelError(2, f"{args.comments_file}: expected {{\"comments\": [...]}}") from error
+        plan = build_plan(config, paths, ticket, args.security, comments)
+    except PanelError as error:
+        print(error, file=sys.stderr)
+        return error.code
+    print(json.dumps(plan, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

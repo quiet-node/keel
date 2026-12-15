@@ -368,12 +368,12 @@ class PlanOutputTest(StandIns):
         self.assertIn("claims", seat(result, "verifier")["inputs"])
 
     def test_invariants_seat_needs_lens_text(self):
-        review = dict(config()["review"])
-        del review["invariants_lens_text"]
+        cfg = config()
+        del cfg["review"]["invariants_lens_text"]
         self.assert_error(
             2,
             "review.invariants_lens_text: required for seat 'invariants_lens'",
-            lambda: plan(["src/money.rs"], config(review=review)),
+            lambda: plan(["src/money.rs"], cfg),
         )
 
     def test_no_changed_paths_is_an_error(self):
