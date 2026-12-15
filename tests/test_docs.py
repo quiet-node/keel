@@ -50,6 +50,7 @@ class GateDocsTest(unittest.TestCase):
             "posts nothing",
             "fails closed",
             "a job named `keel/review`",
+            "If the runner dies",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, delivery)

@@ -237,6 +237,22 @@ class GateWorkflowTest(unittest.TestCase):
                 self.assertIn(f"api repos/{REPOSITORY}/commits/{HEAD}/status?per_page=100", calls)
                 self.assertEqual(calls.endswith(post), posts, calls)
 
+    def test_repeated_failed_runs_on_a_pending_head_post_at_most_once(self):
+        closing = steps()[-1]
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state"
+            state.write_text("pending no Keel review round for head aaaaaaa\n", encoding="utf-8")
+            gh_body = (
+                f'case "$*" in *POST*) echo "pending Keel review gate could not decide this head" > "{state}" ;; '
+                f'*) cat "{state}" ;; esac'
+            )
+            posts = 0
+            for _ in range(3):
+                code, _, calls = run_step(closing, {"HEAD_SHA": HEAD}, gh_body)
+                self.assertEqual(code, 0)
+                posts += calls.count("--method POST")
+        self.assertEqual(posts, 1)
+
     def test_concurrency_per_pull_request(self):
         concurrency = wt.mapping(wt.block_under(job(), "concurrency:"))
         self.assertEqual(
