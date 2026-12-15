@@ -33,7 +33,9 @@ def resolve(link, links):
     later "..", and a link to a link is followed to its end. A name that equals a link's name only in
     another case or normal form, or only after replacement decoding, may open that link or a folder,
     so both ways are followed. A way ends unreached when a target is empty or absolute, leaves the
-    repository, or needs more than MAX_FOLLOWS links. Following stops after MAX_NAMES lookups.
+    repository, or needs more than MAX_FOLLOWS links. The way that treats a name as a folder is taken
+    before the ways that follow a link of another case, so a looping link cannot use up the
+    MAX_NAMES lookups before the plain way is reached; following stops after MAX_NAMES lookups.
     """
     reached, ways, lookups = set(), [((), tuple(link.split("/")), 0)], 0
     while ways:
@@ -53,12 +55,12 @@ def resolve(link, links):
         else:
             path = "/".join((*done, part))
             found = links.get(keel_config.fold(path), [])
-            if all(name != path for name, _ in found) or "\ufffd" in path:
-                ways.append(((*done, part), rest, follows))
             if follows < MAX_FOLLOWS:
                 for _, target in found:
                     if target and not target.startswith("/"):
                         ways.append((done, tuple(target.split("/")) + rest, follows + 1))
+            if all(name != path for name, _ in found) or "\ufffd" in path:
+                ways.append(((*done, part), rest, follows))
     return reached
 
 
