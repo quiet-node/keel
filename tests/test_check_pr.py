@@ -738,13 +738,19 @@ class HarnessTest(TempDirCase):
         )
         self.assertEqual(line, "PASS harness-alone")
 
-    def test_too_many_names_through_links_fail(self):
+    def test_many_names_through_links_still_find_mixed_paths(self):
         line = self.link_change(
             {"CLAUDE.md": "a\n", "src/a.rs": "x\n"}, {"docs/x": "..", "docs/y": ".."},
             {"CLAUDE.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
         )
-        self.assertTrue(line.startswith("FAIL harness-alone: "), line)
-        self.assertIn("names through symbolic links", line)
+        self.assertEqual(line, "FAIL harness-alone: changed harness paths [CLAUDE.md] together with other paths [src/a.rs]")
+
+    def test_links_to_a_shared_parent_never_block_a_plain_change(self):
+        line = self.link_change(
+            {"README.md": "a\n", "src/a.rs": "x\n"}, {"tests/fx1/up": "..", "tests/fx2/up": ".."},
+            {"README.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
+        )
+        self.assertEqual(line, "PASS harness-alone")
 
     def test_target_of_a_link_named_by_a_folder_glob_is_harness(self):
         line = self.link_change(
@@ -784,6 +790,27 @@ class HarnessTest(TempDirCase):
         config = {**FULL, "paths": {"harness": harness}}
         change = check_pr.read_diff(str(repo), *revs)
         return [line for line in lines(config=config, change=change) if "harness-alone" in line][0]
+
+    def test_link_target_is_cut_at_a_nul_as_git_checks_it_out(self):
+        line = self.tree_change(
+            {
+                b"hooks/lib": (b"120000", b"../scripts/lib\x00junk"),
+                b"scripts/lib/x.sh": (b"100644", b"a\n"), b"src/a.rs": (b"100644", b"x\n"),
+            },
+            {b"scripts/lib/x.sh": (b"100644", b"b\n"), b"src/a.rs": (b"100644", b"y\n")},
+            ["hooks/*"],
+        )
+        self.assertEqual(
+            line, "FAIL harness-alone: changed harness paths [scripts/lib/x.sh] together with other paths [src/a.rs]"
+        )
+
+    def test_link_that_names_itself_in_another_case_never_blocks_a_plain_change(self):
+        line = self.tree_change(
+            {b"h": (b"120000", b"H/../H/x"), b"README.md": (b"100644", b"a\n"), b"src/a.rs": (b"100644", b"x\n")},
+            {b"README.md": (b"100644", b"b\n"), b"src/a.rs": (b"100644", b"y\n")},
+            [".github/**"],
+        )
+        self.assertEqual(line, "PASS harness-alone")
 
     def test_link_in_another_case_does_not_hide_a_harness_target(self):
         line = self.tree_change(
