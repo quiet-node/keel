@@ -131,7 +131,8 @@ Layer 1 has two parts. [Owner 2026-12-15]
    - A gap means the ticket is rewritten.
    - A conflict with a record goes to the owner.
    - It applies the options rule (3.3) and the split rule (3.4).
-   - `/keel:ticket` runs this check. A builder does not start on a ticket that has not passed it. [Spec, following K2's "before any build"]
+   - `/keel:ticket` runs this check. A builder does not start on a ticket that has not passed it, unless the owner filed it as is after the third pass. [Spec, following K2's "before any build"]
+   - A re-check gets the checker's previous answer and `diff -u` of the body since that pass. It reports only whether each earlier finding is fixed, new findings on changed lines, and owner conflicts anywhere. `/keel:ticket` runs at most three passes; when the third still asks for a rewrite, the owner sees the body and the open findings, and files it as is or asks for a rewrite. [CTO 2026-12-15]
 
 An agent acts only on tickets written by the owner. [ADR-0021 d.20; CLAUDE.md, Issues]
 
