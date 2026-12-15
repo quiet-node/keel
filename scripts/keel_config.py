@@ -51,7 +51,8 @@ def join(path, key):
     """Extend a dotted key path with an object key or an array index."""
     if isinstance(key, int):
         return f"{path}[{key}]"
-    return f"{path}.{key}" if path else key
+    name = key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key)
+    return f"{path}.{name}" if path else name
 
 
 def validate_any_of(value, schema, root, path):
