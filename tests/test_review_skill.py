@@ -139,7 +139,8 @@ class SkillTest(unittest.TestCase):
         self.assertIn("run it in the session's checkout, never in the head's", text)
         self.assertIn("The command must print the paths NUL-separated, as `git diff -z` does", text)
         (block,) = command_blocks(text, "review_panel.py")
-        self.assertIn("--harness-paths-file <tmp>/harness.txt", block)
+        self.assertIn("--harness-paths-file <tmp>/harness.txt --harness-exit <harness exit code>", block)
+        self.assertIn("note its exit code: 0, 1, and 2 are its answers, so pass each to the panel", text)
 
     def test_never_loads_what_it_reviews(self):
         text = body()
@@ -243,7 +244,8 @@ class SkillTest(unittest.TestCase):
         used = set(re.findall(r"--[a-z][a-z-]*", block))
         accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_panel, ["--help"])))
         self.assertEqual(
-            used, {"--config", "--paths-file", "--ticket-file", "--security", "--comments-file", "--harness-paths-file"}
+            used, {"--config", "--paths-file", "--ticket-file", "--security", "--comments-file", "--harness-paths-file",
+             "--harness-exit"}
         )
         self.assertLessEqual(used, accepted)
 
