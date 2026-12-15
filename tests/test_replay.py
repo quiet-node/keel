@@ -4,6 +4,7 @@ import ast
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import subprocess
 import sys
@@ -13,6 +14,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+
+try:
+    import round_comment  # noqa: F401  (ticket #10)
+except ImportError:  # #10 is not merged yet: use the test-only stand-in
+    from tests import round_comment_standin
+
+    sys.modules["round_comment"] = round_comment_standin
 
 import replay  # noqa: E402
 
@@ -46,10 +54,13 @@ sys.exit(3 if mode == "exit3" else 0)
 """
 
 
+_claim_ids = itertools.count(1)
+
+
 def claim(file="src/a.rs", line=10, text="the sum drops a row", grade="defect", status="confirmed"):
-    """Return a record claim; a status of None leaves the claim without a verdict."""
+    """Return a record claim; a status other than confirmed or refuted makes it an open claim."""
     result = {
-        "id": "c1",
+        "id": f"c{next(_claim_ids)}",
         "seat": "correctness",
         "text": text,
         "grade": grade,
@@ -57,15 +68,23 @@ def claim(file="src/a.rs", line=10, text="the sum drops a row", grade="defect", 
         "file": file,
         "line": line,
     }
-    if status is not None:
-        result["verdict"] = {"status": status, "evidence": {"kind": "command", "command": "cargo test sum"}}
+    if status in ("confirmed", "refuted"):
+        result["verdict"] = {"outcome": status, "evidence": {"kind": "command", "command": "cargo test sum"}}
+    else:
+        result["grade"] = "open"
+        result["open_reason"] = "not reproduced"
     return result
 
 
 def record(claims=(), tokens=(100,), head=HEX_A):
     """Return a valid round record whose agents used the given token counts."""
+    claims = list(claims)
+    blocking = any(
+        c["grade"] == "open" or (c["grade"] == "defect" and c["verdict"]["outcome"] == "confirmed") for c in claims
+    )
     return {
         "round": 1,
+        "round_cap": 3,
         "head": head,
         "classes": ["code"],
         "panel": "interim",
@@ -73,11 +92,15 @@ def record(claims=(), tokens=(100,), head=HEX_A):
             {"seat": f"seat{i}", "model_id": "claude-opus-5-5", "tokens": count}
             for i, count in enumerate(tokens)
         ],
-        "claims": list(claims),
-        "refutations": [],
+        "claims": claims,
+        "refutations": [
+            {"claim": c["id"], "run": "cargo test sum", "step_reaching_state": "call sum"}
+            for c in claims
+            if c.get("verdict", {}).get("outcome") == "refuted"
+        ],
         "contests": [],
         "fixes": [],
-        "result": "clean",
+        "result": "not_clean" if blocking else "clean",
     }
 
 
@@ -519,7 +542,14 @@ class MatchTest(unittest.TestCase):
         bare = claim()
         del bare["file"], bare["line"]
         self.assertFalse(replay.catches(defect, record([bare])))
-        self.assertEqual(len(replay.round_record.confirmed_defects(record([bare]))), 1)
+        self.assertEqual(len(replay.confirmed_defects(record([bare]))), 1)
+
+    def test_claim_without_a_line_matches_only_a_location_without_ranges(self):
+        bare = claim()
+        del bare["line"]
+        self.assertTrue(replay.catches(load_one_defect(), record([bare])))
+        ranged = load_one_defect(locations=[{"file": "src/a.rs", "line_ranges": [[1, 5]]}])
+        self.assertFalse(replay.catches(ranged, record([bare])))
 
     def test_one_claim_must_meet_every_condition(self):
         defect = load_one_defect(
@@ -702,7 +732,7 @@ class OutputTest(RepoCase):
 
     def test_no_network_imports(self):
         banned = {"socket", "ssl", "http", "urllib", "ftplib", "smtplib", "xmlrpc", "requests", "asyncio", "webbrowser"}
-        for name in ("replay.py", "round_record.py"):
+        for name in ("replay.py",):
             tree = ast.parse((ROOT / "scripts" / name).read_text(encoding="utf-8"))
             imported = set()
             for node in ast.walk(tree):
@@ -713,7 +743,7 @@ class OutputTest(RepoCase):
                 elif isinstance(node, ast.Constant) and node.value == "gh":
                     self.fail(f"{name} names the gh command")
             self.assertFalse(imported & banned, f"{name}: {imported & banned}")
-            self.assertTrue(imported <= set(sys.stdlib_module_names) | {"round_record"}, name)
+            self.assertTrue(imported <= set(sys.stdlib_module_names) | {"round_comment"}, name)
 
 
 if __name__ == "__main__":
