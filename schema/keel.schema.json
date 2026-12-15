@@ -137,6 +137,7 @@
         "required": { "$ref": "#/$defs/names" },
         "invariant_model": { "type": "string", "minLength": 1 },
         "assertions": { "$ref": "#/$defs/names" },
+        "test_name_regex": { "type": "string", "minLength": 1, "description": "Selects the lines of commands.test_list that are test names; default every non-blank line." },
         "timing_patterns": { "$ref": "#/$defs/names" },
         "reruns": { "type": "integer", "minimum": 1 },
         "load": { "type": "string", "minLength": 1 },
@@ -156,6 +157,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "panel": {
+          "type": "string",
+          "enum": ["interim", "candidate"],
+          "description": "The review panel in force: interim (SPEC 6.3) unless the owner adopts the candidate panel (SPEC 6.4)."
+        },
         "round_cap": { "type": "integer", "minimum": 1 },
         "invariants_lens_text": { "type": "string", "minLength": 1 },
         "breaker_invariants": { "$ref": "#/$defs/names", "description": "Ids from the invariants list." },

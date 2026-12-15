@@ -1,0 +1,54 @@
+name: Feature
+description: A new capability
+body:
+  - type: textarea
+    attributes:
+      label: Type
+      value: feature
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Goal
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Who uses it
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Usage example
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Why
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Acceptance criteria
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Must not break
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Test first
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Out of scope
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Size estimate
+    validations:
+      required: true
