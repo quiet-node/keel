@@ -38,6 +38,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -238,7 +239,7 @@ def changed_lines(text):
         elif line.startswith("@@"):
             in_hunk = True
         elif in_hunk and line.startswith(("+", "-")):
-            yield path, line.rstrip()
+            yield path, line.rstrip(" \t\r")
 
 
 def tidy_up_problems(change, config):
@@ -270,11 +271,21 @@ def tidy_up_result(change, issue, branch, config):
     return tidy_up_problems(change, config)
 
 
+def escape(text):
+    """Replace control, format, and line-separator characters with \\u escapes so text stays on one line."""
+    return "".join(
+        (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
+        if unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
+        else char
+        for char in text
+    )
+
+
 def format_line(name, result):
-    """Return the PASS, FAIL, or SKIP line of one check."""
+    """Return the PASS, FAIL, or SKIP line of one check; pull request text in it is escaped."""
     if isinstance(result, Skip):
-        return f"SKIP {name}: {result.reason}" if result.reason else f"SKIP {name}"
-    return f"FAIL {name}: {'; '.join(result)}" if result else f"PASS {name}"
+        return f"SKIP {name}: {escape(result.reason)}" if result.reason else f"SKIP {name}"
+    return f"FAIL {name}: {escape('; '.join(result))}" if result else f"PASS {name}"
 
 
 def run_checks(title, body, branch, issue, config, change=None, config_path=CONFIG_FILE):
