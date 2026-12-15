@@ -6,6 +6,7 @@ the standard library only. Python 3.13 or later (PurePosixPath.full_match).
 """
 
 import json
+import math
 import re
 import tomllib
 from pathlib import Path, PurePosixPath
@@ -117,9 +118,11 @@ def validate_scalar(value, schema, label):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{label}: expected at least {schema['minLength']} character(s)")
         pattern = schema.get("pattern")
-        if pattern and not re.search(pattern, value):
+        if pattern and not re.fullmatch(pattern, value):
             errors.append(f"{label}: {value!r} does not match {pattern}")
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(value):
+            return [f"{label}: expected a finite number, got {value}"]
         if "minimum" in schema and value < schema["minimum"]:
             errors.append(f"{label}: expected at least {schema['minimum']}, got {value}")
         if "maximum" in schema and value > schema["maximum"]:
