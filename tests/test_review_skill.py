@@ -137,6 +137,7 @@ class SkillTest(unittest.TestCase):
         text = body()
         self.assertIn("`git -c core.quotePath=false diff -z --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`", text)
         self.assertIn("run it in the session's checkout, never in the head's", text)
+        self.assertIn("The command must print the paths NUL-separated, as `git diff -z` does", text)
         (block,) = command_blocks(text, "review_panel.py")
         self.assertIn("--harness-paths-file <tmp>/harness.txt", block)
 
