@@ -10,11 +10,10 @@ Keel is a Claude Code plugin that gives a repository built by agents four things
 |---|---|
 | `/keel:ticket` | Drafts a ticket from the template of section 3 and runs the ticket checker on it. |
 | `/keel:pr-check` | Runs the pull request checks of section 4 locally, before a push, with the same rules CI applies. |
-| `/keel:review` | Runs one round of prove-it review (section 6) on a pull request and posts the round comment. |
+| `/keel:review` | Runs one round of Keel review (section 6) on a pull request and posts the round comment. |
 | `/keel:commit` | Writes a Conventional Commits title from the ticket and commits with `git commit -s` (section 5). |
-| `/keel:setup` | Copies Keel's CI scripts and workflow templates into the project at the pinned Keel version (section 9). |
 
-The four skill names `/keel:ticket`, `/keel:pr-check`, `/keel:review`, and `/keel:commit` are the owner's. [Owner 2026-12-15] `/keel:setup` is added for CI delivery. [CTO 2026-12-15] The one-line descriptions above are this draft's reading of what each covers. [Spec]
+The four skill names `/keel:ticket`, `/keel:pr-check`, `/keel:review`, and `/keel:commit` are the owner's. [Owner 2026-12-15] The one-line descriptions above are this draft's reading of what each covers. [Spec]
 
 Keel is generic. It holds no value that belongs to one project. Every project-specific value lives in the project's own file `.claude/keel.yml` (section 8). [Owner 2026-12-15]
 
@@ -167,7 +166,7 @@ Further rules for CI:
 - CI reads `keel.yml` and the project check scripts from the base commit, never from the pull request, so a pull request cannot change the test it is judged by. [Spec, following Bagang classes.md and ci.yml, which run the harness check as the base commit has it]
 - `.claude/keel.yml` is always a harness path, whatever `keel.yml` lists. [Spec]
 - The council's size rule (500 lines needs a "Size:" line, 1000 lines fails CI, with mechanical and coupling exceptions) is replaced by the owner's single limit. [K3 5/5, superseded by Owner 2026-12-15; confirmed CTO 2026-12-15]
-- CI runs from workflow files and Python scripts that `/keel:setup` copied into the project's `.github/` (section 9). [CTO 2026-12-15]
+- CI runs Keel's reusable workflows, which the project calls pinned by full commit hash (section 9). [CTO 2026-12-15]
 
 ### 4.3 Enforcement, layer 3: review
 
@@ -198,9 +197,9 @@ Each commit type has exactly one ticket type of the same row: feature, bug, docs
 - **Grandfathered branches.** Branches open at adoption keep their old names. The adoption pull request lists them in `keel.yml`. [CTO 2026-12-15; the list mechanism is Spec]
 - `/keel:commit` builds the title from the ticket type and the change, and runs `git commit -s`. It never writes a body. [Spec, applying Owner 2026-12-15]
 
-## 6. Prove-it review
+## 6. Keel review
 
-Prove-it review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 apply now. Section 6.3 is the panel that applies now. Section 6.4 is a candidate that is not in force.
+Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 apply now. Section 6.3 is the panel that applies now. Section 6.4 is a candidate that is not in force.
 
 ### 6.1 Rules that apply now, whatever the panel
 
@@ -576,7 +575,7 @@ Bagang-only items that stay in Bagang's ADRs, not in Keel: the every_order Step 
 
 The plugin and pinning rules below are CTO rulings. [CTO 2026-12-15]
 
-- Keel ships as a Claude Code plugin from the private repository `quiet-node/keel`.
+- Keel ships as a Claude Code plugin from the public repository `quiet-node/keel`.
 - A marketplace entry pins Keel by its full commit `sha`.
 - The project enables Keel in its checked-in `.claude/settings.json`, with `extraKnownMarketplaces` and `enabledPlugins`.
 - Each clone runs `claude plugin install keel@<marketplace> --scope project` once.
@@ -587,14 +586,13 @@ The plugin and pinning rules below are CTO rulings. [CTO 2026-12-15]
 
 - Fallback if the spike fails: the project vendors a pinned copy of Keel into its own `.claude/`. [CTO 2026-12-15]
 
-**CI delivery: templates copied by `/keel:setup`.** [CTO 2026-12-15]
+**CI delivery: reusable workflows pinned by hash.** [CTO 2026-12-15]
 
 - A plugin installs skills for agent sessions; it cannot install GitHub workflows.
-- Bagang is public and Keel is private, so Bagang cannot call Keel's actions or reusable workflows.
-- So Keel ships its CI scripts and workflow files as templates. The `/keel:setup` skill copies them into the project at the pinned Keel version.
-- Each copied file starts with a header comment that records the Keel version (the full pinned commit hash) it came from.
-- The project commits the copied files in a rules pull request.
-- Upgrading reruns `/keel:setup` at the new pin, in a new rules pull request.
+- Keel is public (owner, 2026-12-15), so any project can call its reusable workflows.
+- Keel exposes the ticket check and the pull request checks as `workflow_call` workflows that read the caller's `.claude/keel.yml`.
+- A project calls them by full commit hash: `uses: quiet-node/keel/.github/workflows/<name>.yml@<40-character hash>`.
+- Moving the pin is a rules pull request in the project.
 - The scripts are Python 3 with the standard library only. No third-party packages.
 
 ## 10. Bootstrap: reviewing Keel's own pull requests
@@ -607,7 +605,7 @@ Until `/keel:review` exists and is pinned, Keel's own pull requests are reviewed
 - **Same rules by hand.** The lead applies section 6.1 by hand: the verifier gets every claim, two grades, one contest, failing test first for behavior fixes, R6 round scope, and one round comment with model IDs, tokens, and the command behind each verdict. [Spec, applying section 6.1]
 - **Commits.** Keel's own commits and squash titles follow section 5 from its first commit. [Spec, applying Owner 2026-12-15]
 - **After bootstrap.** Once `/keel:review` is merged, a Keel pull request is reviewed by the previously pinned Keel version, never by the version in the pull request. [Spec, following the base-branch rule of pr-review SKILL.md step 2]
-- **Suggested order.** The spike of section 9; `keel.yml` schema and `/keel:commit`; `/keel:ticket` with the issue forms and issue Action; `/keel:pr-check` with the CI templates and `/keel:setup`; `/keel:review`. Then Bagang adopts Keel in one rules pull request. [Spec]
+- **Suggested order.** The spike of section 9; `keel.yml` schema and `/keel:commit`; `/keel:ticket` with the issue forms and issue Action; `/keel:pr-check` with the reusable workflows; `/keel:review`. Then Bagang adopts Keel in one rules pull request. [Spec]
 
 ## 11. Open decisions
 
