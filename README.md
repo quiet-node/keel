@@ -6,7 +6,6 @@ Keel is a Claude Code plugin that gives an agent-built repository one consistent
 - `/keel:pr-check`: CI checks that keep each pull request to one ticket, one focus, and a sane size.
 - `/keel:review`: prove-it review, where a finding counts only when a run proves it.
 - `/keel:commit`: Conventional Commits 1.0.0 titles with a sign-off.
-- `/keel:setup`: copies Keel's CI files into a project at the pinned Keel version.
 - `/keel:config`: prints the project's resolved `.claude/keel.toml`, or names each bad key.
 
 Each project keeps its own values (invariants, risky paths, commands, size limit, models) in `.claude/keel.toml`.
@@ -65,7 +64,8 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
 
 3. Add the project's values as `.claude/keel.toml` (SPEC section 8; the schema is `schema/keel.schema.json`), then run `/keel:config`. It prints the resolved config, or the checker's error naming each bad key.
 
-4. Install the merge lock (SPEC section 9), so a pull request merges only with a clean Keel review round for its current head:
+4. Add the CI callers from `examples/callers`. A project that adopts Keel splits these steps across two pull requests, as the next section says.
+5. Install the merge lock (SPEC section 9), so a pull request merges only with a clean Keel review round for its current head:
    - Copy `examples/callers/keel-review-gate.yml` to `.github/workflows/keel-review-gate.yml`, replace the zeros with `<keel-sha>`, and merge it to the default branch. GitHub runs only the default branch's copy for `pull_request_target` and `issue_comment`.
    - In the repository's Settings, Rules, Rulesets, edit the ruleset that targets the default branch. Turn on **Require status checks to pass**, add the check `keel/review` next to the checks already listed, and choose **GitHub Actions** as its source, so a status set with a personal token does not count. A workflow on any branch of the repository still can set it (SPEC section 9, known limits). Check it once after applying it: a `keel/review` status set with `gh api` and a personal token must leave the check unmet, and the gate's own status must meet it.
    - Through the API, read the ruleset with `gh api repos/<owner>/<repo>/rulesets/<id>`, add `keel/review` to the `required_status_checks` list of its existing `required_status_checks` rule, and never replace the checks already there; then send the whole ruleset back with `gh api --method PUT repos/<owner>/<repo>/rulesets/<id> --input <file>`. For a ruleset that already requires a CI check named `required`, the rule becomes:
@@ -84,6 +84,17 @@ claude plugin update keel@keel --scope project
 ```
 
 Cloud sessions skip `extraKnownMarketplaces`; SPEC section 9 covers them.
+
+### Adopting Keel in a project
+
+CI reads `keel.toml` from the base commit, never from the pull request (SPEC section 4.2), so the pull request that adds `keel.toml` cannot pass Keel's own check. Adopt Keel in two pull requests:
+
+1. Pull request 1: the `.claude/settings.json` pin of step 1, the `.claude/keel.toml` of step 3 with `branches.grandfathered` listing every branch open at adoption, and the project's rules files. It is a harness change; it merges before Keel's CI runs in the project, and it is reviewed by hand, since `/keel:review` reads `keel.toml` from the default branch.
+2. Pull request 2, after pull request 1 merges: the CI callers (SPEC section 9). Copy each workflow in `examples/callers` to `.github/workflows/`, and `examples/callers/keel-prepare/` to `.github/actions/keel-prepare/` with its `steps` set to install the project's toolchain. Replace the zeros with `<keel-sha>`, and make the jobs of `keel-pr-check.yml` required checks on the default branch. `keel-ticket-check.yml` runs on issues, never on a pull request, so it is not a required check.
+
+Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is in `commits.types`, such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
+
+Each pull request open at adoption gets a Keel round 1 that reviews the whole change. Rounds run under the project's earlier review process do not count toward Keel's round number. A pull request that the earlier process sent to split or redesign is split or redesigned before any Keel round.
 
 ## Development
 
