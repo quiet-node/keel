@@ -195,7 +195,7 @@ Each commit type has exactly one ticket type of the same row: feature, bug, docs
 - **Branch prefix equals the commit type.** Example: `fix/184-undo-mark`. [Owner 2026-12-15]
 - **Scopes.** Allowed scopes come from `keel.toml`. An empty list means no scope is used. [Spec]
 - **Old history is never rewritten.** [Owner 2026-12-15]
-- **Grandfathered branches.** Branches open at adoption keep their old names. The adoption pull request lists them in `keel.toml`. [CTO 2026-12-15; the list mechanism is Spec]
+- **Grandfathered branches.** Branches open at adoption keep their old names. The first adoption pull request, the one that adds `keel.toml`, lists them there. [CTO 2026-12-15; the list mechanism is Spec]
 - `/keel:commit` builds the title from the ticket type and the change, and runs `git commit -s`. It never writes a body. [Spec, applying Owner 2026-12-15]
 
 ## 6. Keel review
@@ -263,7 +263,7 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 **Security check** [T3 5/5; Owner 2026-12-15]
 
 - `/security-review` runs as a tool step only when the diff touches a risky path listed in `keel.toml`, or when the ticket's Test first section marks the change security-sensitive. When unsure, run it.
-- A new module that takes input from outside the program joins the risky list in the same pull request. [T3 5/5]
+- A new module that takes input from outside the program joins the risky list. The `keel.toml` change that adds it lands as its own harness pull request, merged before the code pull request, because a harness path changes alone (section 4.2). [T3 5/5; CTO 2026-12-15]
 - The security step is a fresh Opus agent that makes the review `/security-review` makes, of the pull request's diff file and the files at the head. It does not invoke the `/security-review` skill, because that skill reads the diff of the session's own checkout, which is the default branch during a review, so it would review nothing. [CTO 2026-12-15]
 - Known limit: `/keel:review` pre-approves only commands that read and can neither write a file nor run code. Its script runs, its writes, and its post go through the session's own permission rules, so a headless run, such as the replay's record-only mode, must pass its own allow list, and the rule that record-only mode writes nothing to GitHub rests on the skill's text and that list. [CTO 2026-12-15]
 - Bagang-specific: T3 also asks Bagang to repair the checkout tooling of its security step and to measure the step's yield again (section 8.2 notes).
@@ -431,7 +431,7 @@ Keel's skills and checks read the config through `scripts/keel_config.py` (Pytho
 
 ### 8.2 Bagang example
 
-Values come from Bagang's records as of 2026-12-15. Lines marked `# confirm` are this draft's mapping of a record's topics to paths, and the adoption pull request confirms them.
+Values come from Bagang's records as of 2026-12-15. Lines marked `# confirm` are this draft's mapping of a record's topics to paths, and the first adoption pull request confirms them.
 
 ```toml
 # .claude/keel.toml for quiet-node/bagang
@@ -503,7 +503,7 @@ scopes = []                                  # none decided
 signoff = true
 
 [branches]
-grandfathered = []                           # filled by the adoption pull request
+grandfathered = []                           # filled by the first adoption pull request
 
 [pull_requests.size]
 limit = 500                                  # Owner 2026-12-15
@@ -637,7 +637,7 @@ Until `/keel:review` exists and is pinned, Keel's own pull requests are reviewed
 - **Same rules by hand.** The lead applies section 6.1 by hand: the verifier gets every claim, two grades, one contest, failing test first for behavior fixes, R6 round scope, and one round comment with model IDs, tokens, and the command behind each verdict. [Spec, applying section 6.1]
 - **Commits.** Keel's own commits and squash titles follow section 5 from its first commit. [Spec, applying Owner 2026-12-15]
 - **After bootstrap.** Once `/keel:review` is merged, a Keel pull request is reviewed by the previously pinned Keel version, never by the version in the pull request. [Spec, following the base-branch rule of pr-review SKILL.md step 2]
-- **Suggested order.** The spike of section 9; `keel.toml` schema and `/keel:commit`; `/keel:ticket` with the issue forms and issue Action; `/keel:pr-check` with the reusable workflows; `/keel:review`. Then Bagang adopts Keel in one rules pull request. [Spec]
+- **Suggested order.** The spike of section 9; `keel.toml` schema and `/keel:commit`; `/keel:ticket` with the issue forms and issue Action; `/keel:pr-check` with the reusable workflows; `/keel:review`. Then Bagang adopts Keel in two pull requests: a rules pull request that adds `keel.toml`, then one that adds the CI callers. [Spec]
 
 ## 11. Open decisions
 
