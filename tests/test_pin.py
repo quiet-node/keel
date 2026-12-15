@@ -132,7 +132,8 @@ class CheckTest(ProjectCase):
             "    steps:\n"
             "      - uses: actions/checkout@v4\n"
             "      # uses: quiet-node/keel/.github/workflows/x.yml@main\n"
-            "      - run: echo uses quiet-node/keel/.github/workflows/x.yml@main\n",
+            "  four:\n"
+            "    uses: evil-quiet-node/keel/.github/workflows/x.yml@main\n",
         )
         self.write("keel.yml", caller(HASH_A))
         result = self.check()
@@ -175,6 +176,48 @@ class CheckTest(ProjectCase):
     def test_missing_project_directory_exits_2(self):
         result = run_pin("check", str(self.project / "nope"))
         self.assertEqual(result.returncode, 2)
+
+    def test_other_yaml_spellings_fail_closed(self):
+        path = "quiet-node/keel/.github/workflows/ticket-check.yml"
+        spellings = {
+            "flow-mapping-tag": (f"    c: {{uses: {path}@v1}}\n", 6),
+            "flow-mapping-hash": (f"    c: {{uses: {path}@{HASH_A}}}\n", 6),
+            "quoted-key": (f'    "uses": {path}@main\n', 6),
+            "space-before-colon": (f"    uses : {path}@main\n", 6),
+            "value-on-next-line": (f"    uses:\n      {path}@main\n", 7),
+            "folded-scalar": (f"    uses: >-\n      {path}@main\n", 7),
+            "anchor": (f"    uses: &pin {path}@main\n", 6),
+            "run-line": (f"    steps:\n      - run: echo {path}@main\n", 7),
+            "trailing-comment": (f"    uses: ./local.yml # {path}@main\n", 6),
+        }
+        for name, (line, expected) in spellings.items():
+            with self.subTest(spelling=name):
+                self.write("ok.yml", caller(HASH_A))
+                self.write("odd.yml", "name: odd\non: push\njobs:\n  one:\n    needs: []\n" + line)
+                result = self.check()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                errors = result.stderr.decode().splitlines()
+                self.assertEqual(len(errors), 1, errors)
+                self.assertTrue(errors[0].startswith(f"{WORKFLOWS}/odd.yml:{expected}: Keel workflow reference"), errors)
+                self.assertEqual(result.stdout, b"")
+
+    def test_only_unrecognized_spelling_is_not_reported_as_missing(self):
+        self.write("odd.yml", "jobs:\n  one: {uses: quiet-node/keel/.github/workflows/x.yml@main}\n")
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("no Keel workflow reference found", result.stderr.decode())
+        self.assertIn("odd.yml:2:", result.stderr.decode())
+
+    def test_unreadable_workflows_directory_exits_2(self):
+        self.write("a.yml", caller(HASH_A))
+        directory = self.project / WORKFLOWS
+        directory.chmod(0)
+        self.addCleanup(directory.chmod, 0o755)
+        if os.access(directory, os.R_OK):
+            self.skipTest("running as a user that can read any directory")
+        result = self.check()
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn(b"Traceback", result.stderr)
 
 
 class MoveTest(ProjectCase):
@@ -284,6 +327,51 @@ class MoveTest(ProjectCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("b.yml", result.stderr.decode())
         self.assertEqual(snapshot(self.project), before, "the writable file must stay untouched too")
+
+    def test_unrecognized_spelling_refused_and_nothing_written(self):
+        self.write("a.yml", caller(HASH_A))
+        self.write("b.yml", "jobs:\n  one: {uses: quiet-node/keel/.github/workflows/x.yml@v1}\n")
+        before = snapshot(self.project)
+        result = self.move(HASH_B)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(f"{WORKFLOWS}/b.yml:2:", result.stderr.decode())
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_non_utf8_to_exits_2_without_a_traceback(self):
+        self.write("a.yml", caller(HASH_A))
+        before = snapshot(self.project)
+        result = self.move("\udcff" + "b" * 39)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_a_hard_link_is_not_written_through(self):
+        self.write("a.yml", caller(HASH_A))
+        outside = self.project / "outside.yml"
+        os.link(self.project / WORKFLOWS / "a.yml", outside)
+        result = self.move(HASH_B)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outside.read_text(), caller(HASH_A))
+        self.assertEqual((self.project / WORKFLOWS / "a.yml").read_text(), caller(HASH_B))
+
+    def test_file_mode_is_kept(self):
+        self.write("a.yml", caller(HASH_A))
+        path = self.project / WORKFLOWS / "a.yml"
+        path.chmod(0o640)
+        self.assertEqual(self.move(HASH_B).returncode, 0)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+
+    def test_unreadable_workflows_directory_exits_2(self):
+        self.write("a.yml", caller(HASH_A))
+        directory = self.project / WORKFLOWS
+        directory.chmod(0)
+        self.addCleanup(directory.chmod, 0o755)
+        if os.access(directory, os.R_OK):
+            self.skipTest("running as a user that can read any directory")
+        result = self.move(HASH_B)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn(b"Traceback", result.stderr)
 
     def test_no_reference_fails_and_writes_nothing(self):
         self.write("a.yml", "name: nothing\n")
