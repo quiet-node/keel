@@ -18,6 +18,7 @@ PROMPTS = ROOT / "prompts"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import review_panel  # noqa: E402
+import review_ready  # noqa: E402
 import round_comment  # noqa: E402
 
 STEPS_IN_ORDER = (
@@ -112,7 +113,7 @@ class SkillTest(unittest.TestCase):
         self.assertIn("Take the ticket number alone, without reading the body", text)
         reads = [command for command in re.findall(r"`(gh pr view [^`]*)`", text) if re.search(r"--json \S*\bbody\b", command)]
         self.assertEqual(len(reads), 1)
-        self.assertIn("--jq '.body | capture(", reads[0])
+        self.assertIn("--jq '.body | (capture(", reads[0])
 
     def test_allowed_tools_only_read(self):
         fields, _ = split(SKILL)
@@ -151,6 +152,27 @@ class SkillTest(unittest.TestCase):
         self.assertIn("`git diff --output=<tmp>/diff.patch --ignore-submodules=none <base>...<head>`", text)
         self.assertNotIn("--name-only", text)
         self.assertIn("symbolic link", step(text, 2))
+
+    def test_no_round_cap_exit(self):
+        text = body()
+        self.assertNotIn("Exit 3", text)
+        self.assertNotIn("round cap is reached", text)
+        self.assertIn("from round 2 on", step(text, 3))
+        for path in [SKILL, *sorted(PROMPTS.glob("*.md"))]:
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?i)rounds 2 and 3")
+
+    def test_no_round_after_split_or_redesign(self):
+        text = body()
+        self.assertIn(
+            "`split_or_redesign`: an owned defect is still open at or after the round cap. Run no further round on this pull request: it is split or redesigned.",
+            text,
+        )
+
+    def test_spec_rounds_have_no_cap(self):
+        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+        self.assertIn("- Round 2 and every later round read the fix commits in full", spec)
+        self.assertNotRegex(spec, r"(?i)rounds 2 and 3")
 
     def test_never_loads_what_it_reviews(self):
         text = body()
@@ -258,6 +280,74 @@ class SkillTest(unittest.TestCase):
              "--harness-exit", "--base", "--head"}
         )
         self.assertLessEqual(used, accepted)
+
+    def test_record_only_lists_every_code_review_seat(self):
+        record = step(body(), 8)
+        self.assertIn(
+            "for each planned seat whose prompt has the code-review step: every seat but the breaker and the verifier.",
+            record,
+        )
+        self.assertNotIn("`correctness` and `reader`", record)
+
+    def test_spec_every_lens_seat_runs_code_review(self):
+        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+        rules = spec[spec.index("### 6.1 Rules") : spec.index("### 6.2 Models")]
+        self.assertIn(
+            "- Every lens seat (records, gate weakening, correctness, tests and simplicity, invariants lens, and "
+            "the reader) runs `/code-review high <n>` as its first step. Its findings are candidates the verifier "
+            "runs, nothing more. The breaker, the security step, and the verifier do not run it. [CTO 2026-12-15]",
+            rules,
+        )
+        self.assertIn(
+            "- The reviewer that runs `/code-review high` also checks for loops nested over all rows and for reads "
+            "of a whole table.",
+            rules,
+        )
+        self.assertIn("- So every lens seat carries this checklist. [CTO 2026-12-15]", rules)
+        self.assertNotIn("the correctness reviewer carries this checklist", rules)
+
+    def test_readiness_runs_before_any_agent(self):
+        text = body()
+        self.assertIn(
+            "--jq '.body | (capture(\"(?:Closes|Part of) #(?<t>[0-9]+)\") | .t) as $t | if test(\"\\\\b(close[sd]?|fix(e[sd])?"
+            "|resolve[sd]?) #\" + $t + \"\\\\b\"; \"i\") then \"Closes \" + $t else \"Part of \" + $t end'",
+            text,
+        )
+        self.assertIn("A body that says `Part of #<t>` and also closes #<t> with any GitHub closing keyword", text)
+        (block,) = command_blocks(text, "review_ready.py")
+        used = set(re.findall(r"--[a-z][a-z-]*", block))
+        accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_ready, ["--help"])))
+        self.assertEqual(
+            used,
+            {"--config", "--check-runs-file", "--ticket", "--link", "--labels-file", "--comments-file", "--commits-file"},
+        )
+        self.assertLessEqual(used, accepted)
+        self.assertLess(text.index("review_ready.py"), text.index("review_panel.py"))
+        for line in (
+            "`gh api -X GET repos/<repo>/commits/<head>/check-runs -f check_name=<check> -f filter=latest > <tmp>/check-runs.json`",
+            "`git rev-list --topo-order --parents <base>..<head> > <tmp>/commits.txt`",
+            "Exit 1 or 2: show its message to the owner and stop. No agent starts.",
+            "Record-only mode skips this check: it has no pull request and no CI.",
+            "When it prints a `trial` that is not null, copy it into the draft as `trial`.",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, text)
+
+    def test_spec_states_readiness(self):
+        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+        rules = spec[spec.index("### 6.1 Rules") : spec.index("### 6.2 Models")]
+        for phrase in (
+            "**Before a round starts** [CTO 2026-12-15]",
+            "the check named by `review.required_check` is green at the head",
+            "an owner comment whose first line is `Trial <hash>:` confirms a trial of a commit of the pull request",
+            "Without `review.required_check`, `/keel:review` stops in lead mode",
+            "- the commit the owner tried, and every commit after it, when the ticket needs a trial;",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rules)
+        config = spec[spec.index("### 8.1") : spec.index("## 9.")]
+        self.assertIn("required CI check", config)
+        self.assertIn('required_check = "required"', config)
 
     def test_writing_rules(self):
         fields, text = split(SKILL)

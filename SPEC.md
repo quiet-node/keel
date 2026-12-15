@@ -58,7 +58,7 @@ Out of scope: product features of any adopter, release pipelines, and the measur
 - **Head.** The pull request's latest commit, named by its full 40-character hash. Example: the hash a round comment names on its first line.
 - **Base.** The default branch (`origin/main`) at the time of the round. Example: the verifier runs a reproduction there to test "predates".
 - **Predates.** A defect that already exists on the base, that the pull request did not introduce, and that it does not make reachable or worse. Example: a wrong count on `main` in a path the pull request leaves as it was.
-- **Contest.** The author's one chance to dispute a defect, only with a passing test at the head or a quoted record line. Example: the author quotes an ADR line that permits the refusal, and no release-blocking invariant breaks.
+- **Contest.** The author's one chance to dispute a defect, only with a passing test at the head or a quoted record line. Example: the author quotes an ADR line that permits the refusal, and no invariant listed in `keel.toml` breaks.
 - **Fail-before-pass.** A new test fails on the old code and passes on the new code. Example: the test commit fails, the fix commit after it passes.
 - **Flaky test.** A test that sometimes fails with no code change. Example: Bagang's E08, which failed 12 of 70 runs only under CPU load.
 - **Loaded rerun.** Running a test many times while the CPU is kept busy, to expose a flaky test. Example: 20 runs of a keep-alive test with busy loops running beside it.
@@ -131,7 +131,8 @@ Layer 1 has two parts. [Owner 2026-12-15]
    - A gap means the ticket is rewritten.
    - A conflict with a record goes to the owner.
    - It applies the options rule (3.3) and the split rule (3.4).
-   - `/keel:ticket` runs this check. A builder does not start on a ticket that has not passed it. [Spec, following K2's "before any build"]
+   - `/keel:ticket` runs this check. A builder does not start on a ticket that has not passed it, unless the owner filed it as is after the third pass. [Spec, following K2's "before any build"]
+   - A re-check gets the checker's previous answer and `diff -u` of the body since that pass. It reports only whether each earlier finding is fixed, new findings on changed lines, and owner conflicts anywhere. `/keel:ticket` runs at most three passes; when the third still asks for a rewrite, the owner sees the body and the open findings, and files it as is or asks for a rewrite. [CTO 2026-12-15]
 
 An agent acts only on tickets written by the owner. [ADR-0021 d.20; CLAUDE.md, Issues]
 
@@ -198,7 +199,7 @@ Each commit type has exactly one ticket type of the same row: feature, bug, docs
 - **Branch prefix equals the commit type.** Example: `fix/184-undo-mark`. [Owner 2026-12-15]
 - **Scopes.** Allowed scopes come from `keel.toml`. An empty list means no scope is used. [Spec]
 - **Old history is never rewritten.** [Owner 2026-12-15]
-- **Grandfathered branches.** Branches open at adoption keep their old names. The adoption pull request lists them in `keel.toml`. [CTO 2026-12-15; the list mechanism is Spec]
+- **Grandfathered branches.** Branches open at adoption keep their old names. The first adoption pull request, the one that adds `keel.toml`, lists them there. [CTO 2026-12-15; the list mechanism is Spec]
 - `/keel:commit` builds the title from the ticket type and the change, and runs `git commit -s`. It never writes a body. [Spec, applying Owner 2026-12-15]
 
 ## 6. Keel review
@@ -212,6 +213,16 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 - Every reviewer, the breaker, and the verifier is a fresh agent other than the author. Each reads and runs checks, and never changes the branch. [ADR-0027 d.1, d.8]
 - Reviewers stay blind to each other. Every finding any reviewer reports is kept, with no vote. The verifier filters them by running each one. [T1 4/5]
 - There is no debate thread and no cross-read where reviewers rate each other's findings. [R5 5/5; O3 5/5]
+- Every lens seat (records, gate weakening, correctness, tests and simplicity, invariants lens, and the reader) runs `/code-review high <n>` as its first step. Its findings are candidates the verifier runs, nothing more. The breaker, the security step, and the verifier do not run it. [CTO 2026-12-15]
+
+**Before a round starts** [CTO 2026-12-15]
+
+- In lead mode, `/keel:review` starts no agent until the pull request is ready for review:
+  1. the check named by `review.required_check` is green at the head: it has a run there, and every run of it completed with success;
+  2. when the pull request says `Closes #n` and ticket n is listed in `tickets.milestones` or carries the `labels.owner_trial` label, an owner comment whose first line is `Trial <hash>:` confirms a trial of a commit of the pull request. The last such comment counts. A `Part of #n` slice needs no trial.
+- Without `review.required_check`, `/keel:review` stops in lead mode and names the key.
+- Record-only mode runs neither check: it has no pull request and no CI.
+- The round comment names the commit the owner tried and every commit after it, merges of the default branch left out, so the owner sees what the trial did not cover.
 
 **A finding counts only when a run proves it** [Owner 2026-12-15; R2 5/5; R3 5/5]
 
@@ -223,12 +234,14 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 - A claim it can neither reproduce nor refute stays open, with the reason it could not be run. The author settles it with a committed test, or it goes to the owner before the merge. It never fades to a lower grade by default. [R2 5/5]
 - Every verdict names the command or the quoted line it rests on. [R2 5/5]
 
-**When a refutation stands** [R3 5/5]
+**When a refutation stands** [R3 5/5; CTO 2026-12-15 extends the guard to every listed invariant]
 
 - Only in one of two cases:
   1. A run at the head passes, and that run reaches the state the claim names.
-  2. A quoted record line permits the behavior, and no invariant listed as release-blocking in `keel.toml` breaks.
-- "The ticket asks for it" never refutes a claim that breaks a release-blocking invariant. Such a claim goes to the owner as a product choice before the merge.
+  2. A quoted record line permits the behavior, and no invariant listed in `keel.toml` breaks, release-blocking or not.
+- "The ticket asks for it" never refutes a claim that breaks an invariant listed in `keel.toml`, release-blocking or not. Such a claim goes to the owner as a product choice before the merge.
+- A contest by a quoted record line is upheld only under case 2.
+- `release_blocking` decides only which defects get the release-blocking label, and through that label the fail-before-pass gate of section 7.3 and the release block of section 7.4.
 - A dismissal with no run and no record is not allowed. Each refutation names its run and the step where it reaches the claimed state.
 
 **Two grades** [R4 4/5; Owner 2026-12-15]
@@ -251,22 +264,23 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 - Exemptions, from the final R5 and S4 wording:
   - A fix of a flaky test is exempt, because a flake cannot fail on demand. It passes the loaded rerun of section 7.5 instead.
   - A fix to text, such as a pull request body or hint wording, or to a duplicated rule, cites the line it changed.
+  - A fix to text that states how the code behaves also names the test that pins that behavior. The verifier runs that test at the head, and a pass refutes the claim by that run. With no such test, the fix is not shown. [CTO 2026-12-15]
 - The absolute wording of O4 ("no fix of a confirmed defect lands without its failing test committed first") failed 0/5 and is not a Keel rule. Its amended wording is an open owner call (section 11.1). [O4 0/5]
 
 **Rounds** [R6 5/5; Owner 2026-12-15]
 
 - Round 1 covers the whole pull request.
-- Rounds 2 and 3 read the fix commits in full, plus every function and test function those commits add or change, and the helpers those tests call. They do not read whole test files.
+- Round 2 and every later round read the fix commits in full, plus every function and test function those commits add or change, and the helpers those tests call. They do not read whole test files.
 - A defect found in any round counts at full grade, whatever caused it.
 - Rounds continue until no defect the pull request owns is open.
-- If a defect the pull request owns is still open after round 3, the pull request is split or redesigned. It never counts as clean with a follow-up issue. Only product choices go to the owner.
+- If a defect the pull request owns is still open after round 3, the pull request is split or redesigned. It never counts as clean with a follow-up issue. Only product choices go to the owner. Once a round comment records split or redesign, the panel planner refuses any further round on that pull request.
 - A round is clean when no defect the pull request owns is open and every other defect has its ticket.
 - A clean round counts only for its head. Any later push needs a new round, except a push that only merges the default branch with no conflict; the lead records that new head's full hash. [ADR-0027 d.7]
 
 **Security check** [T3 5/5; Owner 2026-12-15]
 
 - `/security-review` runs as a tool step only when the diff touches a risky path listed in `keel.toml`, or when the ticket's Test first section marks the change security-sensitive. When unsure, run it.
-- A new module that takes input from outside the program joins the risky list in the same pull request. [T3 5/5]
+- A new module that takes input from outside the program joins the risky list. The `keel.toml` change that adds it lands as its own harness pull request, merged before the code pull request, because a harness path changes alone (section 4.2). [T3 5/5; CTO 2026-12-15]
 - The security step is a fresh Opus agent that makes the review `/security-review` makes, of the pull request's diff file and the files at the head. It does not invoke the `/security-review` skill, because that skill reads the diff of the session's own checkout, which is the default branch during a review, so it would review nothing. [CTO 2026-12-15]
 - Known limit: `/keel:review` pre-approves only commands that read and can neither write a file nor run code. Its script runs, its writes, and its post go through the session's own permission rules, so a headless run, such as the replay's record-only mode, must pass its own allow list, and the rule that record-only mode writes nothing to GitHub rests on the skill's text and that list. [CTO 2026-12-15]
 - Bagang-specific: T3 also asks Bagang to repair the checkout tooling of its security step and to measure the step's yield again (section 8.2 notes).
@@ -281,13 +295,14 @@ One comment per round, posted by the lead. It holds:
 - each refutation with its run and the step that reaches the claimed state;
 - each contest and its result;
 - each fix commit, with the fail-before-pass command and its result;
+- the commit the owner tried, and every commit after it, when the ticket needs a trial;
 - the result: clean, not clean, split or redesign, or waiting on an owner choice.
 
 **Reader checklist for performance** [Owner 2026-12-15]
 
 - The reviewer that runs `/code-review high` also checks for loops nested over all rows and for reads of a whole table.
 - No extra reviewer seat is added for performance or quality. [Owner 2026-12-15]
-- Until the candidate panel exists, the correctness reviewer carries this checklist. [Spec]
+- So every lens seat carries this checklist. [CTO 2026-12-15]
 
 ### 6.2 Models
 
@@ -420,7 +435,7 @@ Everything that differs between projects. Keel reads nothing project-specific fr
 | `commands` | Fast check, test, test list, coverage, dependency check, mutation, and nightly commands. |
 | `tests` | Required-test registry, the invariant model test, assertion names and the test-name regex for the tidy-up check, timing patterns, rerun count, load recipe, coverage floor. |
 | `benchmarks` | Benchmark command, gate percent, whether the gate is required yet. |
-| `review` | Models per agent and class, lens texts, breaker invariants, round cap. |
+| `review` | Models per agent and class, lens texts, breaker invariants, round cap, and the required CI check that must be green before a round. |
 
 Paths are glob patterns. `**` matches any depth. A pattern ending in `/` names a folder and everything below it. A file is matched by the first list that names it. [Spec] Matching ignores case: a path also matches when path and pattern match in Unicode canonical caseless form, because a case-insensitive file system opens `claude.md` as `CLAUDE.md`. [CTO 2026-12-15]
 
@@ -434,7 +449,7 @@ Keel's skills and checks read the config through `scripts/keel_config.py` (Pytho
 
 ### 8.2 Bagang example
 
-Values come from Bagang's records as of 2026-12-15. Lines marked `# confirm` are this draft's mapping of a record's topics to paths, and the adoption pull request confirms them.
+Values come from Bagang's records as of 2026-12-15. Lines marked `# confirm` are this draft's mapping of a record's topics to paths, and the first adoption pull request confirms them.
 
 ```toml
 # .claude/keel.toml for quiet-node/bagang
@@ -506,7 +521,7 @@ scopes = []                                  # none decided
 signoff = true
 
 [branches]
-grandfathered = []                           # filled by the adoption pull request
+grandfathered = []                           # filled by the first adoption pull request
 
 [pull_requests.size]
 limit = 500                                  # Owner 2026-12-15
@@ -582,6 +597,7 @@ required = false                             # true only after the gate is shown
 
 [review]
 round_cap = 3
+required_check = "required"                  # the CI check that must be green before a round
 invariants_lens_text = "Can the change lose, duplicate, or miscount a transaction or a cent, and can a crash or a repeat leave a wrong state?"   # ADR-0027 d.2
 breaker_invariants = ["counted-once", "never-below-reported", "journaled", "undo-step-back"]   # R1
 single_source_rules = ["money", "count", "undo"]   # R4: a second copy of these is a defect
@@ -640,7 +656,7 @@ Until `/keel:review` exists and is pinned, Keel's own pull requests are reviewed
 - **Same rules by hand.** The lead applies section 6.1 by hand: the verifier gets every claim, two grades, one contest, failing test first for behavior fixes, R6 round scope, and one round comment with model IDs, tokens, and the command behind each verdict. [Spec, applying section 6.1]
 - **Commits.** Keel's own commits and squash titles follow section 5 from its first commit. [Spec, applying Owner 2026-12-15]
 - **After bootstrap.** Once `/keel:review` is merged, a Keel pull request is reviewed by the previously pinned Keel version, never by the version in the pull request. [Spec, following the base-branch rule of pr-review SKILL.md step 2]
-- **Suggested order.** The spike of section 9; `keel.toml` schema and `/keel:commit`; `/keel:ticket` with the issue forms and issue Action; `/keel:pr-check` with the reusable workflows; `/keel:review`. Then Bagang adopts Keel in one rules pull request. [Spec]
+- **Suggested order.** The spike of section 9; `keel.toml` schema and `/keel:commit`; `/keel:ticket` with the issue forms and issue Action; `/keel:pr-check` with the reusable workflows; `/keel:review`. Then Bagang adopts Keel in two pull requests: a rules pull request that adds `keel.toml`, then one that adds the CI callers. [Spec]
 
 ## 11. Open decisions
 
@@ -654,7 +670,7 @@ Until `/keel:review` exists and is pinned, Keel's own pull requests are reviewed
 6. **Amended wording of O4, O6, and O8.** [O4 0/5; O6 0/5; O8 2/5]
    - O4: scope the rule to a "confirmed behavioral defect"; flaky-test fixes use the loaded rerun; text fixes cite the changed line.
    - O6: say where E06 was missed. The count of escapes seen and parked is disputed: 4 (Ada, Ben, Dana, Eli) or 5 (Chen, who counts E06). E06 was missed by the review of the pull request that introduced it, then named and parked as "predates" in #177 round 3.
-   - O8: the test-pin rule binds only text that states how the engine behaves today; a decision about future behavior names the ticket whose tests will pin it.
+   - O8: the test-pin rule for text that states how the code behaves today is in force by CTO ruling of 2026-12-15 (section 6.1). Whether a decision about future behavior names the ticket whose tests will pin it stays open.
 
 ### 11.2 Design questions this draft could not settle from the record
 
@@ -682,7 +698,7 @@ Council propositions used, with final votes:
 | O4 | 0/5 | 6.1, 11.1 (not a rule) |
 | O6 | 0/5 | 11.1 |
 | O7 | 5/5 | 3.3 |
-| O8 | 2/5 | 11.1 (not a rule) |
+| O8 | 2/5 | 6.1 (its pin rule for today's behavior, by CTO ruling), 11.1 |
 | T1 | 4/5 | 6.1, 6.4 |
 | T2 | 5/5 | 7.1 |
 | T3 | 5/5 | 6.1 |

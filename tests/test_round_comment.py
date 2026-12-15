@@ -263,6 +263,12 @@ class ResultTest(unittest.TestCase):
         self.assertEqual(result_of([claim("C1")], round=3, round_cap=5), "not_clean")
         self.assertEqual(result_of([claim("C1")], round=2, round_cap=2), "split_or_redesign")
 
+    def test_owned_defect_after_cap_is_split_or_redesign(self):
+        rec = record(claims=[claim("C1")], refutations=[], contests=[], fixes=[], round=4, round_cap=3)
+        round_comment.check(rec)
+        self.assertEqual(round_comment.compute_result(rec), "split_or_redesign")
+        self.assertEqual(result_of([], round=4), "clean")
+
     def test_waiting_on_owner(self):
         self.assertEqual(result_of([claim("C1", owner_choice="keep the zero transfer?")]), "waiting_on_owner")
         self.assertEqual(result_of([claim("C1", grade="open", owner_choice="ship without the device test?")]), "waiting_on_owner")
@@ -289,7 +295,7 @@ class RenderTest(unittest.TestCase):
         body = round_comment.render(copy.deepcopy(RECORD))
         self.assertRegex(body.split("\n", 1)[0], f"^{review_panel.MARKER.pattern}$")
         comments = [{"author": {"login": "owner"}, "body": body}]
-        self.assertEqual(review_panel.round_of(comments, ["owner"], 3), (2, RECORD["head"]))
+        self.assertEqual(review_panel.round_of(comments, ["owner"]), (2, RECORD["head"]))
 
     def test_empty_sections_say_none(self):
         body = round_comment.render(record(claims=[], refutations=[], contests=[], fixes=[], result="clean"))
@@ -402,6 +408,34 @@ class MainTest(unittest.TestCase):
         code, out, err = self.run_main("render", str(FIXTURES / "round-2.json"))
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out, (FIXTURES / "round-2.md").read_text(encoding="utf-8"))
+
+
+class TrialTest(unittest.TestCase):
+    TRIAL = {"commit": "b" * 40, "later_commits": ["c" * 40, "d" * 40]}
+
+    def test_trial_is_rendered(self):
+        text = round_comment.render(round_comment.finish(record(trial=self.TRIAL)))
+        section = text[text.index("### Trial") : text.index("### Result")]
+        self.assertIn(f"The owner tried `{'b' * 40}`.", section)
+        self.assertIn(f"Commits after it, which the trial did not cover: `{'c' * 40}`, `{'d' * 40}`.", section)
+        none_after = round_comment.render(round_comment.finish(record(trial={**self.TRIAL, "later_commits": []})))
+        self.assertIn("No commit came after it.", none_after)
+        self.assertNotIn("### Trial", round_comment.render(round_comment.finish(record())))
+
+    def test_trial_leaves_result_unchanged(self):
+        self.assertEqual(round_comment.finish(record(trial=self.TRIAL))["result"], round_comment.finish(record())["result"])
+
+    def test_bad_trial_hash_is_rejected(self):
+        for trial, message in (
+            ({"commit": "abc", "later_commits": []}, "trial.commit: expected 40 lowercase hex characters, got 'abc'"),
+            ({"commit": "b" * 40}, "trial.later_commits: expected a list"),
+            ({"commit": "b" * 40, "later_commits": ["x"]}, "trial.later_commits[0]: expected 40 lowercase hex characters, got 'x'"),
+            ("b" * 40, "trial: expected an object"),
+        ):
+            with self.subTest(trial=trial):
+                with self.assertRaises(round_comment.RecordError) as caught:
+                    round_comment.finish(record(trial=trial))
+                self.assertEqual(str(caught.exception), message)
 
 
 if __name__ == "__main__":
