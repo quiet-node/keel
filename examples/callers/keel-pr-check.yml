@@ -1,0 +1,17 @@
+# Copy to .github/workflows/keel-pr-check.yml in the project.
+# Replace the zeros with the full 40-character Keel commit hash to adopt; `python3 scripts/pin.py move . --to <hash>` moves it later.
+# Also copy keel-prepare/ to .github/actions/keel-prepare/ in the project: the tidy-up check runs it before the project's test list.
+name: Keel pull request check
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  pr-check:
+    uses: quiet-node/keel/.github/workflows/pr-check.yml@0000000000000000000000000000000000000000
