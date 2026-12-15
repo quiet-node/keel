@@ -48,6 +48,13 @@ json.dump({
     "head_dir_writable": os.access(os.environ["KEEL_REPLAY_HEAD_DIR"], os.W_OK)
     or os.access(os.path.join(os.environ["KEEL_REPLAY_HEAD_DIR"], "a.txt"), os.W_OK),
 }, open(log, "w"))
+if mode in ("badbytes", "badbytes_ok"):
+    sys.stdout.buffer.write(b"\xff\xfe")
+    sys.stderr.buffer.write(b"\xff\xfe")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if mode == "badbytes":
+        sys.exit(1)
 if mode == "norecord":
     sys.exit(0)
 record = json.load(open(canned))
@@ -57,7 +64,12 @@ if mode == "notokens":
 if mode == "wronghead":
     record["head"] = "f" * 40
 text = "{not json" if mode == "badjson" else json.dumps(record)
-open(os.environ["KEEL_REPLAY_OUT"], "w").write(text)
+if mode == "deepjson":
+    text = "[" * 200000
+if mode == "badutf8record":
+    open(os.environ["KEEL_REPLAY_OUT"], "wb").write(b"\xff\xfe")
+else:
+    open(os.environ["KEEL_REPLAY_OUT"], "w").write(text)
 sys.exit(3 if mode == "exit3" else 0)
 """
 
@@ -509,6 +521,24 @@ class RunTest(RepoCase):
             self.assertIn(word, result.reason, mode)
             self.assertIsNone(result.record, mode)
 
+    def test_non_utf8_output_is_a_failed_run_not_a_crash(self):
+        result = self.run_once("badbytes")
+        self.assertEqual(result.status, "failed")
+        self.assertIn("exited 1", result.reason)
+
+    def test_non_utf8_output_of_a_good_run_is_ignored(self):
+        self.assertEqual(self.run_once("badbytes_ok").status, "ok")
+
+    def test_non_utf8_record_is_a_failed_run(self):
+        result = self.run_once("badutf8record")
+        self.assertEqual(result.status, "failed")
+        self.assertIn("record", result.reason)
+
+    def test_deeply_nested_record_is_a_failed_run(self):
+        result = self.run_once("deepjson")
+        self.assertEqual(result.status, "failed")
+        self.assertIn("record", result.reason)
+
     def test_stale_record_is_not_reused(self):
         self.run_once("ok")
         result = self.run_once("norecord")
@@ -716,15 +746,15 @@ class CompareTest(unittest.TestCase):
 
 
 class OutputTest(RepoCase):
-    def run_main(self, *extra, defects=None, controls=None):
+    def run_main(self, *extra, defects=None, controls=None, mode="ok"):
         """Run the whole tool on the first commit with two designs; return code, stdout, stderr."""
         corpus = write_corpus(
             self.work,
             defects if defects is not None else [defect_entry("D1", base=self.first, head=self.first)],
             controls if controls is not None else [control_entry("C1", base=self.first, head=self.second)],
         )
-        interim = write_design(self.work, "interim", self.command())
-        candidate = write_design(self.work, "candidate", self.command())
+        interim = write_design(self.work, "interim", self.command(mode))
+        candidate = write_design(self.work, "candidate", self.command(mode))
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = replay.main(
@@ -740,6 +770,29 @@ class OutputTest(RepoCase):
         for heading in ("## Defects", "## Controls", "## Tokens per pull request", "## Comparison", "## Failed runs"):
             self.assertIn(heading, stdout)
         self.assertIn("2/2", stdout)
+
+    def test_a_run_with_non_utf8_output_does_not_stop_the_replay(self):
+        code, stdout, _ = self.run_main(mode="badbytes")
+        self.assertEqual(code, 0)
+        self.assertIn("## Failed runs", stdout)
+        self.assertEqual(len(json.loads((self.out / "runs.json").read_text())), 8)
+        self.assertTrue((self.out / "metrics.json").exists())
+
+    def test_design_edited_during_the_replay_stops_it(self):
+        prompt = self.work / "mutating.md"
+        counter = self.work / "count"
+        script = f"open({str(prompt)!r}, 'a').write('x'); open({str(counter)!r}, 'a').write('1')"
+        design = write_design(self.work, "mutating", [sys.executable, "-c", script], {"mutating.md": "frozen\n"})
+        corpus = write_corpus(self.work, [defect_entry("D1", base=self.first, head=self.first)], [])
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = replay.main(
+                ["--corpus", str(corpus), "--design", str(design), "--runs", "3",
+                 "--out-dir", str(self.out), "--repo", str(self.repo)]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("design 'mutating' is not frozen", stderr.getvalue())
+        self.assertEqual(counter.read_text(), "1")
 
     def test_json_written_to_out_dir(self):
         self.run_main()
