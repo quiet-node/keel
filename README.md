@@ -11,3 +11,7 @@ Keel is a Claude Code plugin that gives an agent-built repository one consistent
 Each project keeps its own values (invariants, risky paths, commands, size limit, models) in `.claude/keel.yml`.
 
 The design is in [SPEC.md](SPEC.md). Keel is under construction; see the open issues.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
