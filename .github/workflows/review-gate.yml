@@ -103,9 +103,14 @@ jobs:
             gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" --input "$RUNNER_TEMP/status.json" > /dev/null
           fi
       # Any failure or cancellation after the head is known, for a pull request the gate may apply to,
-      # leaves the head pending, so a failed read never leaves an earlier success standing.
+      # leaves the head pending, so a failed read never leaves an earlier success standing. It skips the
+      # post only when the head already holds this same pending; when that read fails, it posts.
       - name: Fail closed
         if: ${{ (failure() || cancelled()) && steps.pull.outputs.same_repo == 'true' && steps.scope.outputs.gate != 'false' }}
         env:
           HEAD_SHA: ${{ steps.pull.outputs.head }}
-        run: gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f state=pending -f context=keel/review -f description="Keel review gate could not decide this head" > /dev/null
+        run: |
+          latest=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status?per_page=100" --jq '.statuses[] | select(.context == "keel/review") | .state + " " + (.description // "")' || true)
+          if [ "$latest" != "pending Keel review gate could not decide this head" ]; then
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f state=pending -f context=keel/review -f description="Keel review gate could not decide this head" > /dev/null
+          fi

@@ -263,7 +263,10 @@ def status_of(pull, comments, owners, default_branch, merge_check):
 
 
 def latest_of(pages):
-    """Return (state, description) of the latest keel/review status in a commit's combined status pages, or None."""
+    """Return (state, description) of the latest keel/review status in a commit's combined status pages, or None.
+
+    GitHub allows a status with no description; its description is None here, so any decided status differs from it.
+    """
     if not isinstance(pages, list) or not pages:
         raise GateError("combined status: expected a non-empty list of pages")
     for page in pages:
@@ -272,9 +275,10 @@ def latest_of(pages):
             raise GateError("combined status: expected statuses on every page")
         for entry in entries:
             if isinstance(entry, dict) and entry.get("context") == CONTEXT:
-                if not isinstance(entry.get("state"), str) or not isinstance(entry.get("description"), str):
-                    raise GateError("combined status: keel/review has no state or description")
-                return entry["state"], entry["description"]
+                if not isinstance(entry.get("state"), str):
+                    raise GateError("combined status: keel/review has no state")
+                description = entry.get("description")
+                return entry["state"], description if isinstance(description, str) else None
     return None
 
 
