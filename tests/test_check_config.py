@@ -96,7 +96,7 @@ class InvalidFile(unittest.TestCase):
         self.assert_fails_with(text, "version: expected integer, got boolean")
 
     def test_unknown_key(self):
-        self.assert_fails_with(MINIMAL + 'colour = "red"\n', "colour: unknown key")
+        self.assert_fails_with('colour = "red"\n' + MINIMAL, "colour: unknown key")
 
     def test_unknown_key_inside_a_table(self):
         text = MINIMAL.replace('owners = ["acme"]', 'owners = ["acme"]\nowner = "acme"')
@@ -117,7 +117,7 @@ class InvalidFile(unittest.TestCase):
         )
 
     def test_every_problem_is_reported(self):
-        text = MINIMAL.replace('repo = "acme/app"\n', "") + 'colour = "red"\n'
+        text = 'colour = "red"\n' + MINIMAL.replace('repo = "acme/app"\n', "")
         result = run_checker(text)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(
