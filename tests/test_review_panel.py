@@ -368,31 +368,44 @@ class RoundTest(PanelTest):
         )
         self.assertEqual((result["round"], result["scope"], result["since"]), (3, "fix_commits", HEAD_B))
 
-    def test_cap_reached(self):
+    def test_round_after_cap_is_planned(self):
         comments = [marker_comment(1, HEAD_A), marker_comment(2, HEAD_B), marker_comment(3, HEAD_C)]
+        result = plan(["src/a.rs"], comments=comments)
+        self.assertEqual((result["round"], result["scope"], result["since"]), (4, "fix_commits", HEAD_C))
+        cfg = config(review={**config()["review"], "round_cap": 1})
+        self.assertEqual(plan(["src/a.rs"], cfg, comments=[marker_comment(1, HEAD_A)])["round"], 2)
+
+    def test_no_round_after_split_or_redesign(self):
+        split = marker_comment(3, HEAD_C)
+        split["body"] += "\n### Result\n\n**Split or redesign.**\n"
+        comments = [marker_comment(1, HEAD_A), marker_comment(2, HEAD_B), split]
         self.assert_error(
-            3,
-            "round cap 3 reached: split or redesign the pull request",
+            2,
+            "round 3 recorded split or redesign: run no further round; split or redesign the pull request",
             lambda: plan(["src/a.rs"], comments=comments),
         )
-
-    def test_cap_comes_from_config(self):
-        cfg = config(review={**config()["review"], "round_cap": 1})
+        lock_format = marker_comment(3, HEAD_C)
+        lock_format["body"] += "\n**Result: Split or redesign.**\n"
         self.assert_error(
-            3,
-            "round cap 1 reached: split or redesign the pull request",
-            lambda: plan(["src/a.rs"], cfg, comments=[marker_comment(1, HEAD_A)]),
+            2,
+            "round 3 recorded split or redesign: run no further round; split or redesign the pull request",
+            lambda: plan(["src/a.rs"], comments=[marker_comment(1, HEAD_A), lock_format]),
         )
+
+    def test_quoted_split_result_from_a_stranger_does_not_stop_rounds(self):
+        stranger = marker_comment(2, HEAD_B, login="stranger")
+        stranger["body"] += "\n**Split or redesign.**\n"
+        clean = marker_comment(3, HEAD_C)
+        clean["body"] += "\n### Result\n\n**Clean.**\n\n> **Split or redesign.**\n"
+        result = plan(["src/a.rs"], comments=[marker_comment(1, HEAD_A), stranger, marker_comment(2, HEAD_B), clean])
+        self.assertEqual(result["round"], 4)
 
     def test_owner_login_ignores_case(self):
         cfg = config(project={"owners": ["Quiet-Node"]})
         comments = [marker_comment(n, HEAD_A, login="quiet-node") for n in (1, 2)]
         self.assertEqual(plan(["src/a.rs"], cfg=cfg, comments=comments)["round"], 3)
         comments.append(marker_comment(3, HEAD_A, login="QUIET-NODE"))
-        self.assert_error(
-            3, "round cap 3 reached: split or redesign the pull request",
-            lambda: plan(["src/a.rs"], cfg=cfg, comments=comments),
-        )
+        self.assertEqual(plan(["src/a.rs"], cfg=cfg, comments=comments)["round"], 4)
 
     def test_login_that_only_starts_with_an_owner_is_ignored(self):
         cfg = config(project={"owners": ["quiet-node"]})
@@ -587,11 +600,11 @@ tests_and_simplicity = "sonnet"
         self.assertEqual((code, out), (2, ""))
         self.assertEqual(err, "review.panel: expected 'interim' or 'candidate', got 'both'\n")
 
-    def test_cap_exits_3(self):
+    def test_round_after_cap_exits_0(self):
         comments = [marker_comment(n, HEAD_A) for n in (1, 2, 3)]
         code, out, err = self.run_main(self.TOML, ["src/a.rs"], comments=comments)
-        self.assertEqual((code, out), (3, ""))
-        self.assertEqual(err, "round cap 3 reached: split or redesign the pull request\n")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["round"], 4)
 
 
 if __name__ == "__main__":

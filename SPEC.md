@@ -253,10 +253,10 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 **Rounds** [R6 5/5; Owner 2026-12-15]
 
 - Round 1 covers the whole pull request.
-- Rounds 2 and 3 read the fix commits in full, plus every function and test function those commits add or change, and the helpers those tests call. They do not read whole test files.
+- Round 2 and every later round read the fix commits in full, plus every function and test function those commits add or change, and the helpers those tests call. They do not read whole test files.
 - A defect found in any round counts at full grade, whatever caused it.
 - Rounds continue until no defect the pull request owns is open.
-- If a defect the pull request owns is still open after round 3, the pull request is split or redesigned. It never counts as clean with a follow-up issue. Only product choices go to the owner.
+- If a defect the pull request owns is still open after round 3, the pull request is split or redesigned. It never counts as clean with a follow-up issue. Only product choices go to the owner. Once a round comment records split or redesign, the panel planner refuses any further round on that pull request.
 - A round is clean when no defect the pull request owns is open and every other defect has its ticket.
 - A clean round counts only for its head. Any later push needs a new round, except a push that only merges the default branch with no conflict; the lead records it with a mechanical comment that names the new head and the clean head, and the `keel/review` check verifies the merge (Merge lock, below). [ADR-0027 d.7; Owner 2026-12-15]
 
