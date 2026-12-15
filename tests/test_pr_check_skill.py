@@ -17,6 +17,7 @@ class SkillTest(unittest.TestCase):
         keys = dict(line.split(": ", 1) for line in match.group(1).splitlines())
         self.assertEqual(keys["name"], "pr-check")
         self.assertTrue(keys["description"].strip())
+        self.assertNotIn(": ", keys["description"], "an unquoted YAML value cannot hold a colon and a space")
         in_order = (
             "git branch --show-current",
             "gh repo view",
@@ -39,6 +40,9 @@ class SkillTest(unittest.TestCase):
     def test_pull_request_text_never_reaches_the_command_line(self):
         self.assertNotRegex(self.text, r"--(title|body|branch)\s")
         self.assertIn("never put the title, the body, or the branch in a command", self.text.lower())
+
+    def test_the_config_ref_rule_covers_the_check_run_only(self):
+        self.assertIn("Never run the checks of step 6 without `--config-ref`", self.text)
 
     def test_shows_every_line_and_never_pushes(self):
         self.assertIn("every line", self.text)

@@ -1,6 +1,6 @@
 ---
 name: pr-check
-description: Check the pull request against the Keel rules before pushing: one ticket, branch name, title. Reads the config from the default branch, as CI does. Use before pushing in a repository that adopted Keel.
+description: Check the pull request against the Keel rules before pushing, covering the ticket, the branch name, and the title. Reads the config from the default branch, as CI does. Use before pushing in a repository that adopted Keel.
 ---
 
 # /keel:pr-check
@@ -23,4 +23,4 @@ Never put the title, the body, or the branch in a command line: write each to a 
 
 - Never push, and never open a pull request.
 - Never change a file, the branch, or the title to make a check pass without the lead's word.
-- Never run the script without `--config-ref`: a branch must not choose the rules it is judged by.
+- Never run the checks of step 6 without `--config-ref`: a branch must not choose the rules it is judged by.

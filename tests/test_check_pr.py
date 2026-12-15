@@ -237,6 +237,16 @@ class TitleCheckTest(unittest.TestCase):
         with mock.patch.object(check_commit_title, "check_title", return_value=["title error: sentinel"]):
             self.assertIn("FAIL title: title error: sentinel", lines())
 
+    def test_title_functions_use_no_regular_expression_but_the_branch_one(self):
+        tree = ast.parse((ROOT / "scripts" / "check_pr.py").read_text(encoding="utf-8"))
+        functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("title_type", "title_problems")]
+        self.assertEqual(len(functions), 2)
+        for function in functions:
+            names = {n.id for n in ast.walk(function) if isinstance(n, ast.Name)}
+            with self.subTest(function=function.name):
+                self.assertNotIn("re", names)
+                self.assertFalse({"TICKET_REF", "SLUG"} & names)
+
 
 class OutputTest(TempDirCase):
     def inputs(self, title="fix: count once", body="Closes #184", branch="fix/184-undo-mark", issue=None):
