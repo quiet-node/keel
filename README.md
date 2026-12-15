@@ -67,7 +67,7 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
 
 4. Install the merge lock (SPEC section 9), so a pull request merges only with a clean Keel review round for its current head:
    - Copy `examples/callers/keel-review-gate.yml` to `.github/workflows/keel-review-gate.yml`, replace the zeros with `<keel-sha>`, and merge it to the default branch. GitHub runs only the default branch's copy for `pull_request_target` and `issue_comment`.
-   - In the repository's Settings, Rules, Rulesets, edit the ruleset that targets the default branch. Turn on **Require status checks to pass**, add the check `keel/review`, and choose **GitHub Actions** as its source, so a status set by a personal token or another app does not count. Through the API, the rule is:
+   - In the repository's Settings, Rules, Rulesets, edit the ruleset that targets the default branch. Turn on **Require status checks to pass**, add the check `keel/review`, and choose **GitHub Actions** as its source, so a status set by a personal token or another app does not count. Check it once after applying it: a `keel/review` status set with `gh api` and a personal token must leave the check unmet, and the gate's own status must meet it. Through the API, the rule is:
 
      ```json
      {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": false, "required_status_checks": [{"context": "keel/review", "integration_id": 15368}]}}

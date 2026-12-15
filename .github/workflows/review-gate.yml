@@ -60,9 +60,15 @@ jobs:
           gh api graphql --paginate --slurp -F query=@keel/scripts/review_gate.graphql \
             -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
             > "$RUNNER_TEMP/pr.json"
+      # From here until the last step sets the real state, the head is pending, so a run that fails
+      # never leaves an earlier success standing.
+      - name: Mark the head pending
+        run: |
+          head=$(python3 keel/scripts/review_gate.py head --pr-file "$RUNNER_TEMP/pr.json")
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head}" -f state=pending -f context=keel/review -f description="Keel review gate is checking this head" > /dev/null
       - name: Fetch the head's commits as objects
         run: git -C base fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/keel/pull-head"
       - name: Set the keel/review status on the head
         run: |
-          head=$(python3 keel/scripts/review_gate.py --pr-file "$RUNNER_TEMP/pr.json" --config "base/$CONFIG_PATH" --repo-dir base --default-ref HEAD --out "$RUNNER_TEMP/status.json")
+          head=$(python3 keel/scripts/review_gate.py decide --pr-file "$RUNNER_TEMP/pr.json" --config "base/$CONFIG_PATH" --repo-dir base --default-ref HEAD --out "$RUNNER_TEMP/status.json")
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head}" --input "$RUNNER_TEMP/status.json" > /dev/null

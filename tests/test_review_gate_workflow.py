@@ -80,7 +80,7 @@ class GateWorkflowTest(unittest.TestCase):
         self.assertIn('-F number="$PR_NUMBER"', read)
 
     def test_posts_status_from_file(self):
-        (post,) = [block for block in wt.run_blocks(job()) if "statuses/" in block]
+        (post,) = [block for block in wt.run_blocks(job()) if "review_gate.py decide" in block]
         self.assertIn(
             'head=$(python3 keel/scripts/review_gate.py decide --pr-file "$RUNNER_TEMP/pr.json" --config "base/$CONFIG_PATH" '
             '--repo-dir base --default-ref HEAD --out "$RUNNER_TEMP/status.json")',

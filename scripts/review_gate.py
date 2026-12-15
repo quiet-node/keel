@@ -13,13 +13,15 @@ Comment text is data: it is parsed, never run, and never copied into the status
 description, which is built from fixed text and hashes only.
 
 Usage:
-  review_gate.py --pr-file PAGES --config KEEL_TOML --repo-dir DIR --default-ref REF --out STATUS
+  review_gate.py head --pr-file PAGES
+  review_gate.py decide --pr-file PAGES --config KEEL_TOML --repo-dir DIR --default-ref REF --out STATUS
 
 PAGES is what `gh api graphql --paginate --slurp` prints for review_gate.graphql.
-DIR is a checkout of the default branch that also holds the head's commits.
-Exit 0 after writing STATUS, a JSON body for the commit status API, and printing
-the head hash. Exit 2 with one line on stderr when PAGES cannot be read, so no
-status is set and a required check stays unmet. Standard library only.
+`head` prints the head hash, so the workflow can mark the head pending before it
+decides. `decide` writes STATUS, a JSON body for the commit status API, and
+prints the head hash. DIR is a checkout of the default branch that also holds the
+head's commits. Exit 0 on success. Exit 2 with one line on stderr when PAGES
+cannot be read, so no status is written. Standard library only.
 """
 
 import argparse
@@ -171,7 +173,7 @@ def parse_round(body):
     try:
         record = json.loads(lines[2])
         head = round_comment.render(record)
-    except (ValueError, round_comment.RecordError, KeyError, TypeError, AttributeError):
+    except (ValueError, RecursionError, round_comment.RecordError, KeyError, TypeError, AttributeError):
         return None
     return record if body.startswith(head) else None
 
@@ -261,21 +263,17 @@ def owners_of(config_path):
         return None
 
 
-def main(argv=None):
-    """Write the status of the pull request's head and print the head; return the exit code."""
-    parser = argparse.ArgumentParser(description="Decide the keel/review status of a pull request's head.")
-    parser.add_argument("--pr-file", required=True, help="the pages of review_gate.graphql, as gh api --paginate --slurp prints them")
-    parser.add_argument("--config", required=True, help="the keel.toml of the default branch")
-    parser.add_argument("--repo-dir", required=True, help="a checkout of the default branch that holds the head's commits")
-    parser.add_argument("--default-ref", required=True, help="the commit of the default branch in the repo dir")
-    parser.add_argument("--out", required=True, help="where to write the status as JSON")
-    args = parser.parse_args(argv)
+def read_pages(path):
+    """Return (head, comments) from the pages file at path; raise GateError when it cannot be read."""
     try:
-        pages = json.loads(Path(args.pr_file).read_text(encoding="utf-8"))
-        head, comments = read_pull_request(pages)
-    except (OSError, ValueError, GateError) as error:
-        print(f"review_gate: cannot read the pull request: {error}", file=sys.stderr)
-        return 2
+        pages = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        raise GateError(str(error)) from error
+    return read_pull_request(pages)
+
+
+def write_status(args, head, comments):
+    """Decide the status of head and write it to args.out as a commit status body."""
     owners = owners_of(args.config)
     if owners is None:
         status = Status("failure", "Keel config on the default branch is invalid")
@@ -285,6 +283,28 @@ def main(argv=None):
     if status.target_url:
         body["target_url"] = status.target_url
     Path(args.out).write_text(json.dumps(body) + "\n", encoding="utf-8")
+
+
+def main(argv=None):
+    """Run one subcommand, print the head, and return the exit code."""
+    parser = argparse.ArgumentParser(description="Decide the keel/review status of a pull request's head.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    pages_help = "the pages of review_gate.graphql, as gh api --paginate --slurp prints them"
+    commands.add_parser("head", help="print the head hash").add_argument("--pr-file", required=True, help=pages_help)
+    deciding = commands.add_parser("decide", help="write the status of the head and print the head hash")
+    deciding.add_argument("--pr-file", required=True, help=pages_help)
+    deciding.add_argument("--config", required=True, help="the keel.toml of the default branch")
+    deciding.add_argument("--repo-dir", required=True, help="a checkout of the default branch that holds the head's commits")
+    deciding.add_argument("--default-ref", required=True, help="the commit of the default branch in the repo dir")
+    deciding.add_argument("--out", required=True, help="where to write the status as JSON")
+    args = parser.parse_args(argv)
+    try:
+        head, comments = read_pages(args.pr_file)
+    except GateError as error:
+        print(f"review_gate: cannot read the pull request: {error}", file=sys.stderr)
+        return 2
+    if args.command == "decide":
+        write_status(args, head, comments)
     print(head)
     return 0
 
