@@ -49,6 +49,10 @@ class ValidFile(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
 
+    def test_huge_integer_is_still_a_valid_integer(self):
+        result = run_checker(MINIMAL + "[tests]\nreruns = 1" + "0" * 400 + "\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_json_flag_prints_the_parsed_config(self):
         result = run_checker(MINIMAL, "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -125,10 +129,67 @@ class InvalidFile(unittest.TestCase):
             ["colour: unknown key", "project.repo: missing required key"],
         )
 
+    def test_pattern_must_match_the_whole_value(self):
+        text = MINIMAL.replace('repo = "acme/app"', 'repo = "acme/app\\n"')
+        result = run_checker(text)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertTrue(result.stderr.startswith("project.repo: "), result.stderr)
+
+    def test_non_finite_numbers_are_rejected(self):
+        for value in ("nan", "inf", "-inf"):
+            with self.subTest(value=value):
+                text = MINIMAL + f"[benchmarks]\nmax_slowdown_percent = {value}\n"
+                self.assert_fails_with(
+                    text,
+                    f"benchmarks.max_slowdown_percent: expected a finite number, got {value}",
+                )
+
+    def test_key_names_are_escaped_in_error_lines(self):
+        result = run_checker('"a\\nb" = 1\n' + MINIMAL)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.splitlines(), ['"a\\nb": unknown key'])
+
+    def test_breaker_invariant_must_name_a_listed_invariant(self):
+        text = (
+            MINIMAL
+            + '[[invariants]]\nid = "counted-once"\ntext = "x"\n'
+            + '[review]\nbreaker_invariants = ["counted-once", "counted-twice"]\n'
+        )
+        self.assert_fails_with(
+            text, "review.breaker_invariants[1]: unknown invariant id 'counted-twice'"
+        )
+
     def test_toml_syntax_error(self):
         result = run_checker("version = \n")
         self.assertEqual(result.returncode, 1)
         self.assertIn("invalid TOML", result.stderr)
+
+    def test_deeply_nested_array_is_one_error_line_not_a_traceback(self):
+        result = run_checker("x = " + "[" * 600 + "]" * 600 + "\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("invalid TOML", result.stderr)
+
+    def test_integer_over_the_digit_limit_is_one_error_line(self):
+        result = run_checker("x = 1" + "0" * 5000 + "\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("invalid TOML", result.stderr)
+
+    def assert_one_config_error_line(self, result):
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertTrue(lines[0].startswith("config error: ValueError: "), lines[0])
+
+    def test_unexpected_error_while_validating_is_one_error_line(self):
+        text = MINIMAL + "[tests]\ncoverage_floor_percent = 0x" + "f" * 4000 + "\n"
+        self.assert_one_config_error_line(run_checker(text))
+
+    def test_unexpected_error_while_printing_json_is_one_error_line(self):
+        text = MINIMAL + "[tests]\nreruns = 0x" + "f" * 4000 + "\n"
+        self.assert_one_config_error_line(run_checker(text, "--json"))
 
     def test_unreadable_file(self):
         result = subprocess.run(
