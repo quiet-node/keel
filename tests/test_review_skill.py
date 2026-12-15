@@ -153,6 +153,16 @@ class SkillTest(unittest.TestCase):
         self.assertIn("It never invokes the `/security-review` skill itself", text)
         self.assertIn("Its prompt is `${CLAUDE_PLUGIN_ROOT}/prompts/security.md`", step(text, 6))
 
+    def test_security_step_uses_its_prompt_file(self):
+        security = step(body(), 6)
+        self.assertIn("Its prompt is `${CLAUDE_PLUGIN_ROOT}/prompts/security.md`", security)
+        self.assertIn("It never invokes the `/security-review` skill itself", security)
+        self.assertIn("`model: opus`, never a fork", security)
+        shared = re.compile(r"<!-- shared reviewer rules: start -->.*?<!-- shared reviewer rules: end -->", re.S)
+        prompt = (PROMPTS / "security.md").read_text(encoding="utf-8")
+        self.assertEqual(shared.findall(prompt), shared.findall((PROMPTS / "correctness.md").read_text(encoding="utf-8")))
+        self.assertEqual(len(shared.findall(prompt)), 1)
+
     def test_every_seat_must_answer(self):
         text = body()
         self.assertIn("start it again once, fresh, with the same model. If it fails again, stop the round", text)
