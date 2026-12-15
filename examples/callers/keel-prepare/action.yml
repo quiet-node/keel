@@ -1,0 +1,9 @@
+# Copy to .github/actions/keel-prepare/action.yml in the project and replace `steps` with the steps that install the
+# project's toolchain (for example setting up Rust or Node). Keel's pull request check runs this action from the base
+# commit before it lists the project's tests, so a pull request cannot change it.
+name: Keel prepare
+description: Install the toolchain the project's commands.test_list needs.
+
+runs:
+  using: composite
+  steps: []
