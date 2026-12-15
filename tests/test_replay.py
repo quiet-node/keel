@@ -106,7 +106,7 @@ def record(claims=(), tokens=(100,), head=HEX_A):
         "classes": ["code"],
         "panel": "interim",
         "agents": [
-            {"seat": f"seat{i}", "model_id": "claude-opus-5-5", "tokens": count}
+            {"seat": f"seat{i}", "model_id": "claude-opus-5-5", "effort": "high", "tokens": count}
             for i, count in enumerate(tokens)
         ],
         "claims": claims,

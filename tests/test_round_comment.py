@@ -470,8 +470,10 @@ class CommentTest(unittest.TestCase):
 
     def test_sizes_count_utf8_bytes(self):
         texts = ["é" * 15_000 + "\n"] * 5
-        main, parts = round_comment.comment(copy.deepcopy(RECORD), texts, URLS[:2])
-        self.assertEqual(len(parts), 2)
+        self.assertGreater(len(texts[0].encode("utf-8")), 2 * len(texts[0]) - 2)
+        _, parts = round_comment.comment(copy.deepcopy(RECORD), texts)
+        self.assertGreaterEqual(len(parts), 2)
+        main, _ = round_comment.comment(copy.deepcopy(RECORD), texts, URLS[: len(parts)])
         for body in [main] + parts:
             self.assertLessEqual(len(body.encode("utf-8")), LIMIT)
 
@@ -597,7 +599,8 @@ class MainTest(unittest.TestCase):
 
     def test_part_url_must_be_a_github_comment(self):
         texts = ["z" * 20_000 + "\n"] * 5
-        for url in ("https://evil.example/x#issuecomment-1", "https://github.com/a/b/pull/1#issuecomment-1)](x", "javascript:x"):
+        for url in ("https://evil.example/x#issuecomment-1", "https://github.com/a/b/pull/1#issuecomment-1)](x", "javascript:x",
+                    "https://github.com/" + "a" * 220 + "/b/pull/1#issuecomment-1"):
             with self.subTest(url=url), tempfile.TemporaryDirectory() as directory:
                 code, _, err = self.run_main(*self.comment_args(directory, texts, [URLS[0], url]))
                 self.assertEqual(code, 1)

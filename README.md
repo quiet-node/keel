@@ -65,6 +65,16 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
 
 3. Add the project's values as `.claude/keel.toml` (SPEC section 8; the schema is `schema/keel.schema.json`), then run `/keel:config`. It prints the resolved config, or the checker's error naming each bad key.
 
+4. Install the merge lock (SPEC section 9), so a pull request merges only with a clean Keel review round for its current head:
+   - Copy `examples/callers/keel-review-gate.yml` to `.github/workflows/keel-review-gate.yml`, replace the zeros with `<keel-sha>`, and merge it to the default branch. GitHub runs only the default branch's copy for `pull_request_target` and `issue_comment`.
+   - In the repository's Settings, Rules, Rulesets, edit the ruleset that targets the default branch. Turn on **Require status checks to pass**, add the check `keel/review`, and choose **GitHub Actions** as its source, so a status set by a personal token or another app does not count. Through the API, the rule is:
+
+     ```json
+     {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": false, "required_status_checks": [{"context": "keel/review", "integration_id": 15368}]}}
+     ```
+
+   The check reads `project.owners` from the default branch's `.claude/keel.toml`: only round comments posted by those accounts count. A new push makes it pending until `/keel:review` posts a new round, or records a push that only merges the default branch.
+
 The commit `<keel-sha>` holds a `.claude-plugin/marketplace.json` that pins the plugin by its own full `sha`, so one project pin fixes every Keel file. To move the pin, change `ref` in `.claude/settings.json`, then run:
 
 ```bash

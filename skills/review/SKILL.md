@@ -1,6 +1,6 @@
 ---
 name: review
-description: Run one round of Keel review on a pull request and post the round comment, or in record-only mode write the round record to a file and post nothing.
+description: Run one round of Keel review on a pull request and post the round comment with every agent's report, or in record-only mode write the round record to a file and post nothing.
 allowed-tools: Bash(printenv KEEL_REPLAY_OUT), Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(git cat-file -t *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
 ---
 
@@ -77,7 +77,7 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
 
 8. **Build the record.** Check the verifier's answer: its `claims` must hold every id you sent in `{claims}`, once each, and in rounds 2 and 3 every carried claim with `owned_by_pr` true that it refutes at the head must have a `fixes` entry naming that claim: the fix that cured it, or for a claim carried with a failed fix, that fix again or a newer one. If the answer is `Empty diff:`, is not JSON, or misses an id or a fix entry, start a fresh verifier with the same model, the same fields, and only what is missing, and add its answer to the first. If something is still missing, stop the round and tell the owner.
 
-   Write a draft to `<tmp>/draft.json`: the verifier's four lists (`claims`, `refutations`, `contests`, `fixes`) as it returned them, without its Model ID line, plus `round` from the plan, `round_cap` (`review.round_cap` from `<tmp>/keel.toml`, or 3 when absent), `head` as the full lowercase `<head>`, `classes` and `panel` from the plan, `agents`, and in record-only mode `not_run`: one entry `{"seat": "<seat>", "step": "code-review", "reason": "record-only"}` for each planned seat whose prompt has the code-review step, `correctness` and `reader`. `agents` has one entry for every agent started this round: each planned seat, the security agent whenever the plan holds `security_review`, every verifier, and every agent started again after a failure. Each entry holds its `seat`, its `model_id` from its Model ID line, and its `tokens`, the total tokens the Agent result reports for it. An agent that failed before a Model ID line has `model_id` `requested: <model>`, the model you started it with, and `tokens` as reported, or 0 when none is. Then check the draft with round_comment.py finish:
+   Write a draft to `<tmp>/draft.json`: the verifier's four lists (`claims`, `refutations`, `contests`, `fixes`) as it returned them, without its Model ID line, plus `round` from the plan, `round_cap` (`review.round_cap` from `<tmp>/keel.toml`, or 3 when absent), `head` as the full lowercase `<head>`, `classes` and `panel` from the plan, `agents`, and in record-only mode `not_run`: one entry `{"seat": "<seat>", "step": "code-review", "reason": "record-only"}` for each planned seat whose prompt has the code-review step, `correctness` and `reader`. `agents` has one entry for every agent started this round: each planned seat, the security agent whenever the plan holds `security_review`, every verifier, and every agent started again after a failure. Each entry holds its `seat`, its `model_id` from its Model ID line, its `effort`, the effort set in its Agent call, or `default` when the call set none, and its `tokens`, the total tokens the Agent result reports for it. Save each agent's whole answer, as returned, to `<tmp>/reports/<i>.md`, where `<i>` is its place in `agents`, counted from 1. An agent that failed before a Model ID line has `model_id` `requested: <model>`, the model you started it with, and `tokens` as reported, or 0 when none is. Then check the draft with round_comment.py finish:
 
    ```
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/round_comment.py" finish <tmp>/draft.json --out <record>
@@ -85,16 +85,24 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
 
    `<record>` is the path `KEEL_REPLAY_OUT` holds in record-only mode, and `<tmp>/record.json` in lead mode. Exit 0 writes the record with its `result`. Exit 1 names the field. The lead fixes only the fields the lead wrote: `round`, `round_cap`, `head`, `classes`, `panel`, `agents`, and `not_run`. When the field is in the verifier's lists, start a fresh verifier with the same claims and the error, check its answer as in the first paragraph of this step, then use it whole. Never edit a verdict, a refutation, a contest, or a fix, and never drop a field or a claim to make it pass.
 
-9. **Post the comment, in lead mode only.** Render the record with round_comment.py render:
+9. **Post the comment, in lead mode only.** Post nothing to the pull request until every agent of the round has finished. Write the round comment with round_comment.py comment, with one `--report` for each entry of `agents`, in order:
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/round_comment.py" render <tmp>/record.json > <tmp>/round.md
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/round_comment.py" comment <tmp>/record.json --report <tmp>/reports/1.md --report <tmp>/reports/2.md --out-dir <tmp>/comment
    ```
 
-   Check that the head has not moved: `gh pr view <n> --repo <repo> --json headRefOid --jq .headRefOid` still prints `<head>`. If it moved, post nothing, run `git worktree remove --force <dir>`, and start the round again. Post with `gh pr comment <n> --repo <repo> --body-file <tmp>/round.md`; never pass the comment as inline text, and never use `--edit-last` or `--delete-last`. Then run `git worktree remove --force <dir>`. In record-only mode, finish has written the record to `KEEL_REPLAY_OUT`: run `git worktree remove --force <dir>` and stop there.
+   It prints the files it wrote. The round comment holds the round marker, the record block the `keel/review` check reads, the verdict, and each agent's report in a collapsed section; reports that do not fit go to numbered part files. Check that the head has not moved: `gh pr view <n> --repo <repo> --json headRefOid --jq .headRefOid` still prints `<head>`. If it moved, post nothing, run `git worktree remove --force <dir>`, and start the round again. When it printed only `<tmp>/comment/main.md`, post that. When it printed part files, post each part file first, in the order printed, with `gh pr comment <n> --repo <repo> --body-file <part>`, and note the comment URL each post prints; then run the same command again with one `--part-url <url>` for each part, in the same order, which writes `<tmp>/comment/main.md`. Post `<tmp>/comment/main.md` last, with `gh pr comment <n> --repo <repo> --body-file <tmp>/comment/main.md`. Never pass a comment as inline text, and never use `--edit-last` or `--delete-last`. Then run `git worktree remove --force <dir>`. In record-only mode, finish has written the record to `KEEL_REPLAY_OUT`: run `git worktree remove --force <dir>` and stop there.
 
 10. **Say what the result means.** Read `result` from the record and tell the owner the next step:
-    - `clean`: no owned defect is open and every other defect has its ticket. It counts for `<head>` only: any later push needs a new round, except a push that only merges the default branch with no conflict.
+    - `clean`: no owned defect is open and every other defect has its ticket. The `keel/review` check turns green for `<head>` only: any later push needs a new round, except a push that only merges the default branch with no conflict, which step 11 records.
     - `not_clean`: the author fixes each owned defect, with its reproduction committed as a failing test before the fix. Each open claim is settled by a committed test or by the owner, and each predating defect gets a ticket, recorded by an owner comment whose first line is `Ticket <id>: #<number>`. The author may contest one defect once, with a comment whose first line is `Contest <id>:` followed by a test command that passes at the head or a quoted record line. The next round reads the fix commits.
     - `split_or_redesign`: an owned defect is still open at the round cap. The pull request is split or redesigned.
     - `waiting_on_owner`: put each `owner_choice` question to the owner and wait for the decision. The owner answers with a comment whose first line is `Decision <id>:`, and the next round carries it to the verifier.
+
+11. **Record a merge-only push, in lead mode only.** When a push after a clean round only merges the default branch into a head that has a clean round, with no conflict, record it instead of running a new round. Print the comment and write it to `<tmp>/mechanical.md`:
+
+    ```
+    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/round_comment.py" mechanical --head <new head> --from <clean head>
+    ```
+
+    Post it with `gh pr comment <n> --repo <repo> --body-file <tmp>/mechanical.md`. The `keel/review` check verifies the merge itself: it turns green only when the new head merges a commit of the default branch into `<clean head>` and adds nothing an automatic merge would not, so a push that resolved a conflict or changed a file needs a new round.

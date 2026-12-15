@@ -1,7 +1,48 @@
 #!/usr/bin/env python3
-"""Decide the keel/review commit status of a pull request's head (SPEC sections 6.1 and 9). Stub."""
+"""Decide the keel/review commit status of a pull request's head (SPEC sections 6.1 and 9).
 
+The status is `success` only when the owner's account has posted a clean round
+comment for the head, or a mechanical comment for a head that only merges the
+default branch into a head that passes. It is `pending` when no such comment
+names the head, and `failure` when the deciding comment is not clean or does
+not hold.
+
+Only comments whose author is a listed owner, and that no one else has edited,
+are read. Among them the last one whose first line names the head decides.
+Comment text is data: it is parsed, never run, and never copied into the status
+description, which is built from fixed text and hashes only.
+
+Usage:
+  review_gate.py --pr-file PAGES --config KEEL_TOML --repo-dir DIR --default-ref REF --out STATUS
+
+PAGES is what `gh api graphql --paginate --slurp` prints for review_gate.graphql.
+DIR is a checkout of the default branch that also holds the head's commits.
+Exit 0 after writing STATUS, a JSON body for the commit status API, and printing
+the head hash. Exit 2 with one line on stderr when PAGES cannot be read, so no
+status is set and a required check stays unmet. Standard library only.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
+
+import keel_config
+import round_comment
+from review_panel import MARKER
+
+CONTEXT = "keel/review"
+HASH = re.compile(r"[0-9a-f]{40}")
+COMMENT_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+#issuecomment-[0-9]+")
+EDITS_PAGE = 100
+NOT_CLEAN = {
+    "not_clean": "is not clean",
+    "split_or_redesign": "needs a split or redesign",
+    "waiting_on_owner": "waits on an owner choice",
+}
 
 
 class GateError(Exception):
@@ -19,7 +60,12 @@ class Status:
 
 @dataclass(frozen=True)
 class Comment:
-    """One pull request comment as the gate reads it."""
+    """One pull request comment as the gate reads it.
+
+    editors holds the login of every edit's editor, None for an editor GitHub
+    no longer names; edits_complete is False when the history has more edits
+    than one page holds.
+    """
 
     author: str | None
     editors: tuple
@@ -29,25 +75,219 @@ class Comment:
 
     @classmethod
     def from_node(cls, node):
-        """Return the comment of one GraphQL comment node."""
-        raise NotImplementedError
+        """Return the comment of one GraphQL comment node; raise GateError on a node of the wrong shape."""
+        if not isinstance(node, dict) or not isinstance(node.get("body"), str) or not isinstance(node.get("url"), str):
+            raise GateError("comment: expected an object with a body and a url")
+        edits = node.get("userContentEdits")
+        if not isinstance(edits, dict) or not isinstance(edits.get("nodes"), list) or not isinstance(edits.get("totalCount"), int):
+            raise GateError("comment: expected userContentEdits with totalCount and nodes")
+        editors = [login_of(edit.get("editor")) if isinstance(edit, dict) else None for edit in edits["nodes"]]
+        if node.get("editor") is not None:
+            editors.append(login_of(node["editor"]))
+        return cls(
+            author=login_of(node.get("author")),
+            editors=tuple(editors),
+            edits_complete=edits["totalCount"] <= len(edits["nodes"]),
+            body=node["body"].replace("\r\n", "\n"),
+            url=node["url"],
+        )
+
+
+def login_of(actor):
+    """Return the login of a GraphQL actor, or None when GitHub gives none."""
+    if isinstance(actor, dict) and isinstance(actor.get("login"), str) and actor["login"]:
+        return actor["login"]
+    return None
 
 
 def read_pull_request(pages):
-    """Return the head and the comments of the pages of the gate's GraphQL query."""
-    raise NotImplementedError
+    """Return (head, comments) from the pages of the gate's GraphQL query.
+
+    Every page must name the same head: a head that moved while the comments
+    were read could pair a verdict with the wrong commit.
+    """
+    if not isinstance(pages, list) or not pages:
+        raise GateError("expected a non-empty list of pages")
+    heads, comments = set(), []
+    for number, page in enumerate(pages, start=1):
+        try:
+            pull = page["data"]["repository"]["pullRequest"]
+            nodes = pull["comments"]["nodes"]
+            head = pull["headRefOid"]
+        except (KeyError, TypeError) as error:
+            raise GateError(f"page {number}: not the gate's query result") from error
+        if not isinstance(head, str) or not HASH.fullmatch(head):
+            raise GateError(f"page {number}: headRefOid is not a full commit hash")
+        if not isinstance(nodes, list):
+            raise GateError(f"page {number}: comments.nodes is not a list")
+        heads.add(head)
+        comments.extend(Comment.from_node(node) for node in nodes)
+    if len(heads) != 1:
+        raise GateError("the head moved while the comments were read")
+    return heads.pop(), comments
 
 
-def git_merge_check(repo_dir, default_ref):
-    """Return a merge check over the repository at repo_dir."""
-    raise NotImplementedError
+def trusted(comments, owners):
+    """Return the comments whose author and every editor are listed owners, logins compared without case."""
+    owners = {owner.casefold() for owner in owners}
+
+    def is_owner(login):
+        """Tell whether login is a listed owner."""
+        return login is not None and login.casefold() in owners
+
+    return [
+        comment
+        for comment in comments
+        if is_owner(comment.author) and comment.edits_complete and all(is_owner(editor) for editor in comment.editors)
+    ]
+
+
+def first_line(comment):
+    """Return the first line of a comment, stripped."""
+    return comment.body.split("\n", 1)[0].strip()
+
+
+def named_head(comment):
+    """Return the head that the comment's first line names as a round or mechanical marker, or None."""
+    line = first_line(comment)
+    found = MARKER.fullmatch(line)
+    if found:
+        return found.group(2)
+    found = round_comment.MECHANICAL.fullmatch(line)
+    return found.group(1) if found else None
+
+
+def parse_round(body):
+    """Return the record of a round comment, or None when the comment does not hold one where it must.
+
+    The record is read only from lines 2 to 4, and the comment must start with
+    exactly what round_comment.render gives for it: the marker, the record
+    block, and the verdict. A record planted further down, in an agent's report,
+    is never read.
+    """
+    lines = body.split("\n", 4)
+    if len(lines) < 5 or lines[1] != round_comment.RECORD_OPEN or lines[3] != round_comment.RECORD_CLOSE:
+        return None
+    try:
+        record = json.loads(lines[2])
+        head = round_comment.render(record)
+    except (ValueError, round_comment.RecordError, KeyError, TypeError, AttributeError):
+        return None
+    return record if body.startswith(head) else None
+
+
+def short(sha):
+    """Return the first 7 characters of a hash, as GitHub shows it."""
+    return sha[:7]
+
+
+def evaluate(head, comments, merge_check, seen):
+    """Return the status of head from the trusted comments; seen holds the heads already on this chain."""
+    deciding = next((comment for comment in reversed(comments) if named_head(comment) == head), None)
+    if deciding is None:
+        return Status("pending", f"no Keel review round for head {short(head)}")
+    url = deciding.url if COMMENT_URL.fullmatch(deciding.url) else None
+    mechanical = round_comment.MECHANICAL.fullmatch(first_line(deciding))
+    if mechanical:
+        from_head = mechanical.group(2)
+        failed = Status("failure", f"mechanical round for head {short(head)} does not hold", url)
+        if from_head == head or from_head in seen:
+            return failed
+        if evaluate(from_head, comments, merge_check, seen | {head}).state != "success":
+            return failed
+        if not merge_check(head, from_head):
+            return failed
+        return Status("success", f"mechanical round for head {short(head)} after clean head {short(from_head)}", url)
+    record = parse_round(deciding.body)
+    if record is None or record["head"] != head:
+        return Status("failure", f"round comment for head {short(head)} has an invalid record", url)
+    number = record["round"]
+    if record["result"] != "clean":
+        return Status("failure", f"Keel review round {number} for head {short(head)} {NOT_CLEAN[record['result']]}", url)
+    return Status("success", f"clean Keel review round {number} for head {short(head)}", url)
 
 
 def decide(head, comments, owners, merge_check):
-    """Return the status of head."""
-    raise NotImplementedError
+    """Return the keel/review status of head.
+
+    merge_check(head, from_head) tells whether head only merges a commit of the
+    default branch into from_head, with nothing added; it is asked only for a
+    mechanical comment whose from head itself passes.
+    """
+    return evaluate(head, trusted(comments, owners), merge_check, frozenset())
+
+
+def git_merge_check(repo_dir, default_ref):
+    """Return a merge check that reads the commits in the repository at repo_dir.
+
+    A head passes when it has exactly two parents, the first is from_head, the
+    second is reachable from default_ref, and its tree equals the tree git
+    writes for the automatic merge of the two, which fails on a conflict. Git
+    reads objects only here: no checkout, no hook, and no command of the
+    repository runs. Any git error fails the check.
+    """
+
+    def git(*args):
+        """Run git with args in the repository and return the finished process."""
+        return subprocess.run(
+            ["git", "-C", repo_dir, *args], capture_output=True, text=True, check=False, timeout=120
+        )
+
+    def check(head, from_head):
+        """Tell whether head only merges a commit of the default branch into from_head, with nothing added."""
+        if not (HASH.fullmatch(head) and HASH.fullmatch(from_head)):
+            return False
+        listed = git("rev-list", "--parents", "-n", "1", head)
+        commits = listed.stdout.split()
+        if listed.returncode != 0 or len(commits) != 3 or commits[0] != head or commits[1] != from_head:
+            return False
+        merged_in = commits[2]
+        if git("merge-base", "--is-ancestor", merged_in, default_ref).returncode != 0:
+            return False
+        merge = git("merge-tree", "--write-tree", "--no-messages", from_head, merged_in)
+        tree = git("rev-parse", "--verify", "--end-of-options", f"{head}^{{tree}}")
+        if merge.returncode != 0 or tree.returncode != 0:
+            return False
+        return merge.stdout.split("\n", 1)[0].strip() == tree.stdout.strip()
+
+    return check
+
+
+def owners_of(config_path):
+    """Return project.owners of the config at config_path, or None when the config is invalid."""
+    try:
+        return keel_config.load_file(config_path)["project"]["owners"]
+    except keel_config.ConfigError:
+        return None
 
 
 def main(argv=None):
-    """Write the status and print the head; return the exit code."""
-    raise NotImplementedError
+    """Write the status of the pull request's head and print the head; return the exit code."""
+    parser = argparse.ArgumentParser(description="Decide the keel/review status of a pull request's head.")
+    parser.add_argument("--pr-file", required=True, help="the pages of review_gate.graphql, as gh api --paginate --slurp prints them")
+    parser.add_argument("--config", required=True, help="the keel.toml of the default branch")
+    parser.add_argument("--repo-dir", required=True, help="a checkout of the default branch that holds the head's commits")
+    parser.add_argument("--default-ref", required=True, help="the commit of the default branch in the repo dir")
+    parser.add_argument("--out", required=True, help="where to write the status as JSON")
+    args = parser.parse_args(argv)
+    try:
+        pages = json.loads(Path(args.pr_file).read_text(encoding="utf-8"))
+        head, comments = read_pull_request(pages)
+    except (OSError, ValueError, GateError) as error:
+        print(f"review_gate: cannot read the pull request: {error}", file=sys.stderr)
+        return 2
+    owners = owners_of(args.config)
+    if owners is None:
+        status = Status("failure", "Keel config on the default branch is invalid")
+    else:
+        status = decide(head, comments, owners, git_merge_check(args.repo_dir, args.default_ref))
+    body = {"state": status.state, "context": CONTEXT, "description": status.description}
+    if status.target_url:
+        body["target_url"] = status.target_url
+    Path(args.out).write_text(json.dumps(body) + "\n", encoding="utf-8")
+    print(head)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

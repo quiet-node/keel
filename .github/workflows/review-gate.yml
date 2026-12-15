@@ -1,0 +1,68 @@
+name: Keel review gate
+
+# Reusable workflow: a project calls it pinned by full commit hash from a caller that runs on
+# pull_request_target and issue_comment, so the default branch's copy of the caller runs and a pull
+# request cannot change it. It sets the commit status keel/review on the pull request head: success
+# only when an owner-authored round comment for that head is clean, or a mechanical round ties the
+# head to one (SPEC section 6.1). It never checks out or runs the pull request's code: the head's
+# commits are fetched as git objects for the mechanical check only. The script reads comment bodies
+# from a file and writes the status as a JSON file, so no comment text reaches a shell command.
+on:
+  workflow_call:
+    inputs:
+      config_path:
+        description: Path of the Keel config in the calling repository.
+        type: string
+        required: false
+        default: .claude/keel.toml
+
+permissions:
+  contents: read
+
+jobs:
+  review-gate:
+    if: ${{ github.event_name == 'pull_request_target' || (github.event_name == 'issue_comment' && github.event.issue.pull_request) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    # One run at a time per pull request, none cancelled, so an older run never overwrites the status
+    # a newer one set.
+    concurrency:
+      group: keel-review-gate-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+      CONFIG_PATH: ${{ inputs.config_path }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out Keel at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: keel
+          persist-credentials: false
+      # The token stays in this checkout's config so the next step can fetch the head of a private
+      # repository; nothing from the pull request runs in this job.
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: base
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Read the head and every comment with its editors
+        run: |
+          gh api graphql --paginate --slurp -F query=@keel/scripts/review_gate.graphql \
+            -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
+            > "$RUNNER_TEMP/pr.json"
+      - name: Fetch the head's commits as objects
+        run: git -C base fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/keel/pull-head"
+      - name: Set the keel/review status on the head
+        run: |
+          head=$(python3 keel/scripts/review_gate.py --pr-file "$RUNNER_TEMP/pr.json" --config "base/$CONFIG_PATH" --repo-dir base --default-ref HEAD --out "$RUNNER_TEMP/status.json")
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head}" --input "$RUNNER_TEMP/status.json" > /dev/null

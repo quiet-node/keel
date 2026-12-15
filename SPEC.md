@@ -257,7 +257,7 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 - Rounds continue until no defect the pull request owns is open.
 - If a defect the pull request owns is still open after round 3, the pull request is split or redesigned. It never counts as clean with a follow-up issue. Only product choices go to the owner.
 - A round is clean when no defect the pull request owns is open and every other defect has its ticket.
-- A clean round counts only for its head. Any later push needs a new round, except a push that only merges the default branch with no conflict; the lead records that new head's full hash. [ADR-0027 d.7]
+- A clean round counts only for its head. Any later push needs a new round, except a push that only merges the default branch with no conflict; the lead records it with a mechanical comment that names the new head and the clean head, and the `keel/review` check verifies the merge (Merge lock, below). [ADR-0027 d.7; Owner 2026-12-15]
 
 **Security check** [T3 5/5; Owner 2026-12-15]
 
@@ -269,15 +269,29 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 
 **Round comment** [T4 5/5; R2 5/5; Owner 2026-12-15]
 
-One comment per round, posted by the lead. It holds:
+One comment per round, posted by the lead only after every agent of the round has finished. Reviewers, the breaker, and the verifier never see each other's output during the round, and nothing about the round reaches the pull request before it ends. [Owner 2026-12-15] From the top, the comment holds:
 
-- the full head hash and the classes;
-- each agent that ran, with its exact model ID and the tokens it used;
-- each claim, its grade, the verifier's verdict, and the command or quoted line behind that verdict;
-- each refutation with its run and the step that reaches the claimed state;
-- each contest and its result;
-- each fix commit, with the fail-before-pass command and its result;
-- the result: clean, not clean, split or redesign, or waiting on an owner choice.
+1. the round marker, `<!-- keel-review-round: N head: H -->`, as its first line;
+2. the record block: `<!-- keel-review-record`, the round record as one line of JSON with every `>` written as `\u003e`, and `-->`. It is hidden on the page; the `keel/review` check reads it;
+3. the verdict, which holds:
+   - the full head hash and the classes;
+   - each agent that ran, with its exact model ID and the tokens it used;
+   - each claim, its grade, the verifier's verdict, and the command or quoted line behind that verdict; a claim the verifier refuted stays listed, marked refuted;
+   - each refutation with its run and the step that reaches the claimed state;
+   - each contest and its result;
+   - each fix commit, with the fail-before-pass command and its result;
+   - last, the result line: `**Result: Clean.**`, `**Result: Not clean.**`, `**Result: Split or redesign.**`, or `**Result: Waiting on an owner choice.**`. `Result: Clean` is the approval;
+4. each agent's whole report, verbatim in a code fence, in a collapsed `<details>` section whose summary line names its seat, exact model ID, effort, tokens, and the full head hash.
+
+GitHub refuses a comment body over 65,536 characters, so `round_comment.py comment` keeps every comment it writes under 60,000 UTF-8 bytes. Reports that do not fit go, in order, to numbered part comments, posted before the round comment, which links each part. A part never starts with the round marker, so it never counts as a round. The marker, the record, and the verdict always stay in the round comment. [Owner 2026-12-15]
+
+**Merge lock** [Owner 2026-12-15]
+
+- A project requires the commit status `keel/review` on its default branch (section 9). Keel's gate sets it on the pull request's current head and reads only comments whose author is listed in `project.owners` of the default branch's `keel.toml` and that no one else has edited. Among those, the last comment whose first line names the head decides.
+- `success`: that comment is a round comment that starts with exactly the marker, record block, and verdict its own record renders to, whose record is valid and names the head, with result clean. Or it is a mechanical comment, whose first line is `<!-- keel-review-mechanical head: H from: F -->`, where F itself passes and H merges a commit of the default branch into F, with its files exactly what that automatic merge gives.
+- `pending`: no comment names the head. A new push leaves the new head pending, so it cannot merge until a new round, or a mechanical round, names it.
+- `failure`: the deciding round is not clean, its record is invalid, or the mechanical round does not hold.
+- A comment by anyone else, or edited by anyone else, neither approves nor blocks. The status description is fixed text and hashes, never comment text.
 
 **Reader checklist for performance** [Owner 2026-12-15]
 
@@ -625,6 +639,14 @@ The plugin and pinning rules below are CTO rulings. [CTO 2026-12-15]
 - A project calls them by full commit hash: `uses: quiet-node/keel/.github/workflows/<name>.yml@<40-character hash>`.
 - Moving the pin is a rules pull request in the project.
 - The scripts are Python 3 with the standard library only. No third-party packages.
+
+**Merge lock: the `keel/review` gate.** [Owner 2026-12-15; CTO 2026-12-15]
+
+- Keel ships `review-gate.yml` as a `workflow_call` workflow. The project calls it, pinned by full hash, from `.github/workflows/keel-review-gate.yml` (copied from `examples/callers/`), on `pull_request_target` (opened, reopened, synchronize, edited) and `issue_comment` (created, edited, deleted). GitHub runs the default branch's copy of the caller for both events, so a pull request cannot change its own gate. A push, a changed base branch, and every comment, edit, or deletion run the gate again.
+- The job has only `contents: read`, `pull-requests: read`, and `statuses: write`, and runs one at a time per pull request with none cancelled, so an older run never overwrites a newer status. It checks out Keel and the default branch, and fetches the head's commits only as git objects for the mechanical check; it never checks out or runs the pull request's code. It reads `keel.toml` from the default branch, not from the pull request's base branch, so a pull request aimed at a branch with its own `keel.toml` gains nothing.
+- It sets a commit status, not a check run. A run started by `issue_comment` belongs to the default branch's last commit, and GitHub advises a commit status, set with `statuses: write`, over a check run made with `GITHUB_TOKEN` ([troubleshooting required status checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks), read 2026-12-15).
+- The project's ruleset for the default branch requires the status check `keel/review` with GitHub Actions (app id 15368) as its source. A required check can name the app expected to set it, and then a status from any other person or integration does not count ([available rules for rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets), read 2026-12-15). That refuses a status set with a personal token, which any agent session signed in as the owner holds.
+- Known limit: every workflow in the repository sets statuses as GitHub Actions, so someone with write access who adds a workflow with `statuses: write` could set `keel/review`. A GitHub App kept for the gate, with its key in an environment only the default branch may use, would close this. It is an owner option and is not built.
 
 ## 10. Bootstrap: reviewing Keel's own pull requests
 

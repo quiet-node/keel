@@ -1,0 +1,17 @@
+query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid
+      comments(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          author { login }
+          editor { login }
+          userContentEdits(first: 100) { totalCount nodes { editor { login } } }
+          body
+          url
+        }
+      }
+    }
+  }
+}

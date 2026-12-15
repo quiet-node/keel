@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
-"""Validate, finish, and render the record of one Keel review round (SPEC section 6.1).
+"""Validate and finish the record of one Keel review round, and write its comments (SPEC section 6.1).
 
 The record is JSON. `finish` checks a draft record and fills in its result,
-`validate` checks a finished record, and `render` prints the round comment as
-Markdown, whose first line is the round marker that review_panel.py counts.
+`validate` checks a finished record, `comment` writes the round comment and its
+overflow parts, and `mechanical` prints the comment that records a push that
+only merges the default branch.
+
+The round comment starts with the round marker that review_panel.py counts, then
+the record block that the keel/review gate parses, then the verdict, then one
+collapsed section per agent holding its whole report. Reports that do not fit
+under GitHub's comment size limit go to numbered parts, posted before the round
+comment, which links them.
 
 Usage:
   round_comment.py validate RECORD
   round_comment.py finish DRAFT --out RECORD
-  round_comment.py render RECORD
+  round_comment.py comment RECORD --report FILE [--report FILE ...] --out-dir DIR [--part-url URL ...]
+  round_comment.py mechanical --head HASH --from HASH
 
-Exit 0 on success. Exit 1 with one line on stderr, naming the field, when a
-record breaks the format or cannot be read. Standard library only.
+Exit 0 on success. Exit 1 with one line on stderr, naming the field or flag,
+when a record or an argument breaks the format or cannot be read. Standard
+library only.
 """
 
 import argparse
+import html
 import json
 import re
 import sys
@@ -31,6 +41,17 @@ RESULTS = {
     "split_or_redesign": "Split or redesign.",
     "waiting_on_owner": "Waiting on an owner choice.",
 }
+
+RECORD_OPEN = "<!-- keel-review-record"
+RECORD_CLOSE = "-->"
+MECHANICAL = re.compile(r"<!-- keel-review-mechanical head: ([0-9a-f]{40}) from: ([0-9a-f]{40}) -->")
+MECHANICAL_LINE = "<!-- keel-review-mechanical head: {head} from: {from_head} -->"
+
+# GitHub refuses a comment body over 65,536 characters; counting UTF-8 bytes against a lower
+# limit keeps every comment under it whatever the characters.
+COMMENT_LIMIT = 60_000
+PART_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:pull|issues)/[0-9]+#issuecomment-[0-9]+")
+URL_ROOM = 256
 
 
 class RecordError(Exception):
@@ -190,6 +211,7 @@ def check(record):
         where = f"agents[{index}]"
         need_text(agent, "seat", where)
         need_text(agent, "model_id", where)
+        need_text(agent, "effort", where)
         if "tokens" not in agent:
             raise RecordError(f"{where}.tokens: required")
         if not is_count(agent["tokens"]) or agent["tokens"] < 0:
@@ -346,11 +368,27 @@ def fix_line(fix):
     return start + f"exempt as text, {cited({'kind': 'quote', **exempt['quote']})}."
 
 
+def record_block(record):
+    """Return the hidden block that holds the record as one line of JSON.
+
+    JSON has `>` only inside strings, so writing it as an escape leaves no `-->`
+    or `--!>` that could close the HTML comment early.
+    """
+    data = json.dumps(record, ensure_ascii=True, separators=(",", ":")).replace(">", "\\u003e")
+    return [RECORD_OPEN, data, RECORD_CLOSE]
+
+
 def render(record):
-    """Return the round comment of a valid record as Markdown."""
+    """Return the head of the round comment of a valid record: marker, record block, and verdict.
+
+    The keel/review gate re-renders the record it parses and requires the
+    comment to start with exactly this text, so the verdict a reader sees is the
+    one the record holds.
+    """
     validate(record)
     lines = [
         MARKER_LINE.format(round=record["round"], head=record["head"]),
+        *record_block(record),
         f"## Keel review round {record['round']} of {record['round_cap']}",
         "",
         f"Head: {code(record['head'])}. Classes: {', '.join(record['classes'])}. Panel: {record['panel']}.",
@@ -389,18 +427,159 @@ def render(record):
                 for item in record["not_run"]
             ],
         )
-    lines.extend(["### Result", "", f"**{RESULTS[record['result']]}**"])
+    lines.append(f"**Result: {RESULTS[record['result']]}**")
     return "\n".join(lines) + "\n"
 
 
+def size(text):
+    """Return the length of text in UTF-8 bytes, the unit the comment limit is counted in."""
+    return len(text.encode("utf-8"))
+
+
+def fence_for(text):
+    """Return a code fence longer than any backtick run in text, so the text cannot close it."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def summary(agent, head, piece):
+    """Return the summary line of one agent's collapsed section, HTML-escaped."""
+    text = (
+        f"{one_line(agent['seat'])} · {one_line(agent['model_id'])} · effort {one_line(agent['effort'])} · "
+        f"{agent['tokens']} tokens · head {head}{piece}"
+    )
+    return html.escape(text, quote=False)
+
+
+def details(agent, head, text, fence, piece=""):
+    """Return a report, or a piece of one, verbatim in a fenced block inside a collapsed section."""
+    end = "" if text.endswith("\n") else "\n"
+    return f"<details>\n<summary>{summary(agent, head, piece)}</summary>\n\n{fence}\n{text}{end}{fence}\n\n</details>\n"
+
+
+def label(number, total):
+    """Return the summary suffix of one piece of a split report."""
+    return f" (part {number} of {total} of this report)"
+
+
+def split(text, budget):
+    """Split text into pieces of at most budget UTF-8 bytes, at a line break when a piece holds one."""
+    found, current, used = [], [], 0
+    for character in text:
+        width = size(character)
+        if used + width > budget:
+            cut = "".join(current)
+            at = cut.rfind("\n") + 1 or len(cut)
+            found.append(cut[:at])
+            current, used = [cut[at:]], size(cut[at:])
+        current.append(character)
+        used += width
+    found.append("".join(current))
+    return found
+
+
+def sections(agent, head, text, room):
+    """Return the collapsed sections of one moved report: one, or one per piece when it exceeds room bytes.
+
+    Every piece uses the fence the whole report needs, so no piece holds a
+    backtick run that closes its fence.
+    """
+    fence = fence_for(text)
+    whole = details(agent, head, text, fence)
+    if size(whole) <= room:
+        return [whole]
+    found = split(text, room - size(details(agent, head, "", fence, label(999, 999))))
+    return [details(agent, head, piece, fence, label(number, len(found))) for number, piece in enumerate(found, start=1)]
+
+
+def pack(record, moved):
+    """Return the part comments that hold the moved reports, and the seats each part holds.
+
+    moved lists (agent, report) pairs in record order. Sections fill a part in
+    order; a report that does not fit in what is left of a part starts a new
+    one, and a report bigger than an empty part is split into pieces.
+    """
+    heading = "## Keel review round {round}, reports part {number} of {total}\n\n"
+    room = COMMENT_LIMIT - size(heading.format(round=record["round"], number=999, total=999))
+    parts, seats = [], []
+    for agent, text in moved:
+        for section in sections(agent, record["head"], text, room):
+            if not parts or size("\n".join(parts[-1] + [section])) > room:
+                parts.append([])
+                seats.append([])
+            parts[-1].append(section)
+            if agent["seat"] not in seats[-1]:
+                seats[-1].append(agent["seat"])
+    total = len(parts)
+    bodies = [
+        heading.format(round=record["round"], number=number, total=total) + "\n".join(part)
+        for number, part in enumerate(parts, start=1)
+    ]
+    return bodies, seats
+
+
+def index(seats, urls):
+    """Return the lines of the round comment that link each part."""
+    total = len(seats)
+    lines = ["Reports that did not fit here are in the comments that follow:", ""]
+    for number, (names, url) in enumerate(zip(seats, urls), start=1):
+        lines.append(f"- [Part {number} of {total}]({url}): {', '.join(inline(name) for name in names)}.")
+    return "\n".join(lines) + "\n"
+
+
+def check_part_urls(urls, expected):
+    """Raise RecordError unless urls holds one GitHub comment URL per part."""
+    if len(urls) != expected:
+        raise RecordError(f"--part-url: expected {expected} URLs, got {len(urls)}")
+    for url in urls:
+        if len(url) > URL_ROOM or not PART_URL.fullmatch(url):
+            raise RecordError(f"--part-url: expected a GitHub comment URL, got {url!r}")
+
+
 def comment(record, reports, part_urls=None):
-    """Return the main round comment and its overflow parts. Stub."""
-    raise NotImplementedError
+    """Return the round comment and its parts for a valid record and one report per agent.
+
+    The round comment keeps reports in record order until the next one would
+    not fit, with room kept for the links; the rest go to parts. It returns
+    (None, parts) when parts exist and part_urls is None, because the round
+    comment links parts by the URLs they get once posted. Raises RecordError
+    when the verdict and record alone exceed the limit, or the counts disagree.
+    """
+    head = render(record)
+    agents = record["agents"]
+    if len(reports) != len(agents):
+        raise RecordError(f"--report: expected {len(agents)} reports, one per agent, got {len(reports)}")
+    opening = head + "\n### Agent reports\n\n"
+    if size(opening) > COMMENT_LIMIT:
+        raise RecordError(f"the verdict and record alone exceed {COMMENT_LIMIT} bytes")
+    blocks = [details(agent, record["head"], text, fence_for(text)) for agent, text in zip(agents, reports)]
+    for kept in range(len(blocks), -1, -1):
+        parts, seats = pack(record, list(zip(agents, reports))[kept:])
+        links = index(seats, ["x" * URL_ROOM] * len(parts)) if parts else ""
+        if size(opening + "\n".join(blocks[:kept]) + "\n" + links) <= COMMENT_LIMIT:
+            break
+    else:
+        raise RecordError(f"the verdict and record alone exceed {COMMENT_LIMIT} bytes")
+    if part_urls is None and parts:
+        return None, parts
+    check_part_urls(part_urls or [], len(parts))
+    body = opening + "\n".join(blocks[:kept])
+    if parts:
+        body += ("\n" if kept else "") + index(seats, part_urls)
+    return body, parts
 
 
 def mechanical(head, from_head):
-    """Return the mechanical round comment. Stub."""
-    raise NotImplementedError
+    """Return the comment that records a push of head that only merges the default branch into from_head."""
+    for flag, value in (("--head", head), ("--from", from_head)):
+        if not isinstance(value, str) or not HASH.fullmatch(value):
+            raise RecordError(f"{flag}: expected 40 lowercase hex characters")
+    return (
+        MECHANICAL_LINE.format(head=head, from_head=from_head)
+        + "\n## Keel review: mechanical round\n\n"
+        + f"Head `{head}` only merges the default branch into `{from_head}`, which has a clean round. "
+        + "The `keel/review` check verifies the merge before it counts this round.\n"
+    )
 
 
 def read_record(path):
@@ -413,6 +592,35 @@ def read_record(path):
         raise RecordError(f"{path}: {error}") from error
 
 
+def read_report(path):
+    """Return the text of one agent's report file."""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as error:
+        raise RecordError(f"{path}: {error.strerror}") from error
+    except UnicodeDecodeError as error:
+        raise RecordError(f"{path}: not UTF-8 text") from error
+
+
+def write_comment(record, report_paths, out_dir, part_urls):
+    """Write the round comment, or only its parts, to out_dir; return the paths written.
+
+    Everything is built and checked before the first write, so an error writes nothing.
+    """
+    main, parts = comment(record, [read_report(path) for path in report_paths], part_urls)
+    files = [(f"part-{number}.md", body) for number, body in enumerate(parts, start=1)]
+    if main is not None:
+        files.append(("main.md", main))
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, body in files:
+        path = out / name
+        path.write_text(body, encoding="utf-8")
+        written.append(str(path))
+    return written
+
+
 def main(argv):
     """Run one subcommand and return its exit code."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
@@ -421,7 +629,14 @@ def main(argv):
     finishing = commands.add_parser("finish", help="check a draft, fill its result, and write it")
     finishing.add_argument("draft")
     finishing.add_argument("--out", required=True)
-    commands.add_parser("render", help="print the round comment").add_argument("record")
+    commenting = commands.add_parser("comment", help="write the round comment and its overflow parts")
+    commenting.add_argument("record")
+    commenting.add_argument("--report", action="append", default=[], help="one agent's report, in the order of agents")
+    commenting.add_argument("--out-dir", required=True)
+    commenting.add_argument("--part-url", action="append", help="the URL of each posted part, in order")
+    merging = commands.add_parser("mechanical", help="print the comment of a push that only merges the default branch")
+    merging.add_argument("--head", required=True)
+    merging.add_argument("--from", dest="from_head", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "validate":
@@ -431,8 +646,11 @@ def main(argv):
             out = Path(args.out)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        elif args.command == "comment":
+            written = write_comment(read_record(args.record), args.report, args.out_dir, args.part_url)
+            sys.stdout.write("".join(path + "\n" for path in written))
         else:
-            sys.stdout.write(render(read_record(args.record)))
+            sys.stdout.write(mechanical(args.head, args.from_head))
     except RecordError as error:
         print(error, file=sys.stderr)
         return 1
