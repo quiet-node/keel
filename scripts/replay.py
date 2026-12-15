@@ -537,7 +537,10 @@ def main(argv=None):
                     result = RunResult(
                         design.name, entry.id, run, "failed", f"design changed its frozen files during the run: {error}", None
                     )
+                    refusal = error
                 results.append(result)
+                if refusal:
+                    break
             if refusal:
                 break
         if refusal:
