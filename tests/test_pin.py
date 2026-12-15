@@ -189,6 +189,9 @@ class CheckTest(ProjectCase):
             "anchor": (f"    uses: &pin {path}@main\n", 6),
             "run-line": (f"    steps:\n      - run: echo {path}@main\n", 7),
             "trailing-comment": (f"    uses: ./local.yml # {path}@main\n", 6),
+            "second-reference-after-a-pinned-one": (f"    uses: {path}@{HASH_A} }}, c: {{ uses: {path}@main }}\n", 6),
+            "second-reference-after-a-bad-one": (f"    uses: {path}@v1 }}, c: {{ uses: {path}@{HASH_A} }}\n", 6),
+            "second-reference-in-a-comment": (f"    uses: {path}@{HASH_A} # was {path}@main\n", 6),
         }
         for name, (line, expected) in spellings.items():
             with self.subTest(spelling=name):
@@ -336,6 +339,16 @@ class MoveTest(ProjectCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn(f"{WORKFLOWS}/b.yml:2:", result.stderr.decode())
         self.assertEqual(result.stdout, b"")
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_two_references_on_one_line_are_refused(self):
+        path = "quiet-node/keel/.github/workflows/ticket-check.yml"
+        self.write("a.yml", f"jobs:\n  one:\n    uses: {path}@{HASH_A} }}, c: {{ uses: {path}@main }}\n")
+        self.write("b.yml", caller(HASH_A))
+        before = snapshot(self.project)
+        result = self.move(HASH_B)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(f"{WORKFLOWS}/a.yml:3:", result.stderr.decode())
         self.assertEqual(snapshot(self.project), before)
 
     def test_non_utf8_to_exits_2_without_a_traceback(self):
