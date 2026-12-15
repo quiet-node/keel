@@ -37,9 +37,16 @@ def claim(id, grade="defect", owned=True, outcome="confirmed", **extra):
     return found
 
 
-def result_of(claims, round=1, round_cap=3):
-    """Return the result the script computes for these claims."""
-    return round_comment.compute_result(record(claims=claims, refutations=[], contests=[], round=round, round_cap=round_cap))
+def result_of(claims, round=1, round_cap=3, fixes=()):
+    """Return the result the script computes for these claims and fixes."""
+    return round_comment.compute_result(
+        record(claims=claims, refutations=[], contests=[], fixes=list(fixes), round=round, round_cap=round_cap)
+    )
+
+
+def fix(result):
+    """Return a fix of a prior round's claim with this fail-before-pass result."""
+    return {"commit": "9" * 40, "claim": "R1-C1", "fail_before_pass_command": "make test", "result": result}
 
 
 class RecordTest(unittest.TestCase):
@@ -175,6 +182,11 @@ class RecordTest(unittest.TestCase):
         bad["fixes"][1]["exempt"] = {"kind": "style"}
         self.assertRejected(bad, "fixes[1].exempt.kind: expected 'flaky' or 'text', got 'style'")
 
+    def test_upheld_contest_refutes_its_claim(self):
+        bad = record()
+        bad["contests"][0]["outcome"] = "upheld"
+        self.assertRejected(bad, "contests[0].outcome: an upheld contest leaves claim 'C1' confirmed")
+
     def test_text_exemption_is_valid(self):
         good = record()
         good["fixes"][1]["exempt"] = {"kind": "text", "quote": {"source": "README.md:3", "text": "Run `make`."}}
@@ -237,6 +249,13 @@ class ResultTest(unittest.TestCase):
         self.assertEqual(result_of([claim("C1", owner_choice="keep the zero transfer?")]), "waiting_on_owner")
         self.assertEqual(result_of([claim("C1", grade="open", owner_choice="ship without the device test?")]), "waiting_on_owner")
 
+    def test_failed_fix_is_not_clean(self):
+        self.assertEqual(result_of([], round=2, fixes=[fix("pass")]), "clean")
+        self.assertEqual(result_of([], round=2, fixes=[fix("fail")]), "not_clean")
+
+    def test_failed_fix_on_the_last_round_splits(self):
+        self.assertEqual(result_of([], round=3, fixes=[fix("fail")]), "split_or_redesign")
+
     def test_owner_choice_on_the_last_round(self):
         self.assertEqual(result_of([claim("C1", owner_choice="keep it?")], round=3), "waiting_on_owner")
         both = [claim("C1", owner_choice="keep it?"), claim("C2")]
@@ -259,6 +278,26 @@ class RenderTest(unittest.TestCase):
         for heading in ("Claims", "Refutations", "Contests", "Fixes"):
             with self.subTest(heading=heading):
                 self.assertIn(f"### {heading}\n\nNone.\n", body)
+
+    def test_every_claim_state_renders(self):
+        claims = [
+            claim("C1", grade="open", owner_choice="ship without the device test"),
+            claim("C2", owned=False, file="a.py"),
+        ]
+        fixes = [{"commit": "9" * 40, "claim": "R1-C1", "exempt": {"kind": "text", "quote": {"source": "README.md:3", "text": "Run make."}}}]
+        body = round_comment.render(record(claims=claims, refutations=[], contests=[], fixes=fixes, result="waiting_on_owner"))
+        for line in (
+            "- **C1** (correctness): claim C1",
+            "  - Grade: open, not reproduced or refuted: needs a device the verifier does not have.",
+            "  - Waiting on the owner: ship without the device test.",
+            "- **C2** (correctness) `a.py`: claim C2",
+            "  - Grade: defect, predates this pull request, no ticket yet.",
+            "  - Verdict: confirmed by the line a.py:1: `x`.",
+            f"- `{'9' * 40}` fixes R1-C1: exempt as text, the line README.md:3: `Run make.`.",
+            "**Waiting on an owner choice.**",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line + "\n", body)
 
     def test_command_with_backtick_stays_one_code_span(self):
         bad = record()
