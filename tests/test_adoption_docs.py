@@ -50,6 +50,16 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertIn("`commits.types`", adoption)
         self.assertIn("`feat: add import`", adoption)
 
+    def test_readme_starts_open_pull_requests_at_round_1(self):
+        adoption = section(README, "### Adopting Keel in a project")
+        for needle in (
+            "gets a Keel round 1 that reviews the whole change",
+            "do not count toward Keel's round number",
+            "is split or redesigned before any Keel round",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, adoption)
+
     def test_spec_risky_list_update_lands_first(self):
         security = section(SPEC, "**Security check** [T3 5/5; Owner 2026-12-15]")
         self.assertNotIn("in the same pull request", security)
