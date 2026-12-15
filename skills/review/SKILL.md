@@ -23,16 +23,16 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
 2. **Write the inputs.** Write these to `<tmp>`. The lead never reads the diff, the pull request body, or a comment beyond what a step names: only the agents read the change.
    - the diff: `git diff --output=<tmp>/diff.patch <base>...<head>`.
    - the changed paths, NUL-separated, so no path name is quoted or split: `git -c core.quotePath=false diff -z --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`.
-   - when the config sets `paths.harness_check_command`, the harness paths it prints: run it in the session's checkout, never in the head's, with `{base}` and `{head}` replaced by the hashes, and write its output to `<tmp>/harness.txt`. The command must print the paths NUL-separated, as `git diff -z` does; the panel refuses a non-empty file with no NUL. If it fails, stop and tell the owner.
+   - when the config sets `paths.harness_check_command`, the harness paths it prints: run it in the session's checkout, never in the head's, with `{base}` and `{head}` replaced by the hashes, write its stdout to `<tmp>/harness.txt`, and note its exit code: 0, 1, and 2 are its answers, so pass each to the panel, which reviews the change as touching a harness path when the check could not run or printed no path for a mixed change (SPEC section 8.1). The command must print the paths NUL-separated, as `git diff -z` does; the panel refuses a non-empty file with no NUL. If it exits with any other code, stop and tell the owner.
    - the ticket body: in lead mode `gh issue view <t> --repo <repo> --json body --jq .body > <tmp>/ticket.md`. In record-only mode, use the file at `KEEL_REPLAY_TICKET` as it is. Call the ticket file `<ticket file>`.
    - in lead mode only, the prior comments: `gh pr view <n> --repo <repo> --json comments > <tmp>/comments.json`.
 
    Decide the security input from the ticket's Test first section: `yes` when it marks the change security-sensitive, `no` when it plainly says the change is not, and `unknown` otherwise. When unsure, `unknown`.
 
-3. **Plan the round.** Run this. In record-only mode, leave out `--comments-file` and its path. When the config sets no `paths.harness_check_command`, leave out `--harness-paths-file` and its path.
+3. **Plan the round.** Run this. In record-only mode, leave out `--comments-file` and its path. When the config sets no `paths.harness_check_command`, leave out `--harness-paths-file`, `--harness-exit`, and their values.
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_panel.py" --config <tmp>/keel.toml --paths-file <tmp>/paths.txt --ticket-file <ticket file> --security <yes|no|unknown> --comments-file <tmp>/comments.json --harness-paths-file <tmp>/harness.txt
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_panel.py" --config <tmp>/keel.toml --paths-file <tmp>/paths.txt --ticket-file <ticket file> --security <yes|no|unknown> --comments-file <tmp>/comments.json --harness-paths-file <tmp>/harness.txt --harness-exit <harness exit code>
    ```
 
    Exit 0 prints the plan as JSON: `round`, `scope`, `since` in rounds 2 and 3, `classes`, `panel`, `seats`, and `security_review` when planned. Exit 2: show the message to the owner and stop. Exit 3: the round cap is reached. Tell the owner the pull request is split or redesigned, and stop.
