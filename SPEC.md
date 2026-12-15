@@ -405,7 +405,7 @@ Everything that differs between projects. Keel reads nothing project-specific fr
 | `pull_requests.size` | Size limit and the globs that count as product lines. |
 | `paths` | Harness, tests, docs, test-first, and risky globs; an optional harness check command. |
 | `commands` | Fast check, test, test list, coverage, dependency check, mutation, and nightly commands. |
-| `tests` | Required-test registry, the invariant model test, assertion names for the tidy-up check, timing patterns, rerun count, load recipe, coverage floor. |
+| `tests` | Required-test registry, the invariant model test, assertion names and the test-name regex for the tidy-up check, timing patterns, rerun count, load recipe, coverage floor. |
 | `benchmarks` | Benchmark command, gate percent, whether the gate is required yet. |
 | `review` | Models per agent and class, lens texts, breaker invariants, round cap. |
 
@@ -555,6 +555,7 @@ mutation = "cargo mutants --in-diff {diff_file}"   # S6: advisory; not installed
 required = []                                # S3: one entry per test an ADR-0026 decision requires
 invariant_model = "every_order tests in src/storage/imports/tests.rs"   # S2: confirm the exact test names
 assertions = ["assert!", "assert_eq!", "assert_ne!", "prop_assert!", "prop_assert_eq!"]   # tidy-up check
+test_name_regex = "^\\S+: test$"           # tidy-up check: the lines of test_list that are test names; default every non-blank line
 timing_patterns = ["tokio::time", "std::thread::sleep", "Instant", "reqwest", "TcpListener"]   # S5
 reruns = 20                                  # S5
 load = "two busy loops (#181)"               # S5 final text; Chen's per-core amendment not adopted

@@ -524,7 +524,7 @@ class SizeTest(TempDirCase):
 
     def test_renamed_file_counts_in_full(self):
         change = check_pr.read_diff(str(self.repo), self.base, self.moved)
-        self.assertEqual(change.added, {"src/new.rs": 100})
+        self.assertEqual(change.added, {"src/new.rs": 100, "src/old.rs": 0})
         self.assertEqual(change.paths, ["src/new.rs", "src/old.rs"])
 
     def test_size_limit_read_from_base(self):
