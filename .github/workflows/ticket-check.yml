@@ -1,0 +1,73 @@
+# Reusable workflow: checks a ticket against Keel's section table when an issue is opened or edited.
+#
+# A project calls this from its own workflow, pinned by full commit hash, on `issues` events of
+# type opened and edited, and grants `issues: write`. The scripts run from a checkout of Keel at the
+# commit the caller pinned; the config is read from the caller's default branch, never from the
+# issue. The issue event reaches the script only through the event file, so no issue text is ever
+# interpolated into a shell command.
+name: Ticket check
+
+on:
+  workflow_call:
+    inputs:
+      config_path:
+        description: Path of the project's keel.toml, relative to the repository root.
+        type: string
+        required: false
+        default: .claude/keel.toml
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ticket-check-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Check out Keel at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: keel
+          persist-credentials: false
+
+      - name: Check out the project's config from its default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.repository.default_branch }}
+          path: project
+          sparse-checkout: ${{ inputs.config_path }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Decide the label change
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: |
+          python3 keel/scripts/check_issue_body.py \
+            --event-path "$GITHUB_EVENT_PATH" \
+            --config "project/$CONFIG_PATH" > "$RUNNER_TEMP/decision.json"
+          cat "$RUNNER_TEMP/decision.json"
+
+      - name: Apply the label change
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          number=$(jq -r '.issue.number' "$GITHUB_EVENT_PATH")
+          jq -r '.add[]' "$RUNNER_TEMP/decision.json" | while IFS= read -r label; do
+            gh label create "$label" --force --color fbca04 --repo "$GITHUB_REPOSITORY"
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --add-label "$label"
+          done
+          jq -r '.remove[]' "$RUNNER_TEMP/decision.json" | while IFS= read -r label; do
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --remove-label "$label"
+          done
