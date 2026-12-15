@@ -276,10 +276,10 @@ def tidy_up_result(change, issue, branch, config):
 
 
 def escape(text):
-    """Replace control, format, and line-separator characters with \\u escapes so text stays on one line."""
+    """Replace control, format, surrogate, and line-separator characters with \\u escapes so text stays on one line."""
     return "".join(
         (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
-        if unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
+        if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp")
         else char
         for char in text
     )

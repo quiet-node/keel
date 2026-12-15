@@ -1,9 +1,11 @@
 name: Keel pull request check
 
 # Reusable workflow: a project calls it pinned by full commit hash. The scripts come from Keel at
-# the commit of this file; the config and the project's own scripts come from the base commit, so
-# a pull request cannot change the test it is judged by. Title, body, and branch are read from the
-# event file by the script and never written into a shell command.
+# the commit of this file; the config, the project's own scripts, and the toolchain action come from
+# the base commit, so a pull request cannot change the test it is judged by. The test lister runs
+# at the merge base of base and head, which is base-branch history, not the pull request. Title,
+# body, and branch are read from the event file by the script and never written into a shell
+# command.
 on:
   workflow_call:
     inputs:
