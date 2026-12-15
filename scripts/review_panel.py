@@ -174,15 +174,18 @@ def round_of(comments, owners, cap):
     return len(heads) + 1, heads[-1] if heads else None
 
 
-def build_plan(config, paths, ticket, security, comments, harness_paths=None):
+def build_plan(config, paths, ticket, security, comments, harness_paths=None, harness_exit=None):
     """Return the plan of one review round as a JSON-ready dict.
 
-    harness_paths is what paths.harness_check_command printed; it is required
-    when that command is set, so a missing run never lets a harness path pass
-    as code.
+    harness_paths and harness_exit are what paths.harness_check_command
+    printed and its exit code; both are required when that command is set, so
+    a missing run never lets a harness path pass as code.
     """
-    if config.get("paths", {}).get("harness_check_command") and harness_paths is None:
-        raise PanelError(2, "paths.harness_check_command: set, so the harness paths it prints are required")
+    rules_reason = None
+    if config.get("paths", {}).get("harness_check_command"):
+        if harness_paths is None:
+            raise PanelError(2, "paths.harness_check_command: set, so the harness paths it prints are required")
+        rules_reason = harness_check_reason(harness_paths, harness_exit)
     paths = [path for path in paths if path]
     if not paths:
         raise PanelError(2, "no changed paths")
@@ -194,6 +197,8 @@ def build_plan(config, paths, ticket, security, comments, harness_paths=None):
         comments, config.get("project", {}).get("owners", []), review.get("round_cap", 3)
     )
     classes = classes_of(config, paths, ticket, harness_paths or ())
+    if rules_reason:
+        classes.add("rules")
     risky = any(matches(path, flatten(config.get("paths", {}).get("risky", {}))) for path in paths)
     table = CANDIDATE_SEATS if panel == "candidate" else INTERIM_SEATS
     names = set().union(*(table[name] for name in classes))
@@ -223,9 +228,29 @@ def build_plan(config, paths, ticket, security, comments, harness_paths=None):
     }
     if since:
         result["since"] = since
+    if rules_reason:
+        result["rules_reason"] = rules_reason
     if risky or security != "no":
         result["security_review"] = {"model": SECURITY_MODEL}
     return result
+
+
+def harness_check_reason(harness_paths, harness_exit):
+    """Return why the harness check forces the rules panel, or None.
+
+    The check exits 0 (harness paths only, or none), 1 (mixed), or 2 (could
+    not run). A run that failed, or a mixed change with no path printed, may
+    hide a harness path, so the round fails closed and reviews it as one.
+    """
+    if harness_exit is None:
+        raise PanelError(2, "paths.harness_check_command: set, so its exit code is required")
+    if harness_exit not in (0, 1, 2):
+        raise PanelError(2, f"harness check exit code: expected 0, 1, or 2, got {harness_exit!r}")
+    if harness_exit == 2:
+        return "the harness check exited 2 (could not run), so the change is treated as touching a harness path"
+    if harness_exit == 1 and not harness_paths:
+        return "the harness check exited 1 (mixed) but printed no harness path, so the change is treated as touching one"
+    return None
 
 
 def seat_entry(name, model, inputs):
@@ -285,6 +310,11 @@ def main(argv=None):
         "--harness-paths-file",
         help="the harness paths paths.harness_check_command printed, NUL-separated; required when it is set",
     )
+    parser.add_argument(
+        "--harness-exit",
+        type=int,
+        help="the exit code of paths.harness_check_command: 0, 1, or 2; required when it is set",
+    )
     parser.add_argument("--ticket-file", help="the ticket body, as Markdown")
     parser.add_argument(
         "--security",
@@ -309,7 +339,7 @@ def main(argv=None):
                 comments = json.loads(read_text(args.comments_file))["comments"]
             except (ValueError, KeyError, TypeError) as error:
                 raise PanelError(2, f"{args.comments_file}: expected {{\"comments\": [...]}}") from error
-        plan = build_plan(config, paths, ticket, args.security, comments, harness_paths)
+        plan = build_plan(config, paths, ticket, args.security, comments, harness_paths, args.harness_exit)
     except PanelError as error:
         print(error, file=sys.stderr)
         return error.code
