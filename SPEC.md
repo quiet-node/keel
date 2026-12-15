@@ -409,7 +409,7 @@ Everything that differs between projects. Keel reads nothing project-specific fr
 | `benchmarks` | Benchmark command, gate percent, whether the gate is required yet. |
 | `review` | Models per agent and class, lens texts, breaker invariants, round cap. |
 
-Paths are glob patterns. `**` matches any depth. A file is matched by the first list that names it. [Spec]
+Paths are glob patterns. `**` matches any depth. A pattern ending in `/` names a folder and everything below it. A file is matched by the first list that names it. [Spec]
 
 The file is TOML, read with Python's standard `tomllib`, because the standard library has no YAML parser and Keel takes no third-party package. [CTO 2026-12-15] TOML has no null, so a value the project has not decided is a key left out of the file. [Spec]
 
@@ -596,9 +596,9 @@ Bagang-only items that stay in Bagang's ADRs, not in Keel: the every_order Step 
 The plugin and pinning rules below are CTO rulings. [CTO 2026-12-15]
 
 - Keel ships as a Claude Code plugin from the public repository `quiet-node/keel`.
-- A marketplace entry pins Keel by its full commit `sha`.
+- A marketplace entry pins Keel by its full commit `sha`. The pin has two levels: the project's `extraKnownMarketplaces` entry pins the Keel commit that holds `marketplace.json` (its `ref`), and that file's plugin entry pins the plugin files by their own full `sha`. [CTO 2026-12-15]
 - The project enables Keel in its checked-in `.claude/settings.json`, with `extraKnownMarketplaces` and `enabledPlugins`.
-- Each clone runs `claude plugin install keel@<marketplace> --scope project` once.
+- Each clone runs two commands once, in this order: `claude plugin marketplace add "quiet-node/keel#<keel-sha>" --scope project`, then `claude plugin install keel@<marketplace> --scope project`. `install` alone fails with `Plugin "keel" not found in marketplace "keel"`, because the command does not add a marketplace that only `extraKnownMarketplaces` declares. [CTO 2026-12-15]
 - Cloud sessions skip `extraKnownMarketplaces`.
 - Upgrading the pin in a project is a rules (harness) pull request in that project, with a `chore` title.
 

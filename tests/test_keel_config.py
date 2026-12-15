@@ -54,6 +54,17 @@ class Matches(unittest.TestCase):
     def test_empty_pattern_list_matches_nothing(self):
         self.assertFalse(keel_config.matches("src/lib.rs", []))
 
+    def test_trailing_slash_means_the_folder_and_everything_below(self):
+        patterns = ["docs/decisions/"]
+        self.assertTrue(keel_config.matches("docs/decisions/0001.md", patterns))
+        self.assertTrue(keel_config.matches("docs/decisions/old/0001.md", patterns))
+        self.assertFalse(keel_config.matches("docs/other/0001.md", patterns))
+        self.assertFalse(keel_config.matches("docs/decisions-old/0001.md", patterns))
+
+    def test_a_bare_string_is_not_a_pattern_list(self):
+        with self.assertRaises(TypeError):
+            keel_config.matches("src/a.rs", "src/**")
+
     def test_exact_path_matches_only_itself(self):
         self.assertTrue(keel_config.matches("CLAUDE.md", ["CLAUDE.md"]))
         self.assertFalse(keel_config.matches("docs/CLAUDE.md", ["CLAUDE.md"]))

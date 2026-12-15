@@ -6,6 +6,7 @@ the standard library only. Python 3.13 or later (PurePosixPath.full_match).
 """
 
 import json
+import math
 import re
 import tomllib
 from pathlib import Path, PurePosixPath
@@ -50,7 +51,8 @@ def join(path, key):
     """Extend a dotted key path with an object key or an array index."""
     if isinstance(key, int):
         return f"{path}[{key}]"
-    return f"{path}.{key}" if path else key
+    name = key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key)
+    return f"{path}.{name}" if path else name
 
 
 def validate_any_of(value, schema, root, path):
@@ -117,9 +119,11 @@ def validate_scalar(value, schema, label):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{label}: expected at least {schema['minLength']} character(s)")
         pattern = schema.get("pattern")
-        if pattern and not re.search(pattern, value):
+        if pattern and not re.fullmatch(pattern, value):
             errors.append(f"{label}: {value!r} does not match {pattern}")
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, float) and not math.isfinite(value):
+            return [f"{label}: expected a finite number, got {value}"]
         if "minimum" in schema and value < schema["minimum"]:
             errors.append(f"{label}: expected at least {schema['minimum']}, got {value}")
         if "maximum" in schema and value > schema["maximum"]:
@@ -135,16 +139,28 @@ class ConfigError(Exception):
     """
 
 
+def check_references(config):
+    """Return the problems of ids that name no listed invariant."""
+    known = {item["id"] for item in config.get("invariants", [])}
+    return [
+        f"review.breaker_invariants[{index}]: unknown invariant id {name!r}"
+        for index, name in enumerate(config.get("review", {}).get("breaker_invariants", []))
+        if name not in known
+    ]
+
+
 def load_file(path):
     """Read, parse, and validate the keel.toml at path; return it as a dict."""
     try:
         config = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except OSError as error:
         raise ConfigError(f"{path}: cannot read: {error.strerror}") from error
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+    except ValueError as error:
         raise ConfigError(f"{path}: invalid TOML: {error}") from error
+    except RecursionError as error:
+        raise ConfigError(f"{path}: invalid TOML: nested too deeply") from error
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-    errors = validate(config, schema, schema)
+    errors = validate(config, schema, schema) or check_references(config)
     if errors:
         raise ConfigError("\n".join(errors))
     return config
@@ -156,6 +172,14 @@ def load(project_dir):
 
 
 def matches(path, patterns):
-    """Tell whether the POSIX path matches any glob; ** matches any depth."""
+    """Tell whether the POSIX path matches any glob; ** matches any depth.
+
+    A pattern ending in / names a folder and everything below it.
+    """
+    if isinstance(patterns, str):
+        raise TypeError("patterns must be a list of globs, not one string")
     posix = PurePosixPath(path)
-    return any(posix.full_match(pattern) for pattern in patterns)
+    return any(
+        posix.full_match(pattern + "**" if pattern.endswith("/") else pattern)
+        for pattern in patterns
+    )
