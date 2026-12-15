@@ -59,6 +59,9 @@ ALWAYS_HARNESS = [".claude/keel.toml"]
 
 MARKER = re.compile(r"<!-- keel-review-round: (\d+) head: ([0-9a-f]{40}) -->")
 MARKER_LINE = "<!-- keel-review-round: {round} head: {head} -->"
+SPLIT_RESULT = "Split or redesign."
+# The result line of a round comment that ends the rounds, in either layout.
+SPLIT_LINES = {f"**{SPLIT_RESULT}**", f"**Result: {SPLIT_RESULT}**"}
 
 
 class PanelError(Exception):
@@ -152,7 +155,8 @@ def round_of(comments, owners):
     Only a comment by an owner whose first line is the round marker counts,
     so a quoted or planted marker never moves the round. GitHub logins ignore
     case, so the comparison does too. With no owners no marker could count, so
-    that is an error rather than a silent round 1.
+    that is an error rather than a silent round 1. A counted round whose result
+    line is split or redesign ends the rounds, so a further round is an error.
     """
     if comments and not owners:
         raise PanelError(2, "project.owners: required to count round markers")
@@ -166,6 +170,12 @@ def round_of(comments, owners):
         found = MARKER.fullmatch(first_line)
         if found:
             heads.append(found.group(2))
+            if SPLIT_LINES & {line.strip() for line in comment["body"].split("\n")}:
+                raise PanelError(
+                    2,
+                    f"round {found.group(1)} recorded split or redesign: "
+                    "run no further round; split or redesign the pull request",
+                )
     return len(heads) + 1, heads[-1] if heads else None
 
 
