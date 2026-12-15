@@ -22,10 +22,28 @@ REPOSITORY = "acme/ledger"
 HEAD = "a" * 40
 SAME_REPO = "steps.pull.outputs.same_repo == 'true'"
 IN_SCOPE = "steps.scope.outputs.gate == 'true'"
-FAIL_CLOSED = (
-    "if: ${{ (failure() || cancelled()) && steps.pull.outputs.same_repo == 'true' "
-    "&& steps.scope.outputs.gate != 'false' }}"
-)
+FAIL_CLOSED = "if: ${{ (failure() || cancelled()) && steps.scope.outputs.gate == 'true' }}"
+GATE = "github-actions[bot]"
+FAKE_STATUSES = """case "$*" in *POST*) {post} ; exit 0 ;; esac
+[ -f "{fail}" ] && exit 1
+filter=""
+while [ $# -gt 0 ]; do [ "$1" = "--jq" ] && filter="$2"; shift; done
+jq -r "$filter" "{file}"
+"""
+
+
+def evaluate(guard, outputs, failed):
+    """Evaluate a step's `if:` the way Actions does, with unset outputs as '' and failed as the job state."""
+    expression = guard.removeprefix("if: ").removeprefix("${{").removesuffix("}}")
+    for name in ("steps.pull.outputs.same_repo", "steps.scope.outputs.gate", "steps.pull.outputs.head"):
+        expression = expression.replace(name, repr(outputs.get(name, "")))
+    expression = expression.replace("failure()", repr(failed)).replace("cancelled()", "False")
+    return eval(expression.replace("&&", " and ").replace("||", " or "), {})
+
+
+def gate_status(state, description, creator=GATE):
+    """Return one commit status as the statuses list endpoint gives it."""
+    return {"context": "keel/review", "state": state, "description": description, "creator": {"login": creator}}
 
 
 def text():
@@ -179,6 +197,19 @@ class GateWorkflowTest(unittest.TestCase):
         posting = [step for step in steps() if "/statuses/" in step]
         self.assertEqual([condition(step) for step in posting], [f"if: {IN_SCOPE}", FAIL_CLOSED])
 
+    def test_fail_closed_needs_an_established_scope(self):
+        cases = (
+            ({}, False),
+            ({"steps.pull.outputs.same_repo": "true"}, False),
+            ({"steps.pull.outputs.same_repo": "true", "steps.scope.outputs.gate": "false"}, False),
+            ({"steps.pull.outputs.same_repo": "true", "steps.scope.outputs.gate": "true"}, True),
+        )
+        guard = condition(steps()[-1])
+        for outputs, posts in cases:
+            with self.subTest(outputs=outputs):
+                self.assertEqual(evaluate(guard, outputs, failed=True), posts)
+                self.assertFalse(evaluate(guard, outputs, failed=False))
+
     def test_scope_step_reads_owners_from_the_default_branch(self):
         (scope,) = [step for step in steps() if "id: scope" in step]
         self.assertEqual(condition(scope), f"if: {SAME_REPO}")
@@ -206,7 +237,7 @@ class GateWorkflowTest(unittest.TestCase):
         self.assertIn("HEAD_SHA: ${{ steps.pull.outputs.head }}", decide)
         self.assertEqual(
             run_of(decide),
-            'gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" > "$RUNNER_TEMP/latest.json"\n'
+            'gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" > "$RUNNER_TEMP/latest.json"\n'
             'python3 keel/scripts/review_gate.py decide --pull "$RUNNER_TEMP/pull.json" --pr-file "$RUNNER_TEMP/pr.json" '
             '--latest "$RUNNER_TEMP/latest.json" --config "base/$CONFIG_PATH" --default-branch "$DEFAULT_BRANCH" '
             '--repo-dir base --default-ref HEAD --pull-ref "refs/pull/${PR_NUMBER}/head" --out "$RUNNER_TEMP/status.json"\n'
@@ -214,6 +245,24 @@ class GateWorkflowTest(unittest.TestCase):
             '  gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" --input "$RUNNER_TEMP/status.json" > /dev/null\n'
             "fi\n",
         )
+
+    def run_closing(self, statuses, fail=False, post=None):
+        """Run the fail-closed step on a head holding statuses, newest first, and return its gh calls.
+
+        The fake gh runs the step's real --jq filter on statuses; fail makes its read fail, and post is
+        the shell run on a POST.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "statuses.json"
+            file.write_text(json.dumps(statuses), encoding="utf-8")
+            flag = Path(directory) / "fail"
+            if fail:
+                flag.touch()
+            body = FAKE_STATUSES.format(post=post or "true", fail=flag, file=file)
+            code, _, calls = run_step(steps()[-1], {"HEAD_SHA": HEAD}, body)
+        self.assertEqual(code, 0)
+        self.assertIn(f"api repos/{REPOSITORY}/commits/{HEAD}/statuses?per_page=100", calls)
+        return calls
 
     def test_fails_closed_to_pending(self):
         closing = steps()[-1]
@@ -224,31 +273,28 @@ class GateWorkflowTest(unittest.TestCase):
             f"api --method POST repos/{REPOSITORY}/statuses/{HEAD} -f state=pending -f context=keel/review "
             "-f description=Keel review gate could not decide this head\n"
         )
+        same = gate_status("pending", "Keel review gate could not decide this head")
         cases = (
-            ("an earlier success", 'case "$*" in *POST*) ;; *) echo "success clean Keel review round 1" ;; esac', True),
-            ("a failed read", 'case "$*" in *POST*) ;; *) exit 1 ;; esac', True),
-            ("no gate status yet", "true", True),
-            ("the same pending", 'case "$*" in *POST*) ;; *) echo "pending Keel review gate could not decide this head" ;; esac', False),
+            ("an earlier success", [gate_status("success", "clean Keel review round 1 for head aaaaaaa"), same], False, True),
+            ("a failed read", [same], True, True),
+            ("no gate status yet", [{"context": "ci", "state": "success", "description": "ok", "creator": {"login": GATE}}], False, True),
+            ("the same pending from another identity", [gate_status(same["state"], same["description"], "acme-owner")], False, True),
+            ("the same pending", [same, gate_status("success", "older")], False, False),
         )
-        for name, gh_body, posts in cases:
+        for name, statuses, fail, posts in cases:
             with self.subTest(latest=name):
-                code, _, calls = run_step(closing, {"HEAD_SHA": HEAD}, gh_body)
-                self.assertEqual(code, 0)
-                self.assertIn(f"api repos/{REPOSITORY}/commits/{HEAD}/status?per_page=100", calls)
+                calls = self.run_closing(statuses, fail)
                 self.assertEqual(calls.endswith(post), posts, calls)
 
     def test_repeated_failed_runs_on_a_pending_head_post_at_most_once(self):
-        closing = steps()[-1]
         with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory) / "state"
-            state.write_text("pending no Keel review round for head aaaaaaa\n", encoding="utf-8")
-            gh_body = (
-                f'case "$*" in *POST*) echo "pending Keel review gate could not decide this head" > "{state}" ;; '
-                f'*) cat "{state}" ;; esac'
-            )
+            state = Path(directory) / "state.json"
+            state.write_text(json.dumps([gate_status("pending", "no Keel review round for head aaaaaaa")]), encoding="utf-8")
+            pending = json.dumps([gate_status("pending", "Keel review gate could not decide this head")])
             posts = 0
             for _ in range(3):
-                code, _, calls = run_step(closing, {"HEAD_SHA": HEAD}, gh_body)
+                body = FAKE_STATUSES.format(post=f"echo '{pending}' > \"{state}\"", fail=Path(directory) / "none", file=state)
+                code, _, calls = run_step(steps()[-1], {"HEAD_SHA": HEAD}, body)
                 self.assertEqual(code, 0)
                 posts += calls.count("--method POST")
         self.assertEqual(posts, 1)

@@ -26,10 +26,12 @@ CONFIG = FIXTURES / "tickets" / "project" / ".claude" / "keel.toml"
 TAMPERED = "an owner's comment on this pull request was edited by someone other than an owner"
 
 
-def round_record(head=HEAD, round=1, claims=()):
-    """Return a finished record of one round on head with these claims."""
+def round_record(head=HEAD, round=1, claims=(), base_ref="main"):
+    """Return a finished record of one round on head, reviewed against base_ref, with these claims."""
     draft = json.loads((FIXTURES / "round-2.json").read_text(encoding="utf-8"))
     draft.update(round=round, head=head, claims=list(claims), refutations=[], contests=[], fixes=[])
+    if base_ref is not None:
+        draft["base_ref"] = base_ref
     draft.pop("result", None)
     return round_comment.finish(draft)
 
@@ -71,9 +73,10 @@ def never_merges(head, from_head):
     raise AssertionError("merge check called")
 
 
-def decide(comments, head=HEAD, merge_check=never_merges):
-    """Return the gate's status for head with these comments and one owner."""
-    return review_gate.decide(head, [review_gate.Comment.from_node(item) for item in comments], [OWNER], merge_check)
+def decide(comments, head=HEAD, merge_check=never_merges, base="main"):
+    """Return the gate's status for head on base with these comments and one owner."""
+    found = [review_gate.Comment.from_node(item) for item in comments]
+    return review_gate.decide(head, base, found, [OWNER], merge_check)
 
 
 class DecisionTest(unittest.TestCase):
@@ -254,6 +257,26 @@ class DecisionTest(unittest.TestCase):
         comments = [node(part) for part in parts] + [node(main)]
         self.assertEqual(decide(comments).state, "success")
         self.assertEqual(decide([node(part) for part in parts]).state, "pending")
+
+    def test_round_reviewed_against_another_base_is_pending(self):
+        status = decide([node(round_body(round_record(base_ref="feature")))])
+        self.assertEqual(
+            (status.state, status.description),
+            ("pending", "Keel review round 1 for head aaaaaaa was reviewed against feature"),
+        )
+        self.assertEqual(decide([node(round_body(round_record(base_ref="feature")))], base="feature").state, "success")
+
+    def test_round_with_no_base_is_pending(self):
+        status = decide([node(round_body(round_record(base_ref=None)))])
+        self.assertEqual(
+            (status.state, status.description),
+            ("pending", "Keel review round 1 for head aaaaaaa was reviewed against no recorded base"),
+        )
+
+    def test_long_base_keeps_the_description_short(self):
+        status = decide([node(round_body(round_record(base_ref="b" * 100)))])
+        self.assertEqual(status.state, "pending")
+        self.assertLessEqual(len(status.description), 140)
 
     def test_description_holds_no_comment_text(self):
         record = round_record(claims=[{**owned_defect(), "text": "::set-output name=x::y"}])
@@ -456,7 +479,7 @@ class InputTest(unittest.TestCase):
         pages = [page(HEAD, filler[:100], True, "c1"), page(HEAD, filler[100:] + [clean])]
         head, comments = review_gate.read_pull_request(pages)
         self.assertEqual((head, len(comments)), (HEAD, 151))
-        self.assertEqual(review_gate.decide(head, comments, [OWNER], never_merges).state, "success")
+        self.assertEqual(review_gate.decide(head, "main", comments, [OWNER], never_merges).state, "success")
 
     def test_head_moving_between_pages_is_an_error(self):
         with self.assertRaises(review_gate.GateError):
@@ -474,10 +497,18 @@ def pull(author=OWNER, head=HEAD, base="main"):
     return {"user": {"login": author} if author else None, "head": {"sha": head}, "base": {"ref": base}}
 
 
+GATE = "github-actions[bot]"
+
+
 def statuses(*entries, pages=1):
-    """Return the combined status of a commit, split over pages, holding (context, state, description) entries."""
-    items = [{"context": context, "state": state, "description": text} for context, state, text in entries]
-    return [{"state": "pending", "statuses": items[index::pages]} for index in range(pages)]
+    """Return a commit's statuses, newest first, split over pages, from (context, state, description[, creator]) entries."""
+    items = [
+        {"context": entry[0], "state": entry[1], "description": entry[2],
+         "creator": {"login": entry[3] if len(entry) > 3 else GATE}}
+        for entry in entries
+    ]
+    size = -(-len(items) // pages) if items else 0
+    return [items[index * size:(index + 1) * size] for index in range(pages)]
 
 
 class PullTest(unittest.TestCase):
@@ -513,6 +544,15 @@ class StatusOfTest(unittest.TestCase):
     def test_clean_round_on_the_default_branch_is_success(self):
         self.assertEqual(self.status_of().state, "success")
 
+    def test_retarget_to_the_default_branch_needs_a_new_round(self):
+        reviewed = [node(round_body(round_record(base_ref="feature")))]
+        self.assertEqual(self.status_of(base="feature", comments=reviewed).state, "failure")
+        status = self.status_of(base="main", comments=reviewed)
+        self.assertEqual(
+            (status.state, status.description),
+            ("pending", "Keel review round 1 for head aaaaaaa was reviewed against feature"),
+        )
+
     def test_base_other_than_the_default_branch_is_failure(self):
         status = self.status_of(base="release")
         self.assertEqual(
@@ -525,21 +565,29 @@ class StatusOfTest(unittest.TestCase):
 
 
 class LatestTest(unittest.TestCase):
-    def test_reads_the_latest_gate_status(self):
-        pages = statuses(("ci", "success", "ok"), ("keel/review", "success", "clean"), pages=2)
+    def test_reads_the_newest_gate_status(self):
+        pages = statuses(("ci", "success", "ok"), ("ci", "success", "ok"), ("keel/review", "success", "clean"),
+                         ("keel/review", "pending", "older"), pages=2)
         self.assertEqual(review_gate.latest_of(pages), ("success", "clean"))
         self.assertIsNone(review_gate.latest_of(statuses(("ci", "success", "ok"))))
-        self.assertIsNone(review_gate.latest_of([{"state": "pending", "statuses": []}]))
+        self.assertIsNone(review_gate.latest_of([[]]))
+
+    def test_reads_only_the_gate_identity(self):
+        pages = statuses(("keel/review", "failure", "not clean", "acme-owner"), ("keel/review", "success", "clean"))
+        self.assertEqual(review_gate.latest_of(pages), ("success", "clean"))
+        self.assertIsNone(review_gate.latest_of(statuses(("keel/review", "success", "clean", "someone"))))
 
     def test_status_with_no_description_is_overwritten(self):
-        for entry in ({"context": "keel/review", "state": "success"}, {"context": "keel/review", "state": "success", "description": None}):
+        base = {"context": "keel/review", "state": "success", "creator": {"login": GATE}}
+        for entry in (base, {**base, "description": None}):
             with self.subTest(entry=entry):
-                latest = review_gate.latest_of([{"statuses": [entry]}])
+                latest = review_gate.latest_of([[entry]])
                 self.assertEqual(latest, ("success", None))
                 self.assertTrue(review_gate.changed(review_gate.Status("success", "clean"), latest))
 
-    def test_bad_combined_status_is_an_error(self):
-        for pages in ([], {}, [{"statuses": "x"}], [{"statuses": [{"context": "keel/review", "description": "x"}]}]):
+    def test_bad_status_list_is_an_error(self):
+        bad_entry = {"context": "keel/review", "description": "x", "creator": {"login": GATE}}
+        for pages in ([], {}, ["x"], [{"statuses": []}], [[bad_entry]]):
             with self.subTest(pages=pages):
                 with self.assertRaises(review_gate.GateError):
                     review_gate.latest_of(pages)

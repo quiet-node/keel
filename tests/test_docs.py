@@ -51,10 +51,22 @@ class GateDocsTest(unittest.TestCase):
             "fails closed",
             "a job named `keel/review`",
             "If the runner dies",
+            "Known limit: a failed read of the pull request",
+            "`github-actions[bot]`",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, delivery)
         self.assertNotIn("none cancelled", delivery)
+
+    def test_readme_copies_the_gate_caller_once(self):
+        install = section((ROOT / "README.md").read_text(encoding="utf-8"), "## Install")
+        self.assertNotIn("Copy `examples/callers/keel-review-gate.yml`", install)
+        self.assertEqual(install.count("Copy each workflow in `examples/callers`"), 1)
+
+    def test_spec_binds_a_round_to_its_base(self):
+        rules = section((ROOT / "SPEC.md").read_text(encoding="utf-8"), "### 6.1 Rules that apply now, whatever the panel")
+        self.assertIn("`base_ref`", rules)
+        self.assertIn("reviewed against", rules)
 
     def test_spec_recovery_from_a_tampered_comment_needs_a_new_round(self):
         rules = section((ROOT / "SPEC.md").read_text(encoding="utf-8"), "### 6.1 Rules that apply now, whatever the panel")

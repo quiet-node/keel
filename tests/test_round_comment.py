@@ -297,6 +297,13 @@ class ResultTest(unittest.TestCase):
         self.assertEqual(result_of(both, round=3), "split_or_redesign")
 
 
+    def test_base_ref_is_a_branch_name_when_present(self):
+        round_comment.validate(record(base_ref="release/2026-12"))
+        for base_ref in ("", "a b", "x" * 256, 7, "-->", "a\nb"):
+            with self.subTest(base_ref=base_ref):
+                self.assertRejected(record(base_ref=base_ref), f"base_ref: expected a branch name, got {base_ref!r}")
+
+
 class RenderTest(unittest.TestCase):
     def test_matches_golden_file(self):
         golden = (FIXTURES / "round-2.md").read_text(encoding="utf-8")
@@ -307,6 +314,10 @@ class RenderTest(unittest.TestCase):
         self.assertRegex(body.split("\n", 1)[0], f"^{review_panel.MARKER.pattern}$")
         comments = [{"author": {"login": "owner"}, "body": body}]
         self.assertEqual(review_panel.round_of(comments, ["owner"]), (2, RECORD["head"]))
+
+    def test_shows_the_base_when_recorded(self):
+        self.assertIn(". Base: `main`. Classes:", round_comment.render(record(base_ref="main")))
+        self.assertNotIn("Base:", round_comment.render(copy.deepcopy(RECORD)))
 
     def test_empty_sections_say_none(self):
         body = round_comment.render(record(claims=[], refutations=[], contests=[], fixes=[], result="clean"))
