@@ -113,7 +113,7 @@ class SkillTest(unittest.TestCase):
         self.assertIn("Take the ticket number alone, without reading the body", text)
         reads = [command for command in re.findall(r"`(gh pr view [^`]*)`", text) if re.search(r"--json \S*\bbody\b", command)]
         self.assertEqual(len(reads), 1)
-        self.assertIn("--jq '.body | capture(", reads[0])
+        self.assertIn("--jq '.body | (capture(", reads[0])
 
     def test_allowed_tools_only_read(self):
         fields, _ = split(SKILL)

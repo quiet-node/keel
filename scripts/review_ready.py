@@ -64,10 +64,8 @@ def last_trial(comments, owners):
 def ready(config, check_runs, ticket, link, labels, comments, commits):
     """Return the trial a ready pull request records, or raise ReadyError.
 
-    check_runs is the "check_runs" list of the head. commits is the pull
-    request's first-parent history, newest first, as (hash, parents) pairs;
-    its first entry is the head. The later commits of a trial skip merges,
-    which bring in only the default branch.
+    check_runs is the "check_runs" list of the head. commits is every commit
+    of <base>..<head>, head first, as (hash, parents) pairs.
     """
     name = required_check(config)
     head = commits[0][0]
@@ -78,11 +76,32 @@ def ready(config, check_runs, ticket, link, labels, comments, commits):
     tried = last_trial(comments, config["project"]["owners"])
     if tried is None:
         raise ReadyError(1, f"not ready: #{ticket} needs the owner's trial of a commit of this pull request")
-    hashes = [commit for commit, _ in commits]
-    if tried not in hashes:
+    if tried not in dict(commits):
         raise ReadyError(1, f"not ready: trial commit {tried} is not in this pull request")
-    later = [commit for commit, parents in commits[: hashes.index(tried)] if len(parents) == 1]
-    return {"trial": {"commit": tried, "later_commits": list(reversed(later))}}
+    return {"trial": {"commit": tried, "later_commits": later_commits(commits, tried)}}
+
+
+def later_commits(commits, tried):
+    """Return, oldest first, every commit of the pull request the trial did not cover.
+
+    A commit is covered when the tried commit reaches it through its parents.
+    A merge whose other parents are all outside the pull request brings in
+    only the default branch, so it is left out; a merge of any other branch
+    brings in untried code, so it is named with that branch's commits.
+    """
+    parents = dict(commits)
+    covered, stack = set(), [tried]
+    while stack:
+        commit = stack.pop()
+        if commit in parents and commit not in covered:
+            covered.add(commit)
+            stack.extend(parents[commit])
+    later = [
+        commit
+        for commit, its_parents in commits
+        if commit not in covered and (len(its_parents) <= 1 or any(parent in parents for parent in its_parents[1:]))
+    ]
+    return list(reversed(later))
 
 
 def read_json(path, key):
@@ -110,7 +129,7 @@ def read_commits(path):
     for line in lines:
         hashes = line.split()
         if not hashes or not all(HASH.fullmatch(value) for value in hashes):
-            raise ReadyError(2, f"{path}: expected `git rev-list --first-parent --parents` lines, got {line!r}")
+            raise ReadyError(2, f"{path}: expected `git rev-list --topo-order --parents` lines, got {line!r}")
         commits.append((hashes[0], hashes[1:]))
     if not commits:
         raise ReadyError(2, f"{path}: no commits: the pull request has no commit after its base")
@@ -141,7 +160,7 @@ def main(argv=None):
     parser.add_argument("--labels-file", required=True, help="the ticket's labels, as `gh issue view <t> --json labels` prints them")
     parser.add_argument("--comments-file", required=True, help="the comments, as `gh pr view <n> --json comments` prints them")
     parser.add_argument(
-        "--commits-file", required=True, help="`git rev-list --first-parent --parents <base>..<head>` output"
+        "--commits-file", required=True, help="`git rev-list --topo-order --parents <base>..<head>` output"
     )
     args = parser.parse_args(argv)
     try:

@@ -26,7 +26,7 @@ CONFIG = {
     "review": {"required_check": "required"},
 }
 
-# git rev-list --first-parent --parents <base>..<head>, newest first: HEAD, then a merge of
+# git rev-list --topo-order --parents <base>..<head>, newest first: HEAD, then a merge of
 # the default branch, then the tried commit, then the first commit of the pull request.
 COMMITS = [(HEAD, [MERGE]), (MERGE, [TRIED, MAIN]), (TRIED, [FIRST]), (FIRST, ["f" * 40])]
 
