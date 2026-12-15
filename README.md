@@ -21,6 +21,8 @@ python3 scripts/replay.py --corpus corpus.json --design interim.json --design ca
 
 Add `--plan` to print the number of runs and stop. The first `--design` is the baseline.
 
+**Cost.** One review round costs about $16, and every run is one round. A full replay of 36 entries, 2 designs, and 3 runs is 216 runs, about $3,500; the cost runs from hundreds to thousands of dollars with the corpus and the number of designs. The tool prints the planned run count before it starts, and `--plan` prints it and stops, so check the count first.
+
 Each run is sealed. The design command starts in a fresh checkout of the entry's `base`, so the reviewed change's own `CLAUDE.md` and `.claude/` never load. The `head` is a separate read-only checkout at `KEEL_REPLAY_HEAD_DIR`. The command also gets `KEEL_REPLAY_BASE`, `KEEL_REPLAY_HEAD`, `KEEL_REPLAY_OUT` (where it writes its round record), and `KEEL_REPLAY_TICKET`. Both checkouts are removed afterward.
 
 The corpus is a JSON file. `defects` hold `id`, `pr`, `base`, `head`, `ticket_file`, `locations`, and an optional `match_regex`; `controls` hold `id`, `pr`, `base`, `head`, and `ticket_file`. Each defect location carries its own file and its own optional `line_ranges`:
