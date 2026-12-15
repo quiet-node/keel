@@ -13,7 +13,10 @@ Event mode:  check_issue_body.py --event-path E --config C
     unknown type counts as a bad body. Exit 0 whatever the body, so a caller can apply the answer.
 
 C is the path of the project's keel.toml; the config comes from keel_config.load_file. Exit 2
-means a usage or config error. Python 3 standard library only.
+means a usage, input, or config error, reported as one "error:" or "config error:" line on stderr:
+an unreadable or malformed input file, an invalid config, or a config without the section this
+script needs (tickets.types, and labels.needs_rewrite in event mode). Python 3 standard library
+only.
 """
 
 import argparse
@@ -23,6 +26,24 @@ from pathlib import Path
 
 import keel_config
 import ticket_sections
+
+
+def require(config, *keys):
+    """Raise ConfigError naming the first key of the path that config lacks."""
+    node = config
+    for number, key in enumerate(keys):
+        if not isinstance(node, dict) or key not in node:
+            raise keel_config.ConfigError(f"{'.'.join(keys[: number + 1])}: missing, this check needs it")
+        node = node[key]
+
+
+def read_event(path):
+    """Return the issue object of the GitHub event JSON at path; raise ValueError if it has none."""
+    event = json.loads(Path(path).read_text(encoding="utf-8"))
+    issue = event.get("issue") if isinstance(event, dict) else None
+    if not isinstance(issue, dict):
+        raise ValueError("the event has no issue object")
+    return issue
 
 
 def problems(body, config):
@@ -60,14 +81,24 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         config = keel_config.load_file(args.config)
+        require(config, "tickets", "types")
+        if args.event_path:
+            require(config, "labels", "needs_rewrite")
     except keel_config.ConfigError as err:
         print(f"config error: {err}", file=sys.stderr)
         return 2
+    try:
+        if args.event_path:
+            issue = read_event(args.event_path)
+        else:
+            body = Path(args.body_file).read_text(encoding="utf-8")
+    except (OSError, ValueError) as err:
+        print(f"error: {args.event_path or args.body_file}: {err}", file=sys.stderr)
+        return 2
     if args.event_path:
-        event = json.loads(Path(args.event_path).read_text(encoding="utf-8"))
-        print(json.dumps(label_decision(event["issue"], config)))
+        print(json.dumps(label_decision(issue, config)))
         return 0
-    found = problems(Path(args.body_file).read_text(encoding="utf-8"), config)
+    found = problems(body, config)
     if found:
         print("\n".join(found))
     return 1 if found else 0
