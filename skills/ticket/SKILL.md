@@ -1,7 +1,7 @@
 ---
 name: ticket
 description: Draft a ticket body from Keel's template, check it with the script and a fresh Sonnet checker, and file it only when the owner asks.
-allowed-tools: Bash(python3 *), Bash(gh issue create *), Read, Write, Agent
+allowed-tools: Bash(python3 *check_issue_body.py *), Bash(gh issue create *), Read, Write, Agent
 ---
 
 Write one ticket. Work in these steps, in order.
