@@ -75,8 +75,65 @@ jobs:
           if [ -f "$RUNNER_TEMP/ticket.json" ]; then args+=(--ticket-file "$RUNNER_TEMP/ticket.json"); fi
           python3 keel/scripts/check_pr.py "${args[@]}"
 
-  tidy-up:
+  # The only job that runs the pull request's code. It has no token beyond reading the repository, and
+  # hands one file to the next job; nothing of Keel runs after the code in this job.
+  head-tests:
     needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.tidy_up == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      CONFIG_PATH: ${{ inputs.config_path }}
+    steps:
+      - name: Check out Keel at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: keel
+          persist-credentials: false
+      - name: Check out the base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the project toolchain
+        uses: ./base/.github/actions/keel-prepare
+      - name: List the tests at head
+        run: |
+          python3 keel/scripts/check_config.py --json "base/$CONFIG_PATH" > "$RUNNER_TEMP/config.json"
+          test_list=$(jq -er '.commands.test_list' "$RUNNER_TEMP/config.json") || {
+            echo "commands.test_list is not set in $CONFIG_PATH" >&2
+            exit 1
+          }
+          (cd head && bash -c "$test_list") > "$RUNNER_TEMP/head-tests.txt"
+      - name: Upload the head test list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: head-tests
+          path: ${{ runner.temp }}/head-tests.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  # Never runs the pull request's code: the head list comes from the artifact above.
+  tidy-up:
+    needs: [checks, head-tests]
     if: ${{ !cancelled() && needs.checks.outputs.tidy_up == 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -123,7 +180,7 @@ jobs:
           if number=$(python3 keel/scripts/check_pr.py --ticket-number --event-path "$GITHUB_EVENT_PATH"); then
             gh api "repos/${GITHUB_REPOSITORY}/issues/${number}" > "$RUNNER_TEMP/ticket.json" || rm -f "$RUNNER_TEMP/ticket.json"
           fi
-      - name: List the tests at base and at head
+      - name: List the tests at base
         run: |
           python3 keel/scripts/check_config.py --json "base/$CONFIG_PATH" > "$RUNNER_TEMP/config.json"
           test_list=$(jq -er '.commands.test_list' "$RUNNER_TEMP/config.json") || {
@@ -131,10 +188,14 @@ jobs:
             exit 1
           }
           (cd base && bash -c "$test_list") > "$RUNNER_TEMP/base-tests"
-          (cd head && bash -c "$test_list") > "$RUNNER_TEMP/head-tests"
+      - name: Download the head test list
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: head-tests
+          path: ${{ runner.temp }}/head-tests-dir
       - name: Run the checks with the test lists
         run: |
           args=(--event-path "$GITHUB_EVENT_PATH" --repo-dir base --config "$CONFIG_PATH" --config-ref "$BASE_SHA" --base "$BASE_SHA" --head "$HEAD_SHA")
-          args+=(--base-tests "$RUNNER_TEMP/base-tests" --head-tests "$RUNNER_TEMP/head-tests")
+          args+=(--base-tests "$RUNNER_TEMP/base-tests" --head-tests "$RUNNER_TEMP/head-tests-dir/head-tests.txt")
           if [ -f "$RUNNER_TEMP/ticket.json" ]; then args+=(--ticket-file "$RUNNER_TEMP/ticket.json"); fi
           python3 keel/scripts/check_pr.py "${args[@]}"
