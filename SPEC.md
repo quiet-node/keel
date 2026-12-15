@@ -405,11 +405,13 @@ Everything that differs between projects. Keel reads nothing project-specific fr
 | `pull_requests.size` | Size limit and the globs that count as product lines. |
 | `paths` | Harness, tests, docs, test-first, and risky globs; an optional harness check command. |
 | `commands` | Fast check, test, test list, coverage, dependency check, mutation, and nightly commands. |
-| `tests` | Required-test registry, the invariant model test, assertion names for the tidy-up check, timing patterns, rerun count, load recipe, coverage floor. |
+| `tests` | Required-test registry, the invariant model test, assertion names and the test-name regex for the tidy-up check, timing patterns, rerun count, load recipe, coverage floor. |
 | `benchmarks` | Benchmark command, gate percent, whether the gate is required yet. |
 | `review` | Models per agent and class, lens texts, breaker invariants, round cap. |
 
 Paths are glob patterns. `**` matches any depth. A pattern ending in `/` names a folder and everything below it. A file is matched by the first list that names it. [Spec]
+
+The harness check command, `paths.harness_check_command`, runs as `<command> {base} {head}` with both hashes filled in. It prints every changed harness path on stdout, each followed by a NUL, then exits 0 when the change touches harness paths only or none, 1 when it mixes harness and other paths, and 2 when it could not run. The command is project config read from the base commit, so it is trusted. The pull request check uses the exit code. The review panel uses the command's verdict, not path matching. On exit 0 or 1 with any output, it adds the rules panel. On exit 0 with no output, it adds nothing. On exit 2, or exit 1 with no output, it fails closed: it adds the rules panel and records why in its plan. On exit 2 it never reads the output. [CTO 2026-12-15]
 
 The file is TOML, read with Python's standard `tomllib`, because the standard library has no YAML parser and Keel takes no third-party package. [CTO 2026-12-15] TOML has no null, so a value the project has not decided is a key left out of the file. [Spec]
 
@@ -555,6 +557,7 @@ mutation = "cargo mutants --in-diff {diff_file}"   # S6: advisory; not installed
 required = []                                # S3: one entry per test an ADR-0026 decision requires
 invariant_model = "every_order tests in src/storage/imports/tests.rs"   # S2: confirm the exact test names
 assertions = ["assert!", "assert_eq!", "assert_ne!", "prop_assert!", "prop_assert_eq!"]   # tidy-up check
+test_name_regex = "^\\S+: test$"           # tidy-up check: the lines of test_list that are test names; default every non-blank line; confirm
 timing_patterns = ["tokio::time", "std::thread::sleep", "Instant", "reqwest", "TcpListener"]   # S5
 reruns = 20                                  # S5
 load = "two busy loops (#181)"               # S5 final text; Chen's per-core amendment not adopted

@@ -66,6 +66,10 @@ class ValidFile(unittest.TestCase):
         result = run_checker(block.group(1) + "\n")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_test_name_regex_accepted(self):
+        result = run_checker(MINIMAL + '[tests]\ntest_name_regex = "^\\\\S+: test$"\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_schema_defines_every_key_of_section_8_table(self):
         schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
         table = spec_section("### 8.1")
@@ -95,6 +99,11 @@ class InvalidFile(unittest.TestCase):
             text, "pull_requests.size.limit: expected integer, got string"
         )
 
+    def test_test_name_regex_must_be_a_string(self):
+        self.assert_fails_with(
+            MINIMAL + "[tests]\ntest_name_regex = 3\n", "tests.test_name_regex: expected string, got integer"
+        )
+
     def test_boolean_is_not_an_integer(self):
         text = MINIMAL.replace("version = 1", "version = true")
         self.assert_fails_with(text, "version: expected integer, got boolean")
@@ -113,6 +122,16 @@ class InvalidFile(unittest.TestCase):
     def test_error_inside_an_array_item_names_its_index(self):
         text = MINIMAL + '[[invariants]]\nid = 3\ntext = "x"\n'
         self.assert_fails_with(text, "invariants[0].id: expected string, got integer")
+
+    def test_review_panel_key(self):
+        for panel in ("interim", "candidate"):
+            with self.subTest(panel=panel):
+                result = run_checker(MINIMAL + f'[review]\npanel = "{panel}"\n')
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_fails_with(
+            MINIMAL + '[review]\npanel = "both"\n',
+            "review.panel: expected 'interim' or 'candidate', got 'both'",
+        )
 
     def test_model_may_be_a_string_or_a_table_only(self):
         text = MINIMAL + "[review.models]\nverifier = 3\n"
