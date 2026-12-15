@@ -1,0 +1,16 @@
+{
+  "name": "keel",
+  "owner": { "name": "quiet-node" },
+  "description": "Keel, pinned to an exact commit.",
+  "plugins": [
+    {
+      "name": "keel",
+      "description": "One way for agent-built repositories to write tickets, check pull requests, review changes, and write commits.",
+      "source": {
+        "source": "github",
+        "repo": "quiet-node/keel",
+        "sha": "0000000000000000000000000000000000000000"
+      }
+    }
+  ]
+}
