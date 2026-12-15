@@ -1,8 +1,8 @@
 """Tests for scripts/review_panel.py.
 
-The config loader and glob matcher of #5 and the ticket section parser of #7
-are reached through one wrapper each in review_panel. Until those land, the
-tests replace each wrapper with the small stand-in below.
+The config loader and glob matcher of #5 are used as they are. The ticket
+section parser of #7 is reached through one wrapper in review_panel; until it
+lands, the tests replace that wrapper with the small stand-in below.
 """
 
 import contextlib
@@ -11,9 +11,8 @@ import json
 import re
 import sys
 import tempfile
-import tomllib
 import unittest
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,16 +23,6 @@ import review_panel  # noqa: E402
 HEAD_A = "a" * 40
 HEAD_B = "b" * 40
 HEAD_C = "c" * 40
-
-
-def stand_in_matches(path, globs):
-    """Match path against globs, with ** at any depth."""
-    return any(PurePosixPath(path).full_match(glob) for glob in globs)
-
-
-def stand_in_load_config(path):
-    """Parse the TOML file at path."""
-    return tomllib.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def stand_in_test_first_section(body):
@@ -97,17 +86,12 @@ def marker_comment(number, head, login="owner"):
 
 
 class StandIns(unittest.TestCase):
-    """Replace the dependency wrappers with the stand-ins."""
+    """Replace the ticket section wrapper with its stand-in."""
 
     def setUp(self):
-        for name, stand_in in (
-            ("matches", stand_in_matches),
-            ("load_config", stand_in_load_config),
-            ("test_first_section", stand_in_test_first_section),
-        ):
-            patcher = mock.patch.object(review_panel, name, stand_in)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(review_panel, "test_first_section", stand_in_test_first_section)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def assert_error(self, code, message, call):
         with self.assertRaises(review_panel.PanelError) as raised:
@@ -432,6 +416,8 @@ class MainTest(StandIns):
             return code, out.getvalue(), err.getvalue()
 
     TOML = """\
+version = 1
+
 [project]
 repo = "acme/app"
 default_branch = "main"

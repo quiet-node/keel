@@ -72,8 +72,8 @@ def load_config(path):
     import keel_config
 
     try:
-        return keel_config.load(path)
-    except ValueError as error:
+        return keel_config.load_file(path)
+    except keel_config.ConfigError as error:
         raise PanelError(2, str(error)) from error
 
 
@@ -88,7 +88,7 @@ def test_first_section(body):
     """Return the ticket's Test first text or None, through the parser of #7."""
     import ticket_sections
 
-    return ticket_sections.section(body, "Test first")
+    return ticket_sections.parse(body).get("test first")
 
 
 def flatten(groups):

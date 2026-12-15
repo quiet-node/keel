@@ -114,6 +114,16 @@ class InvalidFile(unittest.TestCase):
         text = MINIMAL + '[[invariants]]\nid = 3\ntext = "x"\n'
         self.assert_fails_with(text, "invariants[0].id: expected string, got integer")
 
+    def test_review_panel_key(self):
+        for panel in ("interim", "candidate"):
+            with self.subTest(panel=panel):
+                result = run_checker(MINIMAL + f'[review]\npanel = "{panel}"\n')
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_fails_with(
+            MINIMAL + '[review]\npanel = "both"\n',
+            "review.panel: expected 'interim' or 'candidate', got 'both'",
+        )
+
     def test_model_may_be_a_string_or_a_table_only(self):
         text = MINIMAL + "[review.models]\nverifier = 3\n"
         self.assert_fails_with(

@@ -75,6 +75,10 @@ def validate(value, schema, root, path=""):
         return [f"{label}: expected {schema['type']}, got {type_name(value)}"]
     if "const" in schema and value != schema["const"]:
         return [f"{label}: expected {schema['const']!r}, got {value!r}"]
+    if "enum" in schema and value not in schema["enum"]:
+        choices = [repr(choice) for choice in schema["enum"]]
+        listed = " or ".join(choices) if len(choices) < 3 else ", ".join(choices[:-1]) + ", or " + choices[-1]
+        return [f"{label}: expected {listed}, got {value!r}"]
     if isinstance(value, dict):
         return validate_object(value, schema, root, path)
     if isinstance(value, list):
