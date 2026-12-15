@@ -49,8 +49,8 @@ json.dump({
     or os.access(os.path.join(os.environ["KEEL_REPLAY_HEAD_DIR"], "a.txt"), os.W_OK),
 }, open(log, "w"))
 if mode in ("badbytes", "badbytes_ok"):
-    sys.stdout.buffer.write(b"\xff\xfe")
-    sys.stderr.buffer.write(b"\xff\xfe")
+    sys.stdout.buffer.write(b"\\xff\\xfe")
+    sys.stderr.buffer.write(b"\\xff\\xfe")
     sys.stdout.flush()
     sys.stderr.flush()
     if mode == "badbytes":
@@ -67,7 +67,7 @@ text = "{not json" if mode == "badjson" else json.dumps(record)
 if mode == "deepjson":
     text = "[" * 200000
 if mode == "badutf8record":
-    open(os.environ["KEEL_REPLAY_OUT"], "wb").write(b"\xff\xfe")
+    open(os.environ["KEEL_REPLAY_OUT"], "wb").write(b"\\xff\\xfe")
 else:
     open(os.environ["KEEL_REPLAY_OUT"], "w").write(text)
 sys.exit(3 if mode == "exit3" else 0)
@@ -785,7 +785,7 @@ class OutputTest(RepoCase):
         design = write_design(self.work, "mutating", [sys.executable, "-c", script], {"mutating.md": "frozen\n"})
         corpus = write_corpus(self.work, [defect_entry("D1", base=self.first, head=self.first)], [])
         stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
             code = replay.main(
                 ["--corpus", str(corpus), "--design", str(design), "--runs", "3",
                  "--out-dir", str(self.out), "--repo", str(self.repo)]
