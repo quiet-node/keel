@@ -5,11 +5,11 @@
   "classes": ["code", "test-first"],
   "panel": "interim",
   "agents": [
-    {"seat": "correctness", "model_id": "claude-opus-5-5", "tokens": 41250},
-    {"seat": "tests_and_simplicity", "model_id": "claude-sonnet-5-5", "tokens": 22310},
-    {"seat": "invariants_lens", "model_id": "claude-opus-5-5", "tokens": 30120},
-    {"seat": "breaker", "model_id": "claude-opus-5-5", "tokens": 38900},
-    {"seat": "verifier", "model_id": "claude-opus-5-5", "tokens": 52400}
+    {"seat": "correctness", "model_id": "claude-opus-5-5", "tokens": 41250, "effort": "high"},
+    {"seat": "tests_and_simplicity", "model_id": "claude-sonnet-5-5", "tokens": 22310, "effort": "medium"},
+    {"seat": "invariants_lens", "model_id": "claude-opus-5-5", "tokens": 30120, "effort": "high"},
+    {"seat": "breaker", "model_id": "claude-opus-5-5", "tokens": 38900, "effort": "high"},
+    {"seat": "verifier", "model_id": "claude-opus-5-5", "tokens": 52400, "effort": "high"}
   ],
   "claims": [
     {

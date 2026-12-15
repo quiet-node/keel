@@ -29,8 +29,9 @@ STEPS_IN_ORDER = (
     "with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/prompts/verifier.md`, never a fork",
     'round_comment.py" finish',
     "Post the comment, in lead mode only",
-    'round_comment.py" render',
+    'round_comment.py" comment',
     "gh pr comment",
+    'round_comment.py" mechanical',
 )
 
 BANNED = re.compile(r"[–—]|blocker|should.fix|bagang|ADR-|money", re.I)
@@ -233,12 +234,42 @@ class SkillTest(unittest.TestCase):
 
     def test_round_comment_commands_exist(self):
         blocks = command_blocks(body(), "round_comment.py")
-        self.assertEqual(len(blocks), 2)
+        self.assertEqual(len(blocks), 3)
         commands = set(re.search(r"\{([a-z,]+)\}", help_text(round_comment, ["--help"])).group(1).split(","))
         used = [re.search(r'round_comment\.py" (\S+)', block).group(1) for block in blocks]
-        self.assertEqual(used, ["finish", "render"])
+        self.assertEqual(used, ["finish", "comment", "mechanical"])
         self.assertLessEqual(set(used), commands)
         self.assertIn("--out <record>", blocks[0])
+
+    def test_posts_parts_then_main(self):
+        post = step(body(), 9)
+        (block,) = command_blocks(post, "round_comment.py")
+        self.assertIn("--report <tmp>/reports/1.md --report <tmp>/reports/2.md", block)
+        self.assertIn("--out-dir <tmp>/comment", block)
+        for phrase in (
+            "Post nothing to the pull request until every agent of the round has finished.",
+            "post each part file first, in the order printed, with `gh pr comment <n> --repo <repo> --body-file <part>`",
+            "run the same command again with one `--part-url <url>` for each part, in the same order",
+            "Post `<tmp>/comment/main.md` last",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, post)
+        self.assertLess(post.find("post each part file first"), post.find("Post `<tmp>/comment/main.md` last"))
+
+    def test_records_effort(self):
+        text = body()
+        self.assertIn("its `effort`, the effort set in its Agent call, or `default` when the call set none", step(text, 8))
+        self.assertIn("Save each agent's whole answer, as returned, to `<tmp>/reports/<i>.md`", text)
+
+    def test_mechanical_round_step(self):
+        mechanical = step(body(), 11)
+        for phrase in (
+            "only merges the default branch into a head that has a clean round",
+            'round_comment.py" mechanical --head <new head> --from <clean head>',
+            "The `keel/review` check verifies the merge itself",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, mechanical)
 
     def test_panel_flags_exist(self):
         (block,) = command_blocks(body(), "review_panel.py")

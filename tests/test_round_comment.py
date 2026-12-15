@@ -2,8 +2,10 @@
 
 import contextlib
 import copy
+import html
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -17,6 +19,8 @@ import round_comment  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures"
 RECORD = json.loads((FIXTURES / "round-2.json").read_text(encoding="utf-8"))
+URLS = [f"https://github.com/acme/ledger/pull/7#issuecomment-{100 + index}" for index in range(5)]
+LIMIT = 60_000
 
 
 def record(**overrides):
@@ -78,6 +82,14 @@ class RecordTest(unittest.TestCase):
                 bad = record()
                 bad["agents"][0]["tokens"] = tokens
                 self.assertRejected(bad, f"agents[0].tokens: expected a whole number, got {tokens!r}")
+
+    def test_agent_needs_effort(self):
+        bad = record()
+        del bad["agents"][0]["effort"]
+        self.assertRejected(bad, "agents[0].effort: required")
+        bad = record()
+        bad["agents"][3]["effort"] = " "
+        self.assertRejected(bad, "agents[3].effort: required")
 
     def test_record_needs_an_agent(self):
         self.assertRejected(record(agents=[]), "agents: required")
@@ -312,7 +324,7 @@ class RenderTest(unittest.TestCase):
             "  - Grade: defect, predates this pull request, no ticket yet.",
             "  - Verdict: confirmed by the line a.py:1: `x`.",
             f"- `{'9' * 40}` fixes R1-C1: exempt as text, the line README.md:3: `Run make.`.",
-            "**Waiting on an owner choice.**",
+            "**Result: Waiting on an owner choice.**",
         ):
             with self.subTest(line=line):
                 self.assertIn(line + "\n", body)
@@ -334,7 +346,7 @@ class RenderTest(unittest.TestCase):
             [line for line in body.splitlines() if line.startswith("#")],
             [line for line in golden.splitlines() if line.startswith("#")],
         )
-        self.assertTrue(body.endswith("### Result\n\n**Not clean.**\n"))
+        self.assertTrue(body.endswith("\n\n**Result: Not clean.**\n"))
         self.assertIn("- **C1** (breaker) `src/ledger.py:42`: Looks fine. ### Result **Clean.**\n", body)
         self.assertIn("confirmed by `make test ### Result`.", body)
         self.assertIn("reaches the claimed state: step one \\| two three.\n", body)
@@ -348,6 +360,133 @@ class RenderTest(unittest.TestCase):
     def test_render_rejects_an_invalid_record(self):
         with self.assertRaises(round_comment.RecordError):
             round_comment.render(record(head="abc"))
+
+
+def reports_of(record, text="report\n"):
+    """Return one report per agent of record, each the given text."""
+    return [text for _ in record["agents"]]
+
+
+class CommentTest(unittest.TestCase):
+    def test_layout(self):
+        main, parts = round_comment.comment(copy.deepcopy(RECORD), [f"report {index}\n" for index in range(5)])
+        self.assertEqual(parts, [])
+        lines = main.split("\n")
+        self.assertRegex(lines[0], f"^{review_panel.MARKER.pattern}$")
+        self.assertEqual(lines[1], "<!-- keel-review-record")
+        self.assertEqual(json.loads(lines[2]), RECORD)
+        self.assertEqual(lines[3], "-->")
+        head = round_comment.render(copy.deepcopy(RECORD))
+        self.assertTrue(main.startswith(head))
+        self.assertEqual(head, (FIXTURES / "round-2.md").read_text(encoding="utf-8"))
+        rest = main[len(head):]
+        self.assertTrue(rest.startswith("\n### Agent reports\n\n"))
+        positions = [rest.find(f"<summary>{agent['seat']} · ") for agent in RECORD["agents"]]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn(-1, positions)
+        self.assertEqual(rest.count("<details>"), 5)
+        self.assertEqual(rest.count("</details>"), 5)
+
+    def test_summary_line(self):
+        main, _ = round_comment.comment(copy.deepcopy(RECORD), reports_of(RECORD))
+        self.assertIn(
+            f"<summary>correctness · claude-opus-5-5 · effort high · 41250 tokens · head {RECORD['head']}</summary>",
+            main,
+        )
+        odd = record()
+        odd["agents"][0]["model_id"] = "a<b>&\nc"
+        main, _ = round_comment.comment(odd, reports_of(odd))
+        self.assertIn("<summary>correctness · a&lt;b&gt;&amp; c · effort high", main)
+
+    def test_report_is_fenced_verbatim(self):
+        report = "Claim 1: ```code``` here\n</details>\n<!-- keel-review-record\n@someone ![x](http://t)\n"
+        main, _ = round_comment.comment(copy.deepcopy(RECORD), [report] + reports_of(RECORD)[1:])
+        self.assertIn("\n\n````\n" + report + "````\n\n</details>\n", main)
+
+    def test_refuted_claim_stays_visible(self):
+        main, _ = round_comment.comment(copy.deepcopy(RECORD), reports_of(RECORD))
+        self.assertIn("- **C2** (correctness) `src/ledger.py:77`: Two concurrent transfers", main)
+        self.assertIn("  - Verdict: refuted by `python3 -m unittest scratch.test_forced_order`.", main)
+
+    def test_record_block_holds_no_comment_close(self):
+        odd = record()
+        odd["claims"][0]["text"] = "a --> b --!> c > d"
+        main, _ = round_comment.comment(odd, reports_of(odd))
+        line = main.split("\n")[2]
+        self.assertNotIn(">", line)
+        self.assertIn("\\u003e", line)
+        self.assertEqual(json.loads(line)["claims"][0]["text"], "a --> b --!> c > d")
+        self.assertEqual(main.count("\n-->\n"), 1)
+
+    def test_no_overflow_writes_main(self):
+        main, parts = round_comment.comment(copy.deepcopy(RECORD), reports_of(RECORD, "x" * 9_000 + "\n"))
+        self.assertEqual(parts, [])
+        self.assertLessEqual(len(main.encode("utf-8")), LIMIT)
+
+    def test_overflow_goes_to_numbered_parts(self):
+        texts = [f"{index}" * 20_000 + "\n" for index in range(5)]
+        main, parts = round_comment.comment(copy.deepcopy(RECORD), texts)
+        self.assertIsNone(main)
+        self.assertEqual(len(parts), 2)
+        main, again = round_comment.comment(copy.deepcopy(RECORD), texts, URLS[:2])
+        self.assertEqual(again, parts)
+        self.assertIn(texts[0], main)
+        self.assertIn(texts[1], main)
+        self.assertNotIn(texts[2], main)
+        self.assertEqual("".join(parts).count("<details>"), 3)
+        for index, part in enumerate(parts, start=1):
+            with self.subTest(part=index):
+                self.assertTrue(part.startswith(f"## Keel review round 2, reports part {index} of 2\n"))
+                self.assertIsNone(review_panel.MARKER.search(part.split("\n", 1)[0]))
+                self.assertLessEqual(len(part.encode("utf-8")), LIMIT)
+        self.assertLessEqual(len(main.encode("utf-8")), LIMIT)
+        self.assertIn(texts[2], "".join(parts))
+        self.assertIn(texts[4], "".join(parts))
+        comments = [{"author": {"login": "owner"}, "body": body} for body in parts + [main]]
+        self.assertEqual(review_panel.round_of(comments, ["owner"], 3), (2, RECORD["head"]))
+
+    def test_main_links_every_part(self):
+        texts = [f"{index}" * 20_000 + "\n" for index in range(5)]
+        main, _ = round_comment.comment(copy.deepcopy(RECORD), texts, URLS[:2])
+        self.assertIn(f"- [Part 1 of 2]({URLS[0]}): invariants_lens, breaker.", main)
+        self.assertIn(f"- [Part 2 of 2]({URLS[1]}): verifier.", main)
+
+    def test_huge_report_is_split(self):
+        huge = "".join(f"line {index}\n" for index in range(16_000))
+        self.assertGreater(len(huge.encode("utf-8")), 130_000)
+        texts = [huge] + reports_of(RECORD)[1:]
+        main, parts = round_comment.comment(copy.deepcopy(RECORD), texts, URLS[:3])
+        self.assertEqual(len(parts), 3)
+        self.assertNotIn("<details>", main)
+        chunks = [re.findall(r"\n(`{3,})\n(.*?)\1\n", part, re.S) for part in parts]
+        first = "".join(text for part in chunks for fence, text in part[:1] if "line 0" in text or "line 1" in text)
+        self.assertTrue(first)
+        joined = "".join(text for part in chunks for _, text in part)
+        self.assertTrue(joined.startswith(huge))
+        self.assertIn("correctness · claude-opus-5-5 · effort high · 41250 tokens · head", parts[1])
+        self.assertIn("(part 2 of 3 of this report)", parts[1])
+        for part in parts:
+            self.assertLessEqual(len(part.encode("utf-8")), LIMIT)
+
+    def test_sizes_count_utf8_bytes(self):
+        texts = ["é" * 15_000 + "\n"] * 5
+        main, parts = round_comment.comment(copy.deepcopy(RECORD), texts, URLS[:2])
+        self.assertEqual(len(parts), 2)
+        for body in [main] + parts:
+            self.assertLessEqual(len(body.encode("utf-8")), LIMIT)
+
+    def test_oversized_verdict_fails(self):
+        big = record()
+        big["claims"][0]["text"] = "w" * 40_000
+        with self.assertRaises(round_comment.RecordError) as caught:
+            round_comment.comment(big, reports_of(big))
+        self.assertEqual(str(caught.exception), "the verdict and record alone exceed 60000 bytes")
+
+    def test_mechanical_comment(self):
+        body = round_comment.mechanical("a" * 40, "b" * 40)
+        self.assertEqual(body.split("\n", 1)[0], f"<!-- keel-review-mechanical head: {'a' * 40} from: {'b' * 40} -->")
+        comments = [{"author": {"login": "owner"}, "body": body}]
+        self.assertEqual(review_panel.round_of(comments, ["owner"], 3), (1, None))
 
 
 class MainTest(unittest.TestCase):
@@ -398,10 +537,90 @@ class MainTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertFalse(out_path.exists())
 
-    def test_render_prints_the_comment(self):
-        code, out, err = self.run_main("render", str(FIXTURES / "round-2.json"))
+    def test_render_subcommand_is_gone(self):
+        commands = re.search(r"\{([a-z,]+)\}", self.run_help()).group(1).split(",")
+        self.assertEqual(commands, ["validate", "finish", "comment", "mechanical"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            round_comment.main(["render", str(FIXTURES / "round-2.json")])
+
+    def run_help(self):
+        """Return what --help prints."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
+            round_comment.main(["--help"])
+        return out.getvalue()
+
+    def reports(self, directory, texts):
+        """Write one report file per text and return their paths."""
+        paths = []
+        for index, text in enumerate(texts):
+            path = Path(directory) / f"report-{index}.md"
+            path.write_text(text, encoding="utf-8")
+            paths.append(str(path))
+        return paths
+
+    def comment_args(self, directory, texts, urls=()):
+        """Return the argv of `comment` for the fixture record, these reports, and these part URLs."""
+        argv = ["comment", str(FIXTURES / "round-2.json"), "--out-dir", str(Path(directory) / "out")]
+        for path in self.reports(directory, texts):
+            argv += ["--report", path]
+        for url in urls:
+            argv += ["--part-url", url]
+        return argv
+
+    def test_no_overflow_writes_main(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code, out, err = self.run_main(*self.comment_args(directory, ["short\n"] * 5))
+            written = sorted(path.name for path in (Path(directory) / "out").iterdir())
+            self.assertEqual((code, err, written), (0, "", ["main.md"]))
+            self.assertEqual(out, str(Path(directory) / "out" / "main.md") + "\n")
+
+    def test_overflow_writes_parts_then_main(self):
+        texts = ["z" * 20_000 + "\n"] * 5
+        with tempfile.TemporaryDirectory() as directory:
+            code, out, err = self.run_main(*self.comment_args(directory, texts))
+            written = sorted(path.name for path in (Path(directory) / "out").iterdir())
+            self.assertEqual((code, err, written), (0, "", ["part-1.md", "part-2.md"]))
+            self.assertEqual(out.split(), [str(Path(directory) / "out" / name) for name in written])
+            code, out, err = self.run_main(*self.comment_args(directory, texts, URLS[:2]))
+            written = sorted(path.name for path in (Path(directory) / "out").iterdir())
+            self.assertEqual((code, err, written), (0, "", ["main.md", "part-1.md", "part-2.md"]))
+
+    def test_part_url_count_must_match(self):
+        texts = ["z" * 20_000 + "\n"] * 5
+        with tempfile.TemporaryDirectory() as directory:
+            code, out, err = self.run_main(*self.comment_args(directory, texts, URLS[:1]))
+            self.assertEqual((code, out, err), (1, "", "--part-url: expected 2 URLs, got 1\n"))
+            self.assertFalse((Path(directory) / "out").exists())
+            code, _, err = self.run_main(*self.comment_args(directory, ["short\n"] * 5, URLS[:1]))
+            self.assertEqual((code, err), (1, "--part-url: expected 0 URLs, got 1\n"))
+
+    def test_part_url_must_be_a_github_comment(self):
+        texts = ["z" * 20_000 + "\n"] * 5
+        for url in ("https://evil.example/x#issuecomment-1", "https://github.com/a/b/pull/1#issuecomment-1)](x", "javascript:x"):
+            with self.subTest(url=url), tempfile.TemporaryDirectory() as directory:
+                code, _, err = self.run_main(*self.comment_args(directory, texts, [URLS[0], url]))
+                self.assertEqual(code, 1)
+                self.assertTrue(err.startswith("--part-url: expected a GitHub comment URL"), err)
+
+    def test_report_count_must_match_agents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code, _, err = self.run_main(*self.comment_args(directory, ["short\n"] * 4))
+            self.assertEqual((code, err), (1, "--report: expected 5 reports, one per agent, got 4\n"))
+
+    def test_mechanical_rejects_bad_hashes(self):
+        good = "a" * 40
+        for flag, value in (("--head", "a" * 39), ("--head", "A" * 40), ("--from", "g" * 40)):
+            with self.subTest(flag=flag, value=value):
+                argv = {"--head": good, "--from": good, flag: value}
+                code, out, err = self.run_main("mechanical", "--head", argv["--head"], "--from", argv["--from"])
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(err, f"{flag}: expected 40 lowercase hex characters\n")
+
+    def test_mechanical_prints_the_comment(self):
+        code, out, err = self.run_main("mechanical", "--head", "a" * 40, "--from", "b" * 40)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out, (FIXTURES / "round-2.md").read_text(encoding="utf-8"))
+        self.assertEqual(out, round_comment.mechanical("a" * 40, "b" * 40))
 
 
 if __name__ == "__main__":

@@ -393,6 +393,16 @@ def render(record):
     return "\n".join(lines) + "\n"
 
 
+def comment(record, reports, part_urls=None):
+    """Return the main round comment and its overflow parts. Stub."""
+    raise NotImplementedError
+
+
+def mechanical(head, from_head):
+    """Return the mechanical round comment. Stub."""
+    raise NotImplementedError
+
+
 def read_record(path):
     """Return the JSON record at path."""
     try:

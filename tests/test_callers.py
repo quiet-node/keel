@@ -15,15 +15,21 @@ ZEROS = "0" * 40
 EXPECTED = {
     "keel-ticket-check.yml": {
         "workflow": "ticket-check.yml",
-        "event": "issues",
-        "types": {"opened", "edited"},
+        "events": {"issues": {"opened", "edited"}},
         "permissions": {"contents": "read", "issues": "write"},
     },
     "keel-pr-check.yml": {
         "workflow": "pr-check.yml",
-        "event": "pull_request",
-        "types": {"opened", "edited", "synchronize", "reopened"},
+        "events": {"pull_request": {"opened", "edited", "synchronize", "reopened"}},
         "permissions": {"contents": "read", "pull-requests": "read", "issues": "read"},
+    },
+    "keel-review-gate.yml": {
+        "workflow": "review-gate.yml",
+        "events": {
+            "pull_request_target": {"opened", "reopened", "synchronize", "edited"},
+            "issue_comment": {"created", "edited", "deleted"},
+        },
+        "permissions": {"contents": "read", "pull-requests": "read", "statuses": "write"},
     },
 }
 
@@ -37,9 +43,10 @@ class CallerTest(unittest.TestCase):
             with self.subTest(file=name):
                 text = self.read(name)
                 on = wt.top_block(text, "on")
-                self.assertEqual(wt.child_keys(on, 2), [expected["event"]])
-                types = wt.mapping(wt.block_under(on, f"{expected['event']}:"))["types"]
-                self.assertEqual(set(wt.flow_list(types)), expected["types"])
+                self.assertEqual(wt.child_keys(on, 2), list(expected["events"]))
+                for event, expected_types in expected["events"].items():
+                    types = wt.mapping(wt.block_under(on, f"{event}:"))["types"]
+                    self.assertEqual(set(wt.flow_list(types)), expected_types)
                 self.assertEqual(wt.mapping(wt.top_block(text, "permissions")), expected["permissions"])
                 jobs = wt.split_jobs(text)
                 self.assertEqual(len(jobs), 1)

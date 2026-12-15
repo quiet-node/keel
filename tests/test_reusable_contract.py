@@ -1,6 +1,6 @@
-"""The contract of Keel's two reusable workflows, checked in one place.
+"""The contract of Keel's reusable workflows, checked in one place.
 
-A project calls both by full commit hash and trusts them to judge its tickets and pull requests, so
+A project calls each by full commit hash and trusts them to judge its tickets and pull requests, so
 what they may trigger on, read, and run is fixed here and not left to each workflow's own tests.
 """
 
@@ -11,7 +11,7 @@ from pathlib import Path
 from tests import workflow_text as wt
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-NAMES = ("ticket-check.yml", "pr-check.yml")
+NAMES = ("ticket-check.yml", "pr-check.yml", "review-gate.yml")
 PINNED_ACTION = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}(?: #.*)?$")
 EVENT_TEXT_IN_SHELL = re.compile(r"\$\{\{[^}]*github\.(?:event|head_ref)")
 

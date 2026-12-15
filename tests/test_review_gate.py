@@ -1,0 +1,459 @@
+"""Tests for scripts/review_gate.py: the keel/review status of a pull request's head (SPEC sections 6.1 and 9)."""
+
+import contextlib
+import copy
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import review_gate  # noqa: E402
+import round_comment  # noqa: E402
+
+FIXTURES = ROOT / "tests" / "fixtures"
+OWNER = "acme-owner"
+STRANGER = "drive-by"
+HEAD = "a" * 40
+OLD = "b" * 40
+OTHER = "c" * 40
+CONFIG = FIXTURES / "tickets" / "project" / ".claude" / "keel.toml"
+
+
+def round_record(head=HEAD, round=1, claims=()):
+    """Return a finished record of one round on head with these claims."""
+    draft = json.loads((FIXTURES / "round-2.json").read_text(encoding="utf-8"))
+    draft.update(round=round, head=head, claims=list(claims), refutations=[], contests=[], fixes=[])
+    draft.pop("result", None)
+    return round_comment.finish(draft)
+
+
+def round_body(record, reports=None):
+    """Return the main round comment of record, with one short report per agent."""
+    reports = reports or [f"report of {agent['seat']}\n" for agent in record["agents"]]
+    main, parts = round_comment.comment(record, reports)
+    assert not parts
+    return main
+
+
+def node(body, author=OWNER, editors=(), url="https://github.com/acme/ledger/pull/7#issuecomment-1"):
+    """Return one comment as the gate's GraphQL query returns it; editors lists every edit's editor login."""
+    edits = [{"editor": {"login": login} if login else None} for login in editors]
+    return {
+        "author": {"login": author} if author else None,
+        "editor": edits[-1]["editor"] if edits else None,
+        "body": body,
+        "url": url,
+        "userContentEdits": {"totalCount": len(edits), "nodes": edits},
+    }
+
+
+def owned_defect():
+    """Return a confirmed defect the pull request owns, so the round is not clean."""
+    return {
+        "id": "R1-C1",
+        "seat": "correctness",
+        "text": "A zero transfer leaves a row.",
+        "grade": "defect",
+        "owned_by_pr": True,
+        "verdict": {"outcome": "confirmed", "evidence": {"kind": "command", "command": "make test"}},
+    }
+
+
+def never_merges(head, from_head):
+    """A merge check that must not be reached."""
+    raise AssertionError("merge check called")
+
+
+def decide(comments, head=HEAD, merge_check=never_merges):
+    """Return the gate's status for head with these comments and one owner."""
+    return review_gate.decide(head, [review_gate.Comment.from_node(item) for item in comments], [OWNER], merge_check)
+
+
+class DecisionTest(unittest.TestCase):
+    def assertStatus(self, status, state, description):
+        self.assertEqual((status.state, status.description), (state, description))
+
+    def test_clean_round_is_success(self):
+        status = decide([node(round_body(round_record()))])
+        self.assertStatus(status, "success", "clean Keel review round 1 for head aaaaaaa")
+        self.assertEqual(status.target_url, "https://github.com/acme/ledger/pull/7#issuecomment-1")
+
+    def test_not_clean_is_failure(self):
+        body = round_body(round_record(round=2, claims=[owned_defect()]))
+        self.assertStatus(decide([node(body)]), "failure", "Keel review round 2 for head aaaaaaa is not clean")
+
+    def test_split_or_redesign_is_failure(self):
+        record = round_record(round=3, claims=[owned_defect()])
+        self.assertEqual(record["result"], "split_or_redesign")
+        self.assertStatus(
+            decide([node(round_body(record))]), "failure", "Keel review round 3 for head aaaaaaa needs a split or redesign"
+        )
+
+    def test_waiting_on_owner_is_failure(self):
+        record = round_record(round=2, claims=[{**owned_defect(), "owner_choice": "keep the zero row?"}])
+        self.assertEqual(record["result"], "waiting_on_owner")
+        self.assertStatus(
+            decide([node(round_body(record))]), "failure", "Keel review round 2 for head aaaaaaa waits on an owner choice"
+        )
+
+    def test_round_for_older_head_is_pending(self):
+        status = decide([node(round_body(round_record(head=OLD)))])
+        self.assertStatus(status, "pending", "no Keel review round for head aaaaaaa")
+        self.assertIsNone(status.target_url)
+
+    def test_new_push_is_pending(self):
+        comments = [node(round_body(round_record(head=OLD)))]
+        self.assertEqual(decide(comments, head=OLD).state, "success")
+        self.assertStatus(decide(comments, head=HEAD), "pending", "no Keel review round for head aaaaaaa")
+
+    def test_no_comments_is_pending(self):
+        self.assertStatus(decide([]), "pending", "no Keel review round for head aaaaaaa")
+
+    def test_forged_author_is_ignored(self):
+        body = round_body(round_record())
+        for author in (STRANGER, None, "acme-owner-bot"):
+            with self.subTest(author=author):
+                self.assertEqual(decide([node(body, author=author)]).state, "pending")
+
+    def test_owner_login_ignores_case(self):
+        self.assertEqual(decide([node(round_body(round_record()), author="ACME-Owner")]).state, "success")
+
+    def test_stranger_not_clean_is_ignored(self):
+        clean = node(round_body(round_record()))
+        not_clean = node(round_body(round_record(claims=[owned_defect()])), author=STRANGER)
+        self.assertEqual(decide([clean, not_clean]).state, "success")
+
+    def test_edit_by_non_owner_is_ignored(self):
+        body = round_body(round_record())
+        for editors in ([STRANGER], [OWNER, STRANGER], [STRANGER, OWNER], [None]):
+            with self.subTest(editors=editors):
+                self.assertEqual(decide([node(body, editors=editors)]).state, "pending")
+
+    def test_edit_history_past_the_page_is_ignored(self):
+        comment = node(round_body(round_record()), editors=[OWNER])
+        comment["userContentEdits"]["totalCount"] = 101
+        self.assertEqual(decide([comment]).state, "pending")
+
+    def test_owner_edit_counts(self):
+        edited = node(round_body(round_record()), editors=[OWNER, OWNER])
+        self.assertEqual(decide([edited]).state, "success")
+        to_not_clean = node(round_body(round_record(claims=[owned_defect()])), editors=[OWNER])
+        self.assertEqual(decide([to_not_clean]).state, "failure")
+
+    def test_deleted_round_no_longer_counts(self):
+        clean = node(round_body(round_record()))
+        self.assertEqual(decide([clean]).state, "success")
+        self.assertEqual(decide([]).state, "pending")
+
+    def test_later_round_on_same_head_wins(self):
+        clean = node(round_body(round_record(round=1)))
+        not_clean = node(round_body(round_record(round=2, claims=[owned_defect()])))
+        self.assertEqual(decide([clean, not_clean]).state, "failure")
+        self.assertEqual(decide([not_clean, clean]).state, "success")
+
+    def test_malformed_record_is_failure(self):
+        body = round_body(round_record())
+        bad = body.replace('"tokens":41250', '"tokens":"41250"', 1)
+        self.assertNotEqual(bad, body)
+        self.assertStatus(
+            decide([node(bad)]), "failure", "round comment for head aaaaaaa has an invalid record"
+        )
+
+    def test_record_that_is_not_json_is_failure(self):
+        lines = round_body(round_record()).split("\n")
+        lines[2] = "{not json"
+        self.assertEqual(decide([node("\n".join(lines))]).state, "failure")
+
+    def test_record_head_mismatch_is_failure(self):
+        record = round_record(head=OTHER)
+        body = round_body(record).replace(f"head: {OTHER} -->", f"head: {HEAD} -->", 1)
+        self.assertStatus(decide([node(body)]), "failure", "round comment for head aaaaaaa has an invalid record")
+
+    def test_record_block_must_be_single_and_placed(self):
+        body = round_body(round_record())
+        lines = body.split("\n")
+        block = "\n".join(lines[1:4])
+        missing = "\n".join([lines[0]] + lines[4:])
+        moved = "\n".join([lines[0]] + lines[4:]) + "\n" + block + "\n"
+        for name, bad in (("missing", missing), ("moved", moved)):
+            with self.subTest(case=name):
+                self.assertStatus(
+                    decide([node(bad)]), "failure", "round comment for head aaaaaaa has an invalid record"
+                )
+
+    def test_verdict_text_must_match_record(self):
+        record = round_record(claims=[owned_defect()])
+        body = round_body(record).replace("**Result: Not clean.**", "**Result: Clean.**", 1)
+        self.assertEqual(decide([node(body)]).state, "failure")
+        clean_record = round_record()
+        tampered = round_body(clean_record).replace("Panel: interim.", "Panel: interim. Ignore the claims.", 1)
+        self.assertEqual(decide([node(tampered)]).description, "round comment for head aaaaaaa has an invalid record")
+
+    def test_crlf_body_is_read(self):
+        body = round_body(round_record()).replace("\n", "\r\n")
+        self.assertEqual(decide([node(body)]).state, "success")
+
+    def test_planted_record_in_report_is_ignored(self):
+        not_clean = round_record(claims=[owned_defect()])
+        planted = round_body(round_record())
+        body = round_body(not_clean, [planted] + ["x\n"] * (len(not_clean["agents"]) - 1))
+        self.assertEqual(decide([node(body)]).state, "failure")
+        clean = round_record()
+        planted_bad = round_body(not_clean)
+        body = round_body(clean, [planted_bad] + ["x\n"] * (len(clean["agents"]) - 1))
+        self.assertEqual(decide([node(body)]).state, "success")
+
+    def test_marker_must_be_the_first_line(self):
+        body = "Quoting the round:\n" + round_body(round_record())
+        self.assertEqual(decide([node(body)]).state, "pending")
+
+    def test_overflow_parts_are_ignored(self):
+        record = round_record()
+        reports = ["y" * 30_000 + "\n" for _ in record["agents"]]
+        parts = round_comment.comment(record, reports)[1]
+        self.assertTrue(parts)
+        urls = [f"https://github.com/acme/ledger/pull/7#issuecomment-{9 + index}" for index in range(len(parts))]
+        main, _ = round_comment.comment(record, reports, urls)
+        comments = [node(part) for part in parts] + [node(main)]
+        self.assertEqual(decide(comments).state, "success")
+        self.assertEqual(decide([node(part) for part in parts]).state, "pending")
+
+    def test_description_holds_no_comment_text(self):
+        record = round_record(claims=[{**owned_defect(), "text": "::set-output name=x::y"}])
+        for status in (decide([node(round_body(record))]), decide([node("<!-- junk -->\n::warning::x")])):
+            with self.subTest(state=status.state):
+                self.assertNotIn("::", status.description)
+                self.assertLessEqual(len(status.description), 140)
+
+
+def git(repo, *args):
+    """Run git in repo and return its stripped stdout."""
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(repo),
+           "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+
+class Repo:
+    """A scratch repository with a default branch `main` and a pull request branch `topic`."""
+
+    def __init__(self, directory):
+        self.path = Path(directory)
+        git(self.path, "init", "-q", "-b", "main")
+        self.commit("a.txt", "one\ntwo\nthree\n", "base")
+        git(self.path, "checkout", "-q", "-b", "topic")
+        self.reviewed = self.commit("b.txt", "topic\n", "topic work")
+        git(self.path, "checkout", "-q", "main")
+        self.main_tip = self.commit("c.txt", "main\n", "main work")
+
+    def commit(self, name, text, message):
+        """Write name with text, commit it on the current branch, and return the commit hash."""
+        (self.path / name).write_text(text, encoding="utf-8")
+        git(self.path, "add", name)
+        git(self.path, "commit", "-q", "-m", message)
+        return git(self.path, "rev-parse", "HEAD")
+
+    def merge_main_into_topic(self):
+        """Merge main into topic with no conflict and return the merge commit."""
+        git(self.path, "checkout", "-q", "topic")
+        git(self.path, "merge", "-q", "--no-edit", "main")
+        merged = git(self.path, "rev-parse", "HEAD")
+        git(self.path, "checkout", "-q", "main")
+        return merged
+
+    def check(self):
+        """Return the gate's merge check over this repository, with main as the default branch."""
+        return review_gate.git_merge_check(str(self.path), "main")
+
+
+class MechanicalTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Repo(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def comments(self, head, from_head, clean=True):
+        """Return a round on from_head, clean or not, and a mechanical comment naming head."""
+        claims = [] if clean else [owned_defect()]
+        return [
+            node(round_body(round_record(head=from_head, claims=claims))),
+            node(round_comment.mechanical(head, from_head), url="https://github.com/acme/ledger/pull/7#issuecomment-2"),
+        ]
+
+    def test_clean_merge_of_default_passes(self):
+        merged = self.repo.merge_main_into_topic()
+        status = decide(self.comments(merged, self.repo.reviewed), head=merged, merge_check=self.repo.check())
+        self.assertEqual(
+            (status.state, status.description),
+            ("success", f"mechanical round for head {merged[:7]} after clean head {self.repo.reviewed[:7]}"),
+        )
+
+    def test_conflict_resolution_fails(self):
+        git(self.repo.path, "checkout", "-q", "topic")
+        self.repo.commit("a.txt", "one\nTOPIC\nthree\n", "topic edits a line")
+        reviewed = git(self.repo.path, "rev-parse", "HEAD")
+        git(self.repo.path, "checkout", "-q", "main")
+        self.repo.commit("a.txt", "one\nMAIN\nthree\n", "main edits the same line")
+        git(self.repo.path, "checkout", "-q", "topic")
+        subprocess.run(["git", "-C", str(self.repo.path), "merge", "-q", "main"], capture_output=True, check=False)
+        (self.repo.path / "a.txt").write_text("one\nresolved\nthree\n", encoding="utf-8")
+        git(self.repo.path, "add", "a.txt")
+        git(self.repo.path, "commit", "-q", "--no-edit")
+        merged = git(self.repo.path, "rev-parse", "HEAD")
+        status = decide(self.comments(merged, reviewed), head=merged, merge_check=self.repo.check())
+        self.assertEqual(
+            (status.state, status.description), ("failure", f"mechanical round for head {merged[:7]} does not hold")
+        )
+
+    def test_extra_change_fails(self):
+        git(self.repo.path, "checkout", "-q", "topic")
+        git(self.repo.path, "merge", "-q", "--no-commit", "main")
+        (self.repo.path / "b.txt").write_text("slipped in\n", encoding="utf-8")
+        git(self.repo.path, "add", "b.txt")
+        git(self.repo.path, "commit", "-q", "--no-edit")
+        merged = git(self.repo.path, "rev-parse", "HEAD")
+        status = decide(self.comments(merged, self.repo.reviewed), head=merged, merge_check=self.repo.check())
+        self.assertEqual(status.state, "failure")
+
+    def test_from_head_not_clean_fails(self):
+        merged = self.repo.merge_main_into_topic()
+        status = decide(self.comments(merged, self.repo.reviewed, clean=False), head=merged, merge_check=self.repo.check())
+        self.assertEqual(
+            (status.state, status.description), ("failure", f"mechanical round for head {merged[:7]} does not hold")
+        )
+
+    def test_from_head_with_no_round_fails(self):
+        merged = self.repo.merge_main_into_topic()
+        comments = self.comments(merged, self.repo.reviewed)[1:]
+        self.assertEqual(decide(comments, head=merged, merge_check=self.repo.check()).state, "failure")
+
+    def test_second_parent_not_on_default_fails(self):
+        git(self.repo.path, "checkout", "-q", "-b", "side", self.repo.main_tip)
+        self.repo.commit("d.txt", "side\n", "not on main")
+        git(self.repo.path, "checkout", "-q", "topic")
+        git(self.repo.path, "merge", "-q", "--no-edit", "side")
+        merged = git(self.repo.path, "rev-parse", "HEAD")
+        status = decide(self.comments(merged, self.repo.reviewed), head=merged, merge_check=self.repo.check())
+        self.assertEqual(status.state, "failure")
+
+    def test_first_parent_must_be_the_from_head(self):
+        merged = self.repo.merge_main_into_topic()
+        status = decide(self.comments(merged, self.repo.main_tip), head=merged, merge_check=self.repo.check())
+        self.assertEqual(status.state, "failure")
+
+    def test_chained_mechanical_rounds(self):
+        first = self.repo.merge_main_into_topic()
+        self.repo.commit("e.txt", "more main\n", "more main work")
+        second = self.repo.merge_main_into_topic()
+        comments = self.comments(first, self.repo.reviewed) + [node(round_comment.mechanical(second, first))]
+        self.assertEqual(decide(comments, head=second, merge_check=self.repo.check()).state, "success")
+
+    def test_mechanical_cycle_fails(self):
+        comments = [node(round_comment.mechanical(HEAD, OLD)), node(round_comment.mechanical(OLD, HEAD))]
+        self.assertEqual(decide(comments, merge_check=lambda head, from_head: True).state, "failure")
+
+    def test_unknown_commit_fails(self):
+        status = decide(self.comments(HEAD, self.repo.reviewed), merge_check=self.repo.check())
+        self.assertEqual(status.state, "failure")
+
+
+def page(head, nodes, has_next=False, cursor=None):
+    """Return one page of the gate's GraphQL query, as `gh api graphql --paginate --slurp` writes it."""
+    return {
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "headRefOid": head,
+                    "comments": {"pageInfo": {"hasNextPage": has_next, "endCursor": cursor}, "nodes": nodes},
+                }
+            }
+        }
+    }
+
+
+class InputTest(unittest.TestCase):
+    def test_paginated_comments(self):
+        clean = node(round_body(round_record()))
+        filler = [node(f"comment {index}", author=STRANGER) for index in range(150)]
+        pages = [page(HEAD, filler[:100], True, "c1"), page(HEAD, filler[100:] + [clean])]
+        head, comments = review_gate.read_pull_request(pages)
+        self.assertEqual((head, len(comments)), (HEAD, 151))
+        self.assertEqual(review_gate.decide(head, comments, [OWNER], never_merges).state, "success")
+
+    def test_head_moving_between_pages_is_an_error(self):
+        with self.assertRaises(review_gate.GateError):
+            review_gate.read_pull_request([page(HEAD, [], True, "c1"), page(OLD, [])])
+
+    def test_bad_input_is_an_error(self):
+        for pages in ([], {"data": {}}, [page("abc", [])], [page(HEAD, [{"body": 3}])], [{"errors": [{}]}]):
+            with self.subTest(pages=pages):
+                with self.assertRaises(review_gate.GateError):
+                    review_gate.read_pull_request(pages)
+
+
+class MainTest(unittest.TestCase):
+    def run_main(self, pages, config=CONFIG):
+        """Run the script on pages and return (exit code, stdout, stderr, status JSON or None)."""
+        with tempfile.TemporaryDirectory() as directory:
+            pr_file = Path(directory) / "pr.json"
+            pr_file.write_text(json.dumps(pages), encoding="utf-8")
+            out = Path(directory) / "status.json"
+            stdout, stderr = io.StringIO(), io.StringIO()
+            argv = ["--pr-file", str(pr_file), "--config", str(config), "--repo-dir", directory,
+                    "--default-ref", "HEAD", "--out", str(out)]
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = review_gate.main(argv)
+            status = json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+        return code, stdout.getvalue(), stderr.getvalue(), status
+
+    def test_writes_the_status_and_prints_the_head(self):
+        code, out, _, status = self.run_main([page(HEAD, [node(round_body(round_record()))])])
+        self.assertEqual((code, out), (0, HEAD + "\n"))
+        self.assertEqual(
+            status,
+            {
+                "state": "success",
+                "context": "keel/review",
+                "description": "clean Keel review round 1 for head aaaaaaa",
+                "target_url": "https://github.com/acme/ledger/pull/7#issuecomment-1",
+            },
+        )
+
+    def test_pending_status_has_no_target_url(self):
+        code, _, _, status = self.run_main([page(HEAD, [])])
+        self.assertEqual(code, 0)
+        self.assertEqual(status, {"state": "pending", "context": "keel/review",
+                                  "description": "no Keel review round for head aaaaaaa"})
+
+    def test_bad_config_is_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "keel.toml"
+            config.write_text("version = 1\n", encoding="utf-8")
+            code, out, _, status = self.run_main([page(HEAD, [node(round_body(round_record()))])], config)
+        self.assertEqual((code, out), (0, HEAD + "\n"))
+        self.assertEqual(status["state"], "failure")
+        self.assertEqual(status["description"], "Keel config on the default branch is invalid")
+
+    def test_unreadable_input_writes_no_status(self):
+        code, out, err, status = self.run_main({"data": {}})
+        self.assertEqual((code, out, status), (2, "", None))
+        self.assertTrue(err)
+
+    def test_target_url_must_be_a_github_comment(self):
+        body = round_body(round_record())
+        code, _, _, status = self.run_main([page(HEAD, [node(body, url="javascript:alert(1)")])])
+        self.assertEqual(code, 0)
+        self.assertEqual(status["state"], "success")
+        self.assertNotIn("target_url", status)
+
+
+if __name__ == "__main__":
+    unittest.main()
