@@ -812,6 +812,19 @@ class HarnessTest(TempDirCase):
         )
         self.assertEqual(line, "PASS harness-alone")
 
+    def test_looping_link_in_another_case_does_not_hide_a_harness_target(self):
+        line = self.tree_change(
+            {
+                b".github": (b"120000", b"ci"), b"CI": (b"120000", b"ci/../CI"),
+                b"ci/workflows/x.yml": (b"100644", b"a\n"), b"src/a.rs": (b"100644", b"x\n"),
+            },
+            {b"ci/workflows/x.yml": (b"100644", b"b\n"), b"src/a.rs": (b"100644", b"y\n")},
+            [".github/**"],
+        )
+        self.assertEqual(
+            line, "FAIL harness-alone: changed harness paths [ci/workflows/x.yml] together with other paths [src/a.rs]"
+        )
+
     def test_link_in_another_case_does_not_hide_a_harness_target(self):
         line = self.tree_change(
             {
