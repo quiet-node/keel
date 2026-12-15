@@ -19,7 +19,9 @@ loaded config dict):
           of the open section, so a "### Slice 1" under "Acceptance criteria" does not end it.
 - parse_type(text) -> str
       The ticket type written in a Type section: the first non-blank line without a trailing
-      parenthesis ("rules (CI)" gives "rules"). Empty string when there is none.
+      parenthesis ("rules (CI)" gives "rules"). A line that is only a parenthesis, such as
+      "(feature)", is kept whole, so it is an unknown type and not a skipped one. Empty string when
+      there is no text.
 - is_blank(text) -> bool
       True for empty text, whitespace, and GitHub's "_No response_" placeholder.
 - missing_sections(body, config) -> list[str]
@@ -61,7 +63,7 @@ KNOWN_NAMES = frozenset(
 
 _HEADING = re.compile(r"^ {0,3}#{2,3}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_TRAILING_PAREN = re.compile(r"\s*\(.*\)$")
+_TRAILING_PAREN = re.compile(r"(?<=[^\s(])\s*\(.*\)$")
 
 
 class UnknownTypeError(ValueError):

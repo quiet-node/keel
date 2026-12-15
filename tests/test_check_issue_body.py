@@ -159,7 +159,7 @@ class BodyTest(FileCase):
         code, out, err, _ = run_all("--body-file", path, "--config", CONFIG_PATH, config=config)
         self.assertEqual((code, out), (2, ""))
         self.assertEqual(err.count("\n"), 1)
-        self.assertTrue(err.startswith("config error: tickets.types"), err)
+        self.assertTrue(err.startswith("config error: tickets: missing"), err)
 
     def test_unreadable_body_file_exits_2_without_a_traceback(self):
         latin1 = self.tmp / "latin1.md"
@@ -261,7 +261,7 @@ class EventTest(FileCase):
         code, out, err, _ = run_all("--event-path", path, "--config", CONFIG_PATH, config=config)
         self.assertEqual((code, out), (2, ""))
         self.assertEqual(err.count("\n"), 1)
-        self.assertTrue(err.startswith("config error: labels.needs_rewrite"), err)
+        self.assertTrue(err.startswith("config error: labels: missing"), err)
 
     def test_unusable_event_file_exits_2_without_a_traceback(self):
         cases = {
