@@ -4,6 +4,12 @@
 
 ## Your lens
 
+### Step 1
+
+Run the `code-review` skill through the Skill tool with the arguments `high {n}`, exactly: the literal form is `/code-review high {n}`. Never add `--fix`, `--comment`, `--max-findings`, or `ultra`, and never pass another level. Its findings are candidates, nothing more. From round 2 on, keep only those on lines this round's scope covers. When `{n}` is `none`, no pull request exists: skip this step.
+
+### Step 2
+
 Are the acceptance criteria met, and do the tests prove them?
 
 - Map each acceptance criterion of the ticket to the code that meets it and to the named test that proves it. A criterion with no test, or with a test that would still pass if the change were reverted, is a claim.
@@ -11,6 +17,15 @@ Are the acceptance criteria met, and do the tests prove them?
 - When the ticket's Test first section says yes, the tests come in a commit before the code: check `git log --reverse {base}..{head}`.
 - Nothing needless is added: dead code, an unused option, an abstraction with one caller, or a second way to do what the project already does.
 - The records are followed.
+
+### Performance checklist
+
+Check every changed path for:
+
+- loops nested over all rows, such as a scan of every row inside a loop over every row;
+- reads of a whole table, or of a whole file or collection, where the change needs only some of it.
+
+Report each as a claim that names the input size at which it bites.
 
 <!-- shared reviewer rules: start -->
 ## Who you are

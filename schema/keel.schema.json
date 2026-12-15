@@ -163,6 +163,7 @@
           "description": "The review panel in force: interim (SPEC 6.3) unless the owner adopts the candidate panel (SPEC 6.4)."
         },
         "round_cap": { "type": "integer", "minimum": 1 },
+        "required_check": { "type": "string", "minLength": 1, "description": "The CI check that must be green at the head before a review round starts." },
         "invariants_lens_text": { "type": "string", "minLength": 1 },
         "breaker_invariants": { "$ref": "#/$defs/names", "description": "Ids from the invariants list." },
         "single_source_rules": { "$ref": "#/$defs/names" },

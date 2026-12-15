@@ -667,5 +667,33 @@ class MainTest(unittest.TestCase):
         self.assertEqual(out, round_comment.mechanical("a" * 40, "b" * 40))
 
 
+class TrialTest(unittest.TestCase):
+    TRIAL = {"commit": "b" * 40, "later_commits": ["c" * 40, "d" * 40]}
+
+    def test_trial_is_rendered(self):
+        text = round_comment.render(round_comment.finish(record(trial=self.TRIAL)))
+        section = text[text.index("### Trial") : text.index("**Result:")]
+        self.assertIn(f"The owner tried `{'b' * 40}`.", section)
+        self.assertIn(f"Commits after it, which the trial did not cover: `{'c' * 40}`, `{'d' * 40}`.", section)
+        none_after = round_comment.render(round_comment.finish(record(trial={**self.TRIAL, "later_commits": []})))
+        self.assertIn("No commit came after it.", none_after)
+        self.assertNotIn("### Trial", round_comment.render(round_comment.finish(record())))
+
+    def test_trial_leaves_result_unchanged(self):
+        self.assertEqual(round_comment.finish(record(trial=self.TRIAL))["result"], round_comment.finish(record())["result"])
+
+    def test_bad_trial_hash_is_rejected(self):
+        for trial, message in (
+            ({"commit": "abc", "later_commits": []}, "trial.commit: expected 40 lowercase hex characters, got 'abc'"),
+            ({"commit": "b" * 40}, "trial.later_commits: expected a list"),
+            ({"commit": "b" * 40, "later_commits": ["x"]}, "trial.later_commits[0]: expected 40 lowercase hex characters, got 'x'"),
+            ("b" * 40, "trial: expected an object"),
+        ):
+            with self.subTest(trial=trial):
+                with self.assertRaises(round_comment.RecordError) as caught:
+                    round_comment.finish(record(trial=trial))
+                self.assertEqual(str(caught.exception), message)
+
+
 if __name__ == "__main__":
     unittest.main()

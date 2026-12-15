@@ -70,6 +70,11 @@ class ValidFile(unittest.TestCase):
         result = run_checker(MINIMAL + '[tests]\ntest_name_regex = "^\\\\S+: test$"\n')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_required_check_is_a_name(self):
+        result = run_checker(MINIMAL + '[review]\nrequired_check = "required"\n', "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["review"]["required_check"], "required")
+
     def test_schema_defines_every_key_of_section_8_table(self):
         schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
         table = spec_section("### 8.1")
@@ -85,6 +90,11 @@ class InvalidFile(unittest.TestCase):
         result = run_checker(text)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(message, result.stderr.splitlines())
+
+    def test_empty_required_check(self):
+        result = run_checker(MINIMAL + '[review]\nrequired_check = ""\n')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("review.required_check", result.stderr)
 
     def test_missing_required_key(self):
         text = MINIMAL.replace('default_branch = "main"\n', "")

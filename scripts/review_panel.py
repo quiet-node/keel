@@ -159,6 +159,17 @@ def first_line(body):
     return body.split("\n", 1)[0].strip()
 
 
+def owner_comments(comments, owners):
+    """Yield (first line, comment) for each comment by an owner, in order.
+
+    GitHub logins ignore case, so the comparison does too. Only the first line
+    is a marker, so a marker quoted further down a comment is never read.
+    """
+    for comment in comments:
+        if is_owner((comment.get("author") or {}).get("login"), owners):
+            yield first_line(comment.get("body", "")), comment
+
+
 def round_of(comments, owners):
     """Return the round number and the head of the last round, if any.
 
@@ -171,10 +182,8 @@ def round_of(comments, owners):
     if comments and not owners:
         raise PanelError(2, "project.owners: required to count round markers")
     heads = []
-    for comment in comments:
-        if not is_owner((comment.get("author") or {}).get("login"), owners):
-            continue
-        found = MARKER.fullmatch(first_line(comment.get("body", "")))
+    for line, comment in owner_comments(comments, owners):
+        found = MARKER.fullmatch(line)
         if found:
             heads.append(found.group(2))
             if SPLIT_LINES & {line.strip() for line in comment["body"].split("\n")}:
