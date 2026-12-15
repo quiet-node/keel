@@ -209,6 +209,7 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 - Every reviewer, the breaker, and the verifier is a fresh agent other than the author. Each reads and runs checks, and never changes the branch. [ADR-0027 d.1, d.8]
 - Reviewers stay blind to each other. Every finding any reviewer reports is kept, with no vote. The verifier filters them by running each one. [T1 4/5]
 - There is no debate thread and no cross-read where reviewers rate each other's findings. [R5 5/5; O3 5/5]
+- Every lens seat (records, gate weakening, correctness, tests and simplicity, invariants lens, and the reader) runs `/code-review high <n>` as its first step. Its findings are candidates the verifier runs, nothing more. The breaker, the security step, and the verifier do not run it. [CTO 2026-12-15]
 
 **Before a round starts** [CTO 2026-12-15]
 
@@ -297,7 +298,7 @@ One comment per round, posted by the lead. It holds:
 
 - The reviewer that runs `/code-review high` also checks for loops nested over all rows and for reads of a whole table.
 - No extra reviewer seat is added for performance or quality. [Owner 2026-12-15]
-- Until the candidate panel exists, the correctness reviewer carries this checklist. [Spec]
+- So every lens seat carries this checklist. [CTO 2026-12-15]
 
 ### 6.2 Models
 

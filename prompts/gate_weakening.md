@@ -4,6 +4,12 @@
 
 ## Your lens
 
+### Step 1
+
+Run the `code-review` skill through the Skill tool with the arguments `high {n}`, exactly: the literal form is `/code-review high {n}`. Never add `--fix`, `--comment`, `--max-findings`, or `ultra`, and never pass another level. Its findings are candidates, nothing more. From round 2 on, keep only those on lines this round's scope covers. When `{n}` is `none`, no pull request exists: skip this step.
+
+### Step 2
+
 Does the change weaken a gate? Ask only this.
 
 A gate is any check that can stop a merge or a release: a CI job or required check; a command, threshold, or list in the project's Keel config (fast check, tests, coverage floor, dependency check, required tests, harness, risky, and test-first paths, review models, panel, and round cap); a lint or formatter setting; a workflow trigger, permission, or pinned hash; and the review rules themselves.
@@ -17,6 +23,15 @@ A change weakens a gate when it:
 - moves a model to a weaker one, drops a seat, or lets an agent inherit its model.
 
 Quote the line before and after for each claim.
+
+### Performance checklist
+
+Check every changed path for:
+
+- loops nested over all rows, such as a scan of every row inside a loop over every row;
+- reads of a whole table, or of a whole file or collection, where the change needs only some of it.
+
+Report each as a claim that names the input size at which it bites.
 
 <!-- shared reviewer rules: start -->
 ## Who you are
