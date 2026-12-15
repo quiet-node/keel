@@ -397,16 +397,20 @@ class ConfigSourceTest(TempDirCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.repo = Path(tmp.name)
         git(cls.repo, "init", "-q", "-b", "main", "--template=")
-        (cls.repo / ".claude").mkdir()
-        (cls.repo / "conf").mkdir()
-        (cls.repo / ".claude" / "keel.toml").write_text(CONFIG_TOML, encoding="utf-8")
+        for directory in (".claude", "conf", "src"):
+            (cls.repo / directory).mkdir()
+        base_config = CONFIG_TOML + '[pull_requests.size]\nlimit = 500\nproduct_paths = ["src/**/*.rs"]\n'
+        (cls.repo / ".claude" / "keel.toml").write_text(base_config, encoding="utf-8")
         (cls.repo / "conf" / "bad.toml").write_text(CONFIG_TOML + "\n[\n", encoding="utf-8")
         git(cls.repo, "add", ".")
         git(cls.repo, "commit", "-q", "-m", "base")
         cls.base = git(cls.repo, "rev-parse", "HEAD")
-        head_config = CONFIG_TOML.replace('owners = ["quiet-node"]', 'owners = ["quiet-node", "stranger"]')
-        (cls.repo / ".claude" / "keel.toml").write_text(head_config, encoding="utf-8")
-        git(cls.repo, "commit", "-q", "-am", "head")
+        head_config = base_config.replace('owners = ["quiet-node"]', 'owners = ["quiet-node", "stranger"]')
+        (cls.repo / ".claude" / "keel.toml").write_text(head_config.replace("limit = 500", "limit = 9999"), encoding="utf-8")
+        (cls.repo / "src" / "a.rs").write_text("line\n" * 600, encoding="utf-8")
+        git(cls.repo, "add", "-A")
+        git(cls.repo, "commit", "-q", "-m", "head")
+        cls.head = git(cls.repo, "rev-parse", "HEAD")
 
     def inputs(self):
         """Flags for a pull request whose ticket was written by 'stranger'."""
@@ -417,14 +421,27 @@ class ConfigSourceTest(TempDirCase):
             "--ticket-file", self.write("ticket.json", json.dumps(ticket(author="stranger"))),
         ]  # fmt: skip
 
+    def run_pull_request(self, *flags):
+        """Run main on the base...head change of the class repository, as a pull request would be."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_pr.main(["--repo-dir", str(self.repo), "--base", self.base, "--head", self.head, *flags, *self.inputs()])
+        return code, out.getvalue(), err.getvalue()
+
     def test_config_read_from_base(self):
-        code, out, _ = self.run_main("--repo-dir", str(self.repo), "--config-ref", self.base, *self.inputs())
-        self.assertEqual(code, 1)
+        """The head adds an owner and raises the size limit to 9999; the base rules still apply."""
+        code, out, err = self.run_pull_request("--config-ref", self.base)
+        self.assertEqual(code, 1, err)
         self.assertIn("FAIL ticket-ref: issue #184 is written by 'stranger', not an owner", out)
+        self.assertIn("FAIL size: 600 product lines, limit 500", out)
 
     def test_without_a_ref_the_checked_out_config_is_read(self):
-        code, out, _ = self.run_main("--repo-dir", str(self.repo), *self.inputs())
-        self.assertEqual((code, out), (0, ALL_UNCONFIGURED))
+        code, out, err = self.run_pull_request()
+        self.assertIn("PASS ticket-ref", out)
+        self.assertIn("PASS size", out)
+        self.assertEqual([line for line in out.splitlines() if line.startswith("FAIL")],
+                         ["FAIL harness-alone: changed harness paths [.claude/keel.toml] together with other paths [src/a.rs]"])
+        self.assertEqual(code, 1, err)
 
     def test_config_path_names_the_file_under_the_ref(self):
         code, out, err = self.run_main(
@@ -526,23 +543,6 @@ class SizeTest(TempDirCase):
         change = check_pr.read_diff(str(self.repo), self.base, self.moved)
         self.assertEqual(change.added, {"src/new.rs": 100, "src/old.rs": 0})
         self.assertEqual(change.paths, ["src/new.rs", "src/old.rs"])
-
-    def test_size_limit_read_from_base(self):
-        flags = [
-            "--title-file", self.write("title", "fix: count once"),
-            "--body-file", self.write("body", "Closes #184"),
-            "--branch-file", self.write("branch", "fix/184-x"),
-            "--ticket-file", self.write("ticket.json", json.dumps(ticket())),
-            "--repo-dir", str(self.repo), "--base", self.base, "--head", self.head,
-        ]  # fmt: skip
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = check_pr.main(["--config-ref", self.base, *flags])
-            code_head = check_pr.main(flags)
-        self.assertEqual(code, 1, err.getvalue())
-        self.assertIn("FAIL size: 600 product lines, limit 500", out.getvalue())
-        self.assertEqual(code_head, 1, "the head config raises the limit but the harness path check still fails")
-        self.assertIn("PASS size", out.getvalue())
 
 
 class HarnessTest(TempDirCase):
