@@ -125,6 +125,21 @@ class InvalidFile(unittest.TestCase):
             ["colour: unknown key", "project.repo: missing required key"],
         )
 
+    def test_pattern_must_match_the_whole_value(self):
+        text = MINIMAL.replace('repo = "acme/app"', 'repo = "acme/app\\n"')
+        result = run_checker(text)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertTrue(result.stderr.startswith("project.repo: "), result.stderr)
+
+    def test_non_finite_numbers_are_rejected(self):
+        for value in ("nan", "inf", "-inf"):
+            with self.subTest(value=value):
+                text = MINIMAL + f"[benchmarks]\nmax_slowdown_percent = {value}\n"
+                self.assert_fails_with(
+                    text,
+                    f"benchmarks.max_slowdown_percent: expected a finite number, got {value}",
+                )
+
     def test_toml_syntax_error(self):
         result = run_checker("version = \n")
         self.assertEqual(result.returncode, 1)
