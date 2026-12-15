@@ -145,6 +145,12 @@ class InvalidFile(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("invalid TOML", result.stderr)
 
+    def test_deeply_nested_array_is_one_error_line_not_a_traceback(self):
+        result = run_checker("x = " + "[" * 600 + "]" * 600 + "\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("invalid TOML", result.stderr)
+
     def test_unreadable_file(self):
         result = subprocess.run(
             [sys.executable, str(CHECKER), "/nonexistent/keel.toml"],
