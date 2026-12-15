@@ -21,11 +21,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         config = keel_config.load_file(args.path)
+        if args.json:
+            print(json.dumps(config, indent=2, default=str))
     except keel_config.ConfigError as error:
         print(error, file=sys.stderr)
         return 1
-    if args.json:
-        print(json.dumps(config, indent=2, default=str))
+    except Exception as error:  # any other failure is one line, never a traceback
+        print(f"config error: {type(error).__name__}: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
