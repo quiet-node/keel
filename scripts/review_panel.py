@@ -53,6 +53,9 @@ SECURITY_MODEL = "opus"
 REVIEWER_INPUTS = ["diff", "ticket", "records"]
 VERIFIER_INPUTS = ["diff", "ticket", "records", "invariants", "claims"]
 
+# SPEC 4.2: the project's Keel config is a harness path whatever paths.harness lists.
+ALWAYS_HARNESS = [".claude/keel.toml"]
+
 MARKER = re.compile(r"<!-- keel-review-round: (\d+) head: ([0-9a-f]{40}) -->")
 
 
@@ -96,18 +99,21 @@ def flatten(groups):
 def classes_of(config, paths, ticket):
     """Return the classes of a change from its paths and its ticket.
 
-    Each path takes the class of the first list that names it: harness (rules),
-    then tests (code), then docs; any other path is code. A path under
+    Each path takes the class of the first list that names it: harness (rules,
+    always including .claude/keel.toml), then tests (code), then docs; any
+    other path is code. A path under
     paths.test_first, or a ticket whose Test first section starts with Yes,
     adds test-first.
     """
     globs = config.get("paths", {})
-    ordered = (("harness", "rules"), ("tests", "code"), ("docs", "docs"))
+    ordered = (
+        (ALWAYS_HARNESS + globs.get("harness", []), "rules"),
+        (globs.get("tests", []), "code"),
+        (globs.get("docs", []), "docs"),
+    )
     found = set()
     for path in paths:
-        found.add(
-            next((name for key, name in ordered if matches(path, globs.get(key, []))), "code")
-        )
+        found.add(next((name for listed, name in ordered if matches(path, listed)), "code"))
     test_first_globs = flatten(globs.get("test_first", {}))
     if any(matches(path, test_first_globs) for path in paths):
         found.add("test-first")
