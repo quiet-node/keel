@@ -5,8 +5,9 @@ Reads the project's keel.toml, the changed paths, the ticket, and the prior
 round comments, and prints the plan as JSON: the round and its scope, the
 classes, the panel, and for each seat its prompt, model, and inputs.
 
-Exit 0 with the plan on stdout. Exit 2 on a config or input problem, and
-exit 3 when the round cap is reached, each with one line on stderr.
+Exit 0 with the plan on stdout. Exit 2 on a config or input problem, with one
+line on stderr. Rounds have no cap here: a round past review.round_cap is
+planned, and the round record decides split or redesign (SPEC 6.1).
 Standard library only.
 """
 
@@ -58,6 +59,9 @@ ALWAYS_HARNESS = [".claude/keel.toml"]
 
 MARKER = re.compile(r"<!-- keel-review-round: (\d+) head: ([0-9a-f]{40}) -->")
 MARKER_LINE = "<!-- keel-review-round: {round} head: {head} -->"
+SPLIT_RESULT = "Split or redesign."
+# The result line of a round comment that ends the rounds, in either layout.
+SPLIT_LINES = {f"**{SPLIT_RESULT}**", f"**Result: {SPLIT_RESULT}**"}
 
 
 class PanelError(Exception):
@@ -145,13 +149,14 @@ def seat_model(seat, models, condition):
     return entry
 
 
-def round_of(comments, owners, cap):
+def round_of(comments, owners):
     """Return the round number and the head of the last round, if any.
 
     Only a comment by an owner whose first line is the round marker counts,
     so a quoted or planted marker never moves the round. GitHub logins ignore
     case, so the comparison does too. With no owners no marker could count, so
-    that is an error rather than a silent round 1.
+    that is an error rather than a silent round 1. A counted round whose result
+    line is split or redesign ends the rounds, so a further round is an error.
     """
     if comments and not owners:
         raise PanelError(2, "project.owners: required to count round markers")
@@ -165,8 +170,12 @@ def round_of(comments, owners, cap):
         found = MARKER.fullmatch(first_line)
         if found:
             heads.append(found.group(2))
-    if len(heads) >= cap:
-        raise PanelError(3, f"round cap {cap} reached: split or redesign the pull request")
+            if SPLIT_LINES & {line.strip() for line in comment["body"].split("\n")}:
+                raise PanelError(
+                    2,
+                    f"round {found.group(1)} recorded split or redesign: "
+                    "run no further round; split or redesign the pull request",
+                )
     return len(heads) + 1, heads[-1] if heads else None
 
 
@@ -188,9 +197,7 @@ def build_plan(config, paths, ticket, security, comments, harness_exit=None, har
         raise PanelError(2, f"security: expected 'yes', 'no', or 'unknown', got {security!r}")
     review = config.get("review", {})
     panel = panel_of(review)
-    number, since = round_of(
-        comments, config.get("project", {}).get("owners", []), review.get("round_cap", 3)
-    )
+    number, since = round_of(comments, config.get("project", {}).get("owners", []))
     classes = classes_of(config, paths, ticket)
     if harness_rules:
         classes.add("rules")

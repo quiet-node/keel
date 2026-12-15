@@ -263,6 +263,12 @@ class ResultTest(unittest.TestCase):
         self.assertEqual(result_of([claim("C1")], round=3, round_cap=5), "not_clean")
         self.assertEqual(result_of([claim("C1")], round=2, round_cap=2), "split_or_redesign")
 
+    def test_owned_defect_after_cap_is_split_or_redesign(self):
+        rec = record(claims=[claim("C1")], refutations=[], contests=[], fixes=[], round=4, round_cap=3)
+        round_comment.check(rec)
+        self.assertEqual(round_comment.compute_result(rec), "split_or_redesign")
+        self.assertEqual(result_of([], round=4), "clean")
+
     def test_waiting_on_owner(self):
         self.assertEqual(result_of([claim("C1", owner_choice="keep the zero transfer?")]), "waiting_on_owner")
         self.assertEqual(result_of([claim("C1", grade="open", owner_choice="ship without the device test?")]), "waiting_on_owner")
@@ -289,7 +295,7 @@ class RenderTest(unittest.TestCase):
         body = round_comment.render(copy.deepcopy(RECORD))
         self.assertRegex(body.split("\n", 1)[0], f"^{review_panel.MARKER.pattern}$")
         comments = [{"author": {"login": "owner"}, "body": body}]
-        self.assertEqual(review_panel.round_of(comments, ["owner"], 3), (2, RECORD["head"]))
+        self.assertEqual(review_panel.round_of(comments, ["owner"]), (2, RECORD["head"]))
 
     def test_empty_sections_say_none(self):
         body = round_comment.render(record(claims=[], refutations=[], contests=[], fixes=[], result="clean"))

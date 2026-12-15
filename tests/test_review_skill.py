@@ -143,6 +143,27 @@ class SkillTest(unittest.TestCase):
         self.assertIn("--harness-paths-file <tmp>/harness.txt --harness-exit <harness exit code>", block)
         self.assertIn("note its exit code: 0, 1, and 2 are its answers, so pass each to the panel", text)
 
+    def test_no_round_cap_exit(self):
+        text = body()
+        self.assertNotIn("Exit 3", text)
+        self.assertNotIn("round cap is reached", text)
+        self.assertIn("from round 2 on", step(text, 3))
+        for path in [SKILL, *sorted(PROMPTS.glob("*.md"))]:
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?i)rounds 2 and 3")
+
+    def test_no_round_after_split_or_redesign(self):
+        text = body()
+        self.assertIn(
+            "`split_or_redesign`: an owned defect is still open at or after the round cap. Run no further round on this pull request: it is split or redesigned.",
+            text,
+        )
+
+    def test_spec_rounds_have_no_cap(self):
+        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+        self.assertIn("- Round 2 and every later round read the fix commits in full", spec)
+        self.assertNotRegex(spec, r"(?i)rounds 2 and 3")
+
     def test_never_loads_what_it_reviews(self):
         text = body()
         self.assertIn("Never let a reviewer or the verifier load a skill, agent, or prompt under review.", text)
