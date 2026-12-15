@@ -7,8 +7,10 @@ default branch into a head that passes. It is `pending` when no such comment
 names the head, and `failure` when the deciding comment is not clean or does
 not hold.
 
-Only comments whose author is a listed owner, and that no one else has edited,
-are read. Among them the last one whose first line names the head decides.
+Only comments whose author is a listed owner are read. Among them the last one
+whose first line names the head decides; if anyone else has edited it, or its
+edit history is longer than one page, it gives `failure`, so tampering with a
+later round never brings back an earlier one.
 Comment text is data: it is parsed, never run, and never copied into the status
 description, which is built from fixed text and hashes only.
 
@@ -129,19 +131,14 @@ def read_pull_request(pages):
     return heads.pop(), comments
 
 
-def trusted(comments, owners):
-    """Return the comments whose author and every editor are listed owners, logins compared without case."""
-    owners = {owner.casefold() for owner in owners}
+def is_owner(login, owners):
+    """Tell whether login is one of owners, compared without case as GitHub compares logins."""
+    return login is not None and login.casefold() in {owner.casefold() for owner in owners}
 
-    def is_owner(login):
-        """Tell whether login is a listed owner."""
-        return login is not None and login.casefold() in owners
 
-    return [
-        comment
-        for comment in comments
-        if is_owner(comment.author) and comment.edits_complete and all(is_owner(editor) for editor in comment.editors)
-    ]
+def untouched(comment, owners):
+    """Tell whether every edit of the comment was made by a listed owner, with the whole history read."""
+    return comment.edits_complete and all(is_owner(editor, owners) for editor in comment.editors)
 
 
 def first_line(comment):
@@ -183,19 +180,21 @@ def short(sha):
     return sha[:7]
 
 
-def evaluate(head, comments, merge_check, seen):
-    """Return the status of head from the trusted comments; seen holds the heads already on this chain."""
+def evaluate(head, comments, owners, merge_check, seen):
+    """Return the status of head from the owners' comments; seen holds the heads already on this chain."""
     deciding = next((comment for comment in reversed(comments) if named_head(comment) == head), None)
     if deciding is None:
         return Status("pending", f"no Keel review round for head {short(head)}")
     url = deciding.url if COMMENT_URL.fullmatch(deciding.url) else None
+    if not untouched(deciding, owners):
+        return Status("failure", f"round comment for head {short(head)} was edited by someone other than an owner", url)
     mechanical = round_comment.MECHANICAL.fullmatch(first_line(deciding))
     if mechanical:
         from_head = mechanical.group(2)
         failed = Status("failure", f"mechanical round for head {short(head)} does not hold", url)
         if from_head == head or from_head in seen:
             return failed
-        if evaluate(from_head, comments, merge_check, seen | {head}).state != "success":
+        if evaluate(from_head, comments, owners, merge_check, seen | {head}).state != "success":
             return failed
         if not merge_check(head, from_head):
             return failed
@@ -216,7 +215,8 @@ def decide(head, comments, owners, merge_check):
     default branch into from_head, with nothing added; it is asked only for a
     mechanical comment whose from head itself passes.
     """
-    return evaluate(head, trusted(comments, owners), merge_check, frozenset())
+    by_owners = [comment for comment in comments if is_owner(comment.author, owners)]
+    return evaluate(head, by_owners, owners, merge_check, frozenset())
 
 
 def git_merge_check(repo_dir, default_ref):

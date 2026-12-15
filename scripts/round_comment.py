@@ -50,8 +50,11 @@ MECHANICAL_LINE = "<!-- keel-review-mechanical head: {head} from: {from_head} --
 # GitHub refuses a comment body over 65,536 characters; counting UTF-8 bytes against a lower
 # limit keeps every comment under it whatever the characters.
 COMMENT_LIMIT = 60_000
-PART_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:pull|issues)/[0-9]+#issuecomment-[0-9]+")
+PART_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+#issuecomment-[0-9]+")
 URL_ROOM = 256
+SUMMARY_ROOM = 1024
+# Room kept for part numbers in headings and summaries, so a count of any size still fits.
+MOST_PARTS = 999_999
 
 
 class RecordError(Exception):
@@ -470,6 +473,8 @@ def split(text, budget):
         if used + width > budget:
             cut = "".join(current)
             at = cut.rfind("\n") + 1 or len(cut)
+            if size(cut[at:]) + width > budget:
+                at = len(cut)
             found.append(cut[:at])
             current, used = [cut[at:]], size(cut[at:])
         current.append(character)
@@ -488,7 +493,7 @@ def sections(agent, head, text, room):
     whole = details(agent, head, text, fence)
     if size(whole) <= room:
         return [whole]
-    found = split(text, room - size(details(agent, head, "", fence, label(999, 999))))
+    found = split(text, room - size(details(agent, head, "", fence, label(MOST_PARTS, MOST_PARTS))))
     return [details(agent, head, piece, fence, label(number, len(found))) for number, piece in enumerate(found, start=1)]
 
 
@@ -500,7 +505,7 @@ def pack(record, moved):
     one, and a report bigger than an empty part is split into pieces.
     """
     heading = "## Keel review round {round}, reports part {number} of {total}\n\n"
-    room = COMMENT_LIMIT - size(heading.format(round=record["round"], number=999, total=999))
+    room = COMMENT_LIMIT - size(heading.format(round=record["round"], number=MOST_PARTS, total=MOST_PARTS))
     parts, seats = [], []
     for agent, text in moved:
         for section in sections(agent, record["head"], text, room):
@@ -549,6 +554,9 @@ def comment(record, reports, part_urls=None):
     agents = record["agents"]
     if len(reports) != len(agents):
         raise RecordError(f"--report: expected {len(agents)} reports, one per agent, got {len(reports)}")
+    for number, agent in enumerate(agents):
+        if size(summary(agent, record["head"], label(MOST_PARTS, MOST_PARTS))) > SUMMARY_ROOM:
+            raise RecordError(f"agents[{number}]: seat, model_id, and effort are too long for a summary line")
     opening = head + "\n### Agent reports\n\n"
     if size(opening) > COMMENT_LIMIT:
         raise RecordError(f"the verdict and record alone exceed {COMMENT_LIMIT} bytes")
