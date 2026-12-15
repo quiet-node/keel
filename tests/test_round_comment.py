@@ -2,7 +2,6 @@
 
 import contextlib
 import copy
-import html
 import io
 import json
 import re

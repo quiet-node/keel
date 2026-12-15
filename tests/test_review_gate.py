@@ -1,7 +1,6 @@
 """Tests for scripts/review_gate.py: the keel/review status of a pull request's head (SPEC sections 6.1 and 9)."""
 
 import contextlib
-import copy
 import io
 import json
 import subprocess
@@ -194,6 +193,10 @@ class DecisionTest(unittest.TestCase):
         clean_record = round_record()
         tampered = round_body(clean_record).replace("Panel: interim.", "Panel: interim. Ignore the claims.", 1)
         self.assertEqual(decide([node(tampered)]).description, "round comment for head aaaaaaa has an invalid record")
+
+    def test_deeply_nested_record_is_failure(self):
+        body = "\n".join([f"<!-- keel-review-round: 1 head: {HEAD} -->", "<!-- keel-review-record", "[" * 200_000, "-->", "x"])
+        self.assertStatus(decide([node(body)]), "failure", "round comment for head aaaaaaa has an invalid record")
 
     def test_crlf_body_is_read(self):
         body = round_body(round_record()).replace("\n", "\r\n")
@@ -407,12 +410,25 @@ class MainTest(unittest.TestCase):
             pr_file.write_text(json.dumps(pages), encoding="utf-8")
             out = Path(directory) / "status.json"
             stdout, stderr = io.StringIO(), io.StringIO()
-            argv = ["--pr-file", str(pr_file), "--config", str(config), "--repo-dir", directory,
+            argv = ["decide", "--pr-file", str(pr_file), "--config", str(config), "--repo-dir", directory,
                     "--default-ref", "HEAD", "--out", str(out)]
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 code = review_gate.main(argv)
             status = json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
         return code, stdout.getvalue(), stderr.getvalue(), status
+
+    def test_head_prints_the_head(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pr_file = Path(directory) / "pr.json"
+            pr_file.write_text(json.dumps([page(HEAD, [])]), encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = review_gate.main(["head", "--pr-file", str(pr_file)])
+            self.assertEqual((code, out.getvalue(), err.getvalue()), (0, HEAD + "\n", ""))
+            pr_file.write_text("{}", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                code = review_gate.main(["head", "--pr-file", str(pr_file)])
+            self.assertEqual((code, out.getvalue()), (2, ""))
 
     def test_writes_the_status_and_prints_the_head(self):
         code, out, _, status = self.run_main([page(HEAD, [node(round_body(round_record()))])])

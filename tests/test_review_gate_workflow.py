@@ -82,11 +82,25 @@ class GateWorkflowTest(unittest.TestCase):
     def test_posts_status_from_file(self):
         (post,) = [block for block in wt.run_blocks(job()) if "statuses/" in block]
         self.assertIn(
-            'head=$(python3 keel/scripts/review_gate.py --pr-file "$RUNNER_TEMP/pr.json" --config "base/$CONFIG_PATH" '
+            'head=$(python3 keel/scripts/review_gate.py decide --pr-file "$RUNNER_TEMP/pr.json" --config "base/$CONFIG_PATH" '
             '--repo-dir base --default-ref HEAD --out "$RUNNER_TEMP/status.json")',
             post,
         )
         self.assertIn('gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head}" --input "$RUNNER_TEMP/status.json"', post)
+
+    def test_sets_pending_before_deciding(self):
+        runs = wt.run_blocks(job())
+        (pending,) = [index for index, block in enumerate(runs) if "state=pending" in block]
+        (fetch,) = [index for index, block in enumerate(runs) if "refs/pull/" in block]
+        (final,) = [index for index, block in enumerate(runs) if "review_gate.py decide" in block]
+        self.assertLess(pending, fetch)
+        self.assertLess(fetch, final)
+        self.assertIn('head=$(python3 keel/scripts/review_gate.py head --pr-file "$RUNNER_TEMP/pr.json")', runs[pending])
+        self.assertIn(
+            'gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head}" -f state=pending -f context=keel/review '
+            '-f description="Keel review gate is checking this head" > /dev/null',
+            runs[pending],
+        )
 
     def test_concurrency_per_pull_request(self):
         concurrency = wt.mapping(wt.block_under(job(), "concurrency:"))
