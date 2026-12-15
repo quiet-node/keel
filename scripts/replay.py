@@ -19,7 +19,7 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-import round_record
+import round_comment
 
 HEX40 = re.compile(r"[0-9a-fA-F]{40}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -38,9 +38,11 @@ class Location:
 
     def covers(self, file, line):
         """Return whether a claim at file:line falls inside this location."""
-        if file != self.file or line is None:
+        if file != self.file:
             return False
-        return not self.line_ranges or any(start <= line <= end for start, end in self.line_ranges)
+        if not self.line_ranges:
+            return True
+        return line is not None and any(start <= line <= end for start, end in self.line_ranges)
 
 
 @dataclass(frozen=True)
@@ -267,14 +269,38 @@ def execute_run(repo, design, entry, run, out_dir):
         lines = done.stderr.strip().splitlines()
         return failed(f"command exited {done.returncode}" + (f": {lines[-1]}" if lines else ""))
     try:
-        record = round_record.parse(record_path.read_text(encoding="utf-8"))
+        record = read_record(record_path)
     except FileNotFoundError:
         return failed(f"no round record written at {record_path}")
-    except (OSError, round_record.RecordError) as error:
+    except (OSError, round_comment.RecordError) as error:
         return failed(str(error))
     if record["head"].lower() != entry.head.lower():
         return failed(f"record head {record['head']} differs from the run head {entry.head}")
     return RunResult(design.name, entry.id, run, "ok", None, record)
+
+
+def read_record(path):
+    """Read a round record file and validate it under ticket #10's format."""
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise round_comment.RecordError(f"record is not valid JSON: {error}") from error
+    round_comment.validate(record)
+    return record
+
+
+def confirmed_defects(record):
+    """Return the claims graded `defect` whose verdict outcome is `confirmed`."""
+    return [
+        claim
+        for claim in record["claims"]
+        if claim["grade"] == "defect" and claim["verdict"]["outcome"] == "confirmed"
+    ]
+
+
+def total_tokens(record):
+    """Return the tokens of every agent that ran, summed."""
+    return sum(agent["tokens"] for agent in record["agents"])
 
 
 def catches(entry, record):
@@ -283,7 +309,7 @@ def catches(entry, record):
     return any(
         any(location.covers(claim.get("file"), claim.get("line")) for location in entry.locations)
         and (pattern is None or pattern.search(claim["text"]))
-        for claim in round_record.confirmed_defects(record)
+        for claim in confirmed_defects(record)
     )
 
 
@@ -315,11 +341,11 @@ def build_metrics(corpus, designs, runs, results):
         metrics["controls"][control.id] = {}
         for design in designs:
             cell = cells.get((design, control.id), [])
-            counts = [len(round_record.confirmed_defects(r.record)) if r.record else 0 for r in cell]
+            counts = [len(confirmed_defects(r.record)) if r.record else 0 for r in cell]
             metrics["controls"][control.id][design] = {"counts": counts, "runs": len(cell), **_spread(counts)}
     for design in designs:
         own = [r for r in results if r.design == design]
-        tokens = [round_record.total_tokens(r.record) for r in own if r.record is not None]
+        tokens = [total_tokens(r.record) for r in own if r.record is not None]
         metrics["designs"][design] = {
             "tokens": {**_spread(tokens), "runs": len(tokens)} if tokens else None,
             "failed": sum(r.status == "failed" for r in own),
