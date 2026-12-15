@@ -6,11 +6,13 @@ import hashlib
 import io
 import itertools
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -40,6 +42,8 @@ json.dump({
     "out": os.environ.get("KEEL_REPLAY_OUT"),
     "ticket": os.environ.get("KEEL_REPLAY_TICKET"),
     "head_dir": os.environ.get("KEEL_REPLAY_HEAD_DIR"),
+    "advisor_off": os.environ.get("CLAUDE_CODE_DISABLE_ADVISOR_TOOL"),
+    "memory_off": os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"),
     "cwd_file": open("a.txt").read(),
     "head_dir_git_head": subprocess.run(
         ["git", "-C", os.environ["KEEL_REPLAY_HEAD_DIR"], "rev-parse", "HEAD"], capture_output=True, text=True
@@ -497,6 +501,19 @@ class SealTest(RepoCase):
         self.assertTrue(out.exists())
         self.assertEqual(Path(seen["ticket"]), entry.ticket)
         self.assertTrue(Path(seen["head_dir"]).is_absolute())
+
+
+class IsolationTest(RepoCase):
+    def test_advisor_and_auto_memory_are_off_in_every_run(self):
+        self.run_once()
+        seen = json.loads(self.log.read_text())
+        self.assertEqual((seen["advisor_off"], seen["memory_off"]), ("1", "1"))
+
+    def test_the_callers_environment_cannot_turn_them_back_on(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "0", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}):
+            self.run_once()
+        seen = json.loads(self.log.read_text())
+        self.assertEqual((seen["advisor_off"], seen["memory_off"]), ("1", "1"))
 
 
 class RunTest(RepoCase):
