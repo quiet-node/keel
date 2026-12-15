@@ -1,19 +1,16 @@
 """Tests for scripts/review_panel.py.
 
-The config loader and glob matcher of #5 are used as they are. The ticket
-section parser of #7 is reached through one wrapper in review_panel; until it
-lands, the tests replace that wrapper with the small stand-in below.
+The config loader and glob matcher of #5 and the ticket section parser of #7
+are used as they are.
 """
 
 import contextlib
 import io
 import json
-import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -23,12 +20,6 @@ import review_panel  # noqa: E402
 HEAD_A = "a" * 40
 HEAD_B = "b" * 40
 HEAD_C = "c" * 40
-
-
-def stand_in_test_first_section(body):
-    """Return the text under the Test first heading, or None."""
-    found = re.search(r"^#{2,3} Test first\s*\n(.*?)(?=^#{2,3} |\Z)", body, re.M | re.S | re.I)
-    return found.group(1).strip() if found else None
 
 
 def config(**overrides):
@@ -86,13 +77,8 @@ def marker_comment(number, head, login="owner"):
     return {"author": {"login": login}, "body": body}
 
 
-class StandIns(unittest.TestCase):
-    """Replace the ticket section wrapper with its stand-in."""
-
-    def setUp(self):
-        patcher = mock.patch.object(review_panel, "test_first_section", stand_in_test_first_section)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+class PanelTest(unittest.TestCase):
+    """Shared assertions of the panel tests."""
 
     def assert_error(self, code, message, call):
         with self.assertRaises(review_panel.PanelError) as raised:
@@ -100,7 +86,7 @@ class StandIns(unittest.TestCase):
         self.assertEqual((raised.exception.code, str(raised.exception)), (code, message))
 
 
-class ClassTest(StandIns):
+class ClassTest(PanelTest):
     def test_docs(self):
         self.assertEqual(review_panel.classes_of(config(), ["README.md"], None), {"docs"})
 
@@ -204,7 +190,7 @@ class ClassTest(StandIns):
         )
 
 
-class InterimPanelTest(StandIns):
+class InterimPanelTest(PanelTest):
     def test_docs(self):
         self.assertEqual(seats(plan(["README.md"])), ["records", "verifier"])
 
@@ -231,7 +217,7 @@ class InterimPanelTest(StandIns):
         )
 
 
-class CandidatePanelTest(StandIns):
+class CandidatePanelTest(PanelTest):
     def candidate(self):
         return config(review={**config()["review"], "panel": "candidate"})
 
@@ -252,7 +238,7 @@ class CandidatePanelTest(StandIns):
         )
 
 
-class PanelSelectTest(StandIns):
+class PanelSelectTest(PanelTest):
     def test_default_interim(self):
         result = plan(["src/a.rs"])
         self.assertEqual(result["panel"], "interim")
@@ -271,7 +257,7 @@ class PanelSelectTest(StandIns):
         )
 
 
-class ModelTest(StandIns):
+class ModelTest(PanelTest):
     def test_verifier_always_opus(self):
         models = {**config()["review"]["models"], "verifier": "sonnet"}
         cfg = config(review={**config()["review"], "models": models})
@@ -324,7 +310,7 @@ class ModelTest(StandIns):
                 self.assertTrue(item["model"], item)
 
 
-class SecurityTest(StandIns):
+class SecurityTest(PanelTest):
     def test_risky_path(self):
         self.assertEqual(plan(["src/keys.rs"])["security_review"], {"model": "opus"})
         self.assertEqual(plan(["src/a.rs", "src/keys.rs"])["security_review"], {"model": "opus"})
@@ -348,7 +334,7 @@ class SecurityTest(StandIns):
         )
 
 
-class MutationTest(StandIns):
+class MutationTest(PanelTest):
     def test_breaker_gets_survivors_when_configured(self):
         cfg = config(commands={"mutation": "cargo mutants --in-diff {diff_file}"})
         self.assertIn("mutation_survivors", seat(plan(["src/money.rs"], cfg), "breaker")["inputs"])
@@ -363,7 +349,7 @@ class MutationTest(StandIns):
                 self.assertNotIn("mutation_survivors", item["inputs"])
 
 
-class RoundTest(StandIns):
+class RoundTest(PanelTest):
     def test_first_round(self):
         result = plan(["src/a.rs"])
         self.assertEqual((result["round"], result["scope"]), (1, "whole_pr"))
@@ -432,7 +418,7 @@ class RoundTest(StandIns):
         self.assertEqual(plan(["src/a.rs"], comments=[short])["round"], 1)
 
 
-class PlanOutputTest(StandIns):
+class PlanOutputTest(PanelTest):
     def test_json_shape(self):
         result = json.loads(json.dumps(plan(["src/money.rs"], security="no")))
         self.assertEqual(
@@ -465,7 +451,7 @@ class PlanOutputTest(StandIns):
         self.assert_error(2, "no changed paths", lambda: plan([]))
 
 
-class MainTest(StandIns):
+class MainTest(PanelTest):
     def run_main(self, toml, paths, ticket=None, comments=None, security="no", harness_paths=None, harness_exit=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
