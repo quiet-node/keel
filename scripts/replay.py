@@ -8,6 +8,7 @@ It reports facts and gives no adoption verdict. It never touches the network or 
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -231,40 +232,75 @@ def plan_count(corpus, designs, runs):
     return len(corpus.entries) * len(designs) * runs
 
 
+class CheckoutError(Exception):
+    """A throwaway checkout could not be created."""
+
+
+@contextlib.contextmanager
+def checkout(repo, commit, path, read_only=False):
+    """Check out commit in a fresh detached worktree at path; remove it on exit, even after a failure."""
+    added = subprocess.run(
+        ["git", "-C", repo, "worktree", "add", "--detach", str(path), commit], capture_output=True, text=True
+    )
+    if added.returncode != 0:
+        raise CheckoutError(f"git worktree add failed for {commit}: {added.stderr.strip()}")
+    try:
+        if read_only:
+            _set_writable(path, False)
+        yield path
+    finally:
+        _set_writable(path, True)
+        subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", str(path)], capture_output=True)
+        subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
+
+
+def _set_writable(root, writable):
+    """Clear or restore the owner write bit on every file and directory under root."""
+    for directory, names, files in os.walk(root):
+        for name in [".", *names, *files]:
+            target = os.path.join(directory, name)
+            if os.path.islink(target):
+                continue
+            mode = os.stat(target).st_mode
+            os.chmod(target, mode | 0o200 if writable else mode & ~0o222)
+
+
 def execute_run(repo, design, entry, run, out_dir):
-    """Run the design once, sealed in a fresh worktree at the entry's head; never raises."""
+    """Run the design once; never raises.
+
+    The command starts in a fresh checkout of the entry's base, so the reviewed change's own
+    CLAUDE.md and .claude/ never load. The head's files are a separate read-only checkout at
+    KEEL_REPLAY_HEAD_DIR. Both are removed afterward, even when the run fails.
+    """
     record_path = Path(out_dir).resolve() / design.name / f"{entry.id}-run{run}.json"
     record_path.parent.mkdir(parents=True, exist_ok=True)
     record_path.unlink(missing_ok=True)
-    environment = {
-        **os.environ,
-        "KEEL_REPLAY_BASE": entry.base,
-        "KEEL_REPLAY_HEAD": entry.head,
-        "KEEL_REPLAY_OUT": str(record_path),
-        "KEEL_REPLAY_TICKET": str(entry.ticket),
-    }
 
     def failed(reason):
         return RunResult(design.name, entry.id, run, "failed", reason, None)
 
     repo = str(repo)
     with tempfile.TemporaryDirectory(prefix="keel-replay-") as tmp:
-        tree = Path(tmp) / "tree"
-        added = subprocess.run(
-            ["git", "-C", repo, "worktree", "add", "--detach", str(tree), entry.head],
-            capture_output=True,
-            text=True,
-        )
-        if added.returncode != 0:
-            return failed(f"git worktree add failed: {added.stderr.strip()}")
         try:
-            try:
-                done = subprocess.run(list(design.command), cwd=tree, env=environment, capture_output=True, text=True)
-            except OSError as error:
-                return failed(f"command could not start: {error}")
-        finally:
-            subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", str(tree)], capture_output=True)
-            subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
+            with checkout(repo, entry.base, Path(tmp) / "base") as base_dir, checkout(
+                repo, entry.head, Path(tmp) / "head", read_only=True
+            ) as head_dir:
+                environment = {
+                    **os.environ,
+                    "KEEL_REPLAY_BASE": entry.base,
+                    "KEEL_REPLAY_HEAD": entry.head,
+                    "KEEL_REPLAY_HEAD_DIR": str(head_dir),
+                    "KEEL_REPLAY_OUT": str(record_path),
+                    "KEEL_REPLAY_TICKET": str(entry.ticket),
+                }
+                try:
+                    done = subprocess.run(
+                        list(design.command), cwd=base_dir, env=environment, capture_output=True, text=True
+                    )
+                except OSError as error:
+                    return failed(f"command could not start: {error}")
+        except CheckoutError as error:
+            return failed(str(error))
     if done.returncode != 0:
         lines = done.stderr.strip().splitlines()
         return failed(f"command exited {done.returncode}" + (f": {lines[-1]}" if lines else ""))
