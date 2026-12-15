@@ -47,7 +47,7 @@ import ticket_sections
 
 TICKET_REF = re.compile(r"\b(?:closes|part of)\s+#(\d+)\b", re.IGNORECASE | re.ASCII)
 BRANCH = re.compile(r"(?P<type>[^/]+)/(?P<number>\d+)-(?P<slug>.+)", re.ASCII)
-SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*", re.ASCII)
+SLUG = re.compile(r"[a-z0-9-]+", re.ASCII)
 DIFF_HEADER = re.compile(r"diff --git a/(.+) b/\1")
 CONFIG_FILE = ".claude/keel.toml"
 
@@ -231,7 +231,7 @@ def names_in(text, regex):
 def changed_lines(text):
     """Yield (file, line) for each added or removed line of a zero-context unified diff."""
     path, in_hunk = None, False
-    for line in text.splitlines():
+    for line in text.split("\n"):
         header = DIFF_HEADER.fullmatch(line)
         if header:
             path, in_hunk = header.group(1), False
@@ -363,12 +363,10 @@ def read_ticket(path):
 
 def git_output(repo_dir, *args):
     """Run git in repo_dir and return its standard output."""
-    result = subprocess.run(
-        ["git", "-C", repo_dir, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
-    )
+    result = subprocess.run(["git", "-C", repo_dir, *args], capture_output=True, check=False)
     if result.returncode != 0:
-        raise InputError(f"git command failed: {result.stderr.strip()}")
-    return result.stdout
+        raise InputError(f"git command failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    return result.stdout.decode("utf-8", "replace")
 
 
 def read_diff(repo_dir, base, head, base_tests=None, head_tests=None):
