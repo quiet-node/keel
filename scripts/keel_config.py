@@ -122,7 +122,7 @@ def validate_scalar(value, schema, label):
         if pattern and not re.fullmatch(pattern, value):
             errors.append(f"{label}: {value!r} does not match {pattern}")
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        if not math.isfinite(value):
+        if isinstance(value, float) and not math.isfinite(value):
             return [f"{label}: expected a finite number, got {value}"]
         if "minimum" in schema and value < schema["minimum"]:
             errors.append(f"{label}: expected at least {schema['minimum']}, got {value}")
@@ -155,7 +155,7 @@ def load_file(path):
         config = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except OSError as error:
         raise ConfigError(f"{path}: cannot read: {error.strerror}") from error
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+    except ValueError as error:
         raise ConfigError(f"{path}: invalid TOML: {error}") from error
     except RecursionError as error:
         raise ConfigError(f"{path}: invalid TOML: nested too deeply") from error
