@@ -375,6 +375,31 @@ class RoundTest(PanelTest):
         cfg = config(review={**config()["review"], "round_cap": 1})
         self.assertEqual(plan(["src/a.rs"], cfg, comments=[marker_comment(1, HEAD_A)])["round"], 2)
 
+    def test_no_round_after_split_or_redesign(self):
+        split = marker_comment(3, HEAD_C)
+        split["body"] += "\n### Result\n\n**Split or redesign.**\n"
+        comments = [marker_comment(1, HEAD_A), marker_comment(2, HEAD_B), split]
+        self.assert_error(
+            2,
+            "round 3 recorded split or redesign: run no further round; split or redesign the pull request",
+            lambda: plan(["src/a.rs"], comments=comments),
+        )
+        lock_format = marker_comment(3, HEAD_C)
+        lock_format["body"] += "\n**Result: Split or redesign.**\n"
+        self.assert_error(
+            2,
+            "round 3 recorded split or redesign: run no further round; split or redesign the pull request",
+            lambda: plan(["src/a.rs"], comments=[marker_comment(1, HEAD_A), lock_format]),
+        )
+
+    def test_quoted_split_result_from_a_stranger_does_not_stop_rounds(self):
+        stranger = marker_comment(2, HEAD_B, login="stranger")
+        stranger["body"] += "\n**Split or redesign.**\n"
+        clean = marker_comment(3, HEAD_C)
+        clean["body"] += "\n### Result\n\n**Clean.**\n\n> **Split or redesign.**\n"
+        result = plan(["src/a.rs"], comments=[marker_comment(1, HEAD_A), stranger, marker_comment(2, HEAD_B), clean])
+        self.assertEqual(result["round"], 4)
+
     def test_owner_login_ignores_case(self):
         cfg = config(project={"owners": ["Quiet-Node"]})
         comments = [marker_comment(n, HEAD_A, login="quiet-node") for n in (1, 2)]
