@@ -231,7 +231,7 @@ def names_in(text, regex):
 def changed_lines(text):
     """Yield (file, line) for each added or removed line of a zero-context unified diff."""
     path, in_hunk = None, False
-    for line in text.splitlines():
+    for line in text.split("\n"):
         header = DIFF_HEADER.fullmatch(line)
         if header:
             path, in_hunk = header.group(1), False
@@ -363,12 +363,10 @@ def read_ticket(path):
 
 def git_output(repo_dir, *args):
     """Run git in repo_dir and return its standard output."""
-    result = subprocess.run(
-        ["git", "-C", repo_dir, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
-    )
+    result = subprocess.run(["git", "-C", repo_dir, *args], capture_output=True, check=False)
     if result.returncode != 0:
-        raise InputError(f"git command failed: {result.stderr.strip()}")
-    return result.stdout
+        raise InputError(f"git command failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    return result.stdout.decode("utf-8", "replace")
 
 
 def read_diff(repo_dir, base, head, base_tests=None, head_tests=None):
