@@ -144,7 +144,7 @@ class PromptTest(unittest.TestCase):
             "Report each criterion that lacks a code location or a named test as a claim",
             "loops nested over all rows",
             "reads of a whole table",
-            "In rounds 2 and 3, keep only those on lines this round's scope covers.",
+            "From round 2 on, keep only those on lines this round's scope covers.",
         ):
             with self.subTest(prompt="reader", phrase=phrase):
                 self.assertIn(phrase, reader)
