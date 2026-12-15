@@ -2,7 +2,7 @@
 name: config
 description: Print the resolved .claude/keel.toml of the current project, or the checker's error.
 disable-model-invocation: true
-allowed-tools: Bash(python3 *check_config.py *)
+allowed-tools: Bash(python3 *check_config.py* *)
 ---
 
 Run this command with the Bash tool. Run nothing else.
