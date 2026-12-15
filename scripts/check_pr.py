@@ -66,7 +66,10 @@ class Skip:
 
 @dataclass
 class Diff:
-    """What a pull request changes between base and head, and the test lists at both."""
+    """What a pull request changes between base and head, and the test lists at both.
+
+    links holds each changed path that is a symbolic link at base or at head.
+    """
 
     repo_dir: str
     base: str
@@ -76,6 +79,7 @@ class Diff:
     text: str
     base_tests: str | None = None
     head_tests: str | None = None
+    links: frozenset = frozenset()
 
 
 def ticket_numbers(body):
@@ -201,12 +205,19 @@ def run_harness_command(change, command):
 
 
 def harness_problems(change, config, config_path=CONFIG_FILE):
-    """Return why the pull request mixes harness paths with other paths; config_path is always harness."""
+    """Return why the pull request mixes harness paths with other paths.
+
+    config_path, in any case, and every symbolic link are always harness paths.
+    """
     settings = config.get("paths", {})
     command = settings.get("harness_check_command")
     patterns = [] if command else settings.get("harness", [])
-    config_file = posixpath.normpath(config_path)
-    harness = [path for path in change.paths if path == config_file or keel_config.matches(path, patterns)]
+    config_file = keel_config.fold(posixpath.normpath(config_path))
+    harness = [
+        path
+        for path in change.paths
+        if keel_config.fold(path) == config_file or path in change.links or keel_config.matches(path, patterns)
+    ]
     other = [path for path in change.paths if path not in harness]
     problems = run_harness_command(change, command) if command else []
     if harness and other:
@@ -385,16 +396,19 @@ def git_output(repo_dir, *args):
 
 
 def read_diff(repo_dir, base, head, base_tests=None, head_tests=None):
-    """Read from git what the pull request changes: base...head, renames not followed."""
+    """Read from git what the pull request changes: base...head, renames not followed, symbolic links marked."""
     for rev in (base, head):
         if rev.startswith("-"):
             raise InputError(f"{rev}: not a git revision")
     span = f"{base}...{head}"
     options = ["--no-renames", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
     added = parse_numstat(git_output(repo_dir, "diff", *options, "--numstat", "-z", span))
-    names = git_output(repo_dir, "diff", *options, "--name-only", "-z", span)
+    try:
+        paths, links = keel_config.read_raw_diff(git_output(repo_dir, "diff", *options, "--raw", "-z", span))
+    except ValueError as error:
+        raise InputError(f"git diff --raw: {error}") from error
     text = git_output(repo_dir, "-c", "core.quotepath=off", "diff", *options, "-U0", span)
-    return Diff(repo_dir, base, head, added, [path for path in names.split("\0") if path], text, base_tests, head_tests)
+    return Diff(repo_dir, base, head, added, paths, text, base_tests, head_tests, frozenset(links))
 
 
 def parse_args(argv):

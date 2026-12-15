@@ -97,12 +97,13 @@ def flatten(groups):
     return [glob for globs in groups.values() for glob in globs]
 
 
-def classes_of(config, paths, ticket):
+def classes_of(config, paths, ticket, harness=frozenset()):
     """Return the classes of a change from its paths and its ticket.
 
-    Each path takes the class of the first list that names it: harness (rules,
-    always including .claude/keel.toml), then tests (code), then docs; any
-    other path is code. A path under
+    Each path in harness (the harness check's printed paths and the symbolic
+    links) is rules. Every other path takes the class of the first list that
+    names it: harness globs (rules, always including .claude/keel.toml), then
+    tests (code), then docs; any other path is code. A path under
     paths.test_first, or a ticket whose Test first section starts with Yes,
     adds test-first.
     """
@@ -114,6 +115,9 @@ def classes_of(config, paths, ticket):
     )
     found = set()
     for path in paths:
+        if path in harness:
+            found.add("rules")
+            continue
         found.add(next((name for listed, name in ordered if matches(path, listed)), "code"))
     test_first_globs = flatten(globs.get("test_first", {}))
     if any(matches(path, test_first_globs) for path in paths):
@@ -170,17 +174,22 @@ def round_of(comments, owners, cap):
     return len(heads) + 1, heads[-1] if heads else None
 
 
-def build_plan(config, paths, ticket, security, comments, harness_exit=None, harness_printed=None):
+def build_plan(config, paths, ticket, security, comments, harness_exit=None, harness_printed=None, links=frozenset()):
     """Return the plan of one review round as a JSON-ready dict.
 
     harness_exit is the exit code of paths.harness_check_command, and
-    harness_printed whether it printed anything; when that command is set its
+    harness_printed the paths it printed; when that command is set its
     verdict, not path matching, decides whether the change touches a harness
-    path, so a rename or a path the globs miss never passes as code.
+    path, so a rename or a path the globs miss never passes as code, and each
+    printed path is classed as harness alone. links are the changed paths that
+    are symbolic links, which are always harness paths.
     """
     harness_rules, rules_reason = False, None
+    harness = set(links)
     if config.get("paths", {}).get("harness_check_command"):
         harness_rules, rules_reason = harness_verdict(harness_exit, harness_printed)
+        if harness_exit != 2:
+            harness.update(harness_printed)
     paths = [path for path in paths if path]
     if not paths:
         raise PanelError(2, "no changed paths")
@@ -191,7 +200,7 @@ def build_plan(config, paths, ticket, security, comments, harness_exit=None, har
     number, since = round_of(
         comments, config.get("project", {}).get("owners", []), review.get("round_cap", 3)
     )
-    classes = classes_of(config, paths, ticket)
+    classes = classes_of(config, paths, ticket, harness)
     if harness_rules:
         classes.add("rules")
     risky = any(matches(path, flatten(config.get("paths", {}).get("risky", {}))) for path in paths)
@@ -234,7 +243,8 @@ def harness_verdict(harness_exit, harness_printed):
     """Return whether the harness check adds the rules panel, and why when it fails closed.
 
     The check exits 0 (harness paths only, or none), 1 (mixed), or 2 (could
-    not run), and prints every changed harness path. A printed path means the
+    not run), and prints every changed harness path, given here as a list. A
+    printed path means the
     change touches the harness. A run that failed, or a mixed change with no
     path printed, may hide a harness path, so the round fails closed and
     reviews it as one; what a failed run printed is never read.
@@ -289,15 +299,22 @@ def read_text(path, newline=None):
 
 
 def read_paths(path):
-    """Return the NUL-separated paths of a file, every other character kept.
+    """Return (paths, links) of a `git diff -z --raw --no-renames` file, every character of a path kept.
 
-    A non-empty file with no NUL was written one path per line, which would
-    read as a single path, so it is an error rather than a wrong class.
+    A file in any other form, such as a plain path list, carries no file
+    modes, so it is an error rather than a plan that misses a symbolic link.
     """
-    text = read_text(path, newline="")
-    if text and "\0" not in text:
-        raise PanelError(2, f"{path}: expected NUL-separated paths, as `git diff -z` prints them")
-    return [item for item in text.split("\0") if item]
+    import keel_config
+
+    try:
+        return keel_config.read_raw_diff(read_text(path, newline=""))
+    except ValueError as error:
+        raise PanelError(2, f"{path}: expected `git diff -z --raw --no-renames` output: {error}") from error
+
+
+def read_printed(path):
+    """Return the NUL-separated paths the harness check printed, every other character kept."""
+    return [item for item in read_text(path, newline="").split("\0") if item]
 
 
 def main(argv=None):
@@ -305,7 +322,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Plan one round of Keel review.")
     parser.add_argument("--config", required=True, help="path of the project's keel.toml")
     parser.add_argument(
-        "--paths-file", required=True, help="changed paths, NUL-separated, as `git diff -z --no-renames --name-only` prints them"
+        "--paths-file", required=True, help="changed paths and their file modes, as `git diff -z --raw --no-renames` prints them"
     )
     parser.add_argument(
         "--harness-paths-file",
@@ -329,10 +346,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
-        paths = read_paths(args.paths_file)
+        paths, links = read_paths(args.paths_file)
         harness_printed = None
         if args.harness_paths_file and args.harness_exit != 2:
-            harness_printed = bool(read_text(args.harness_paths_file, newline=""))
+            harness_printed = read_printed(args.harness_paths_file)
         ticket = read_text(args.ticket_file) if args.ticket_file else None
         comments = []
         if args.comments_file:
@@ -340,7 +357,7 @@ def main(argv=None):
                 comments = json.loads(read_text(args.comments_file))["comments"]
             except (ValueError, KeyError, TypeError) as error:
                 raise PanelError(2, f"{args.comments_file}: expected {{\"comments\": [...]}}") from error
-        plan = build_plan(config, paths, ticket, args.security, comments, args.harness_exit, harness_printed)
+        plan = build_plan(config, paths, ticket, args.security, comments, args.harness_exit, harness_printed, links)
     except PanelError as error:
         print(error, file=sys.stderr)
         return error.code

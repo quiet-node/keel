@@ -1,6 +1,7 @@
 """Load and validate a project's .claude/keel.toml, and match paths against its globs.
 
-This is the API Keel's skills and checks import: load(), matches(), ConfigError.
+This is the API Keel's skills and checks import: load(), matches(), fold(),
+read_raw_diff(), ConfigError.
 The schema keywords used by schema/keel.schema.json are interpreted here with
 the standard library only. Python 3.13 or later (PurePosixPath.full_match).
 """
@@ -9,9 +10,14 @@ import json
 import math
 import re
 import tomllib
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema" / "keel.schema.json"
+
+# One record of `git diff --raw` without renames: modes, object names, and a one-letter status.
+RAW_RECORD = re.compile(r":(?P<old>[0-7]{6}) (?P<new>[0-7]{6}) [0-9a-f]+\.{0,3} [0-9a-f]+\.{0,3} [ADMTUX]")
+SYMLINK_MODE = "120000"
 
 
 def type_name(value):
@@ -175,15 +181,46 @@ def load(project_dir):
     return load_file(Path(project_dir) / ".claude" / "keel.toml")
 
 
+def fold(text):
+    """Return text in its canonical caseless form (Unicode D145), so names a file system treats as one compare equal."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+
+
 def matches(path, patterns):
     """Tell whether the POSIX path matches any glob; ** matches any depth.
 
-    A pattern ending in / names a folder and everything below it.
+    A pattern ending in / names a folder and everything below it. A path also
+    matches when path and pattern match in folded form, because a
+    case-insensitive file system opens claude.md as CLAUDE.md; folding only
+    adds matches, since it can turn one character into two.
     """
     if isinstance(patterns, str):
         raise TypeError("patterns must be a list of globs, not one string")
-    posix = PurePosixPath(path)
-    return any(
-        posix.full_match(pattern + "**" if pattern.endswith("/") else pattern)
-        for pattern in patterns
-    )
+    posix, folded = PurePosixPath(path), PurePosixPath(fold(path))
+    globs = [pattern + "**" if pattern.endswith("/") else pattern for pattern in patterns]
+    return any(posix.full_match(glob) or folded.full_match(fold(glob)) for glob in globs)
+
+
+def read_raw_diff(raw):
+    """Return (paths, links) from `git diff -z --raw --no-renames` output.
+
+    paths lists every changed path in order; links holds each path that is a
+    symbolic link (mode 120000) at the base or at the head. Raise ValueError
+    on any record that is not a raw record of one path, so a list without
+    file modes is never read as one with no symbolic link.
+    """
+    fields = raw.split("\0")
+    if fields[-1]:
+        raise ValueError("expected each record to end with NUL")
+    fields.pop()
+    if len(fields) % 2:
+        raise ValueError("expected a record line and a path for each change")
+    paths, links = [], set()
+    for meta, path in zip(fields[::2], fields[1::2]):
+        found = RAW_RECORD.fullmatch(meta)
+        if found is None or not path:
+            raise ValueError(f"not a raw record of one path: {meta!r}")
+        paths.append(path)
+        if SYMLINK_MODE in found.group("old", "new"):
+            links.add(path)
+    return paths, links

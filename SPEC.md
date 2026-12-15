@@ -164,7 +164,8 @@ CI fails the pull request when any of these fails. [Owner 2026-12-15]
 Further rules for CI:
 
 - CI reads `keel.toml` and the project check scripts from the base commit, never from the pull request, so a pull request cannot change the test it is judged by. [Spec, following Bagang classes.md and ci.yml, which run the harness check as the base commit has it]
-- `.claude/keel.toml` is always a harness path, whatever `keel.toml` lists. [Spec]
+- `.claude/keel.toml` is always a harness path, in any case, whatever `keel.toml` lists. [Spec]
+- A symbolic link (git mode `120000`) at the base or the head is always a harness path, whatever `keel.toml` lists and whatever the harness check command answers, because a link such as `docs/x.md -> ../.claude/settings.json` escapes every glob. [CTO 2026-12-15]
 - The council's size rule (500 lines needs a "Size:" line, 1000 lines fails CI, with mechanical and coupling exceptions) is replaced by the owner's single limit. [K3 5/5, superseded by Owner 2026-12-15; confirmed CTO 2026-12-15]
 - CI runs Keel's reusable workflows, which the project calls pinned by full commit hash (section 9). [CTO 2026-12-15]
 
@@ -418,15 +419,15 @@ Everything that differs between projects. Keel reads nothing project-specific fr
 | `benchmarks` | Benchmark command, gate percent, whether the gate is required yet. |
 | `review` | Models per agent and class, lens texts, breaker invariants, round cap. |
 
-Paths are glob patterns. `**` matches any depth. A pattern ending in `/` names a folder and everything below it. A file is matched by the first list that names it. [Spec]
+Paths are glob patterns. `**` matches any depth. A pattern ending in `/` names a folder and everything below it. A file is matched by the first list that names it. [Spec] Matching ignores case: a path also matches when path and pattern match in Unicode canonical caseless form, because a case-insensitive file system opens `claude.md` as `CLAUDE.md`. [CTO 2026-12-15]
 
-The harness check command, `paths.harness_check_command`, runs as `<command> {base} {head}` with both hashes filled in. It prints every changed harness path on stdout, each followed by a NUL, then exits 0 when the change touches harness paths only or none, 1 when it mixes harness and other paths, and 2 when it could not run. The command is project config read from the base commit, so it is trusted. The pull request check uses the exit code. The review panel uses the command's verdict, not path matching. On exit 0 or 1 with any output, it adds the rules panel. On exit 0 with no output, it adds nothing. On exit 2, or exit 1 with no output, it fails closed: it adds the rules panel and records why in its plan. On exit 2 it never reads the output. [CTO 2026-12-15]
+The harness check command, `paths.harness_check_command`, runs as `<command> {base} {head}` with both hashes filled in. It prints every changed harness path on stdout, each followed by a NUL, then exits 0 when the change touches harness paths only or none, 1 when it mixes harness and other paths, and 2 when it could not run. The command is project config read from the base commit, so it is trusted. The pull request check uses the exit code. The review panel uses the command's verdict, not path matching. On exit 0 or 1 with any output, it adds the rules panel and classes each printed path as harness only. On exit 0 with no output, it adds nothing; a symbolic link or the config file still adds the rules panel (section 4.2). On exit 2, or exit 1 with no output, it fails closed: it adds the rules panel and records why in its plan. On exit 2 it never reads the output. [CTO 2026-12-15]
 
 The file is TOML, read with Python's standard `tomllib`, because the standard library has no YAML parser and Keel takes no third-party package. [CTO 2026-12-15] TOML has no null, so a value the project has not decided is a key left out of the file. [Spec]
 
 `schema/keel.schema.json` defines every key above, with its type. Only `version` and `project` (with `repo`, `default_branch`, and `owners`) are required; a skill that needs another section reports its absence. A key the schema does not name is an error. `scripts/check_config.py <path>` checks a file against the schema: it exits 0 when the file is valid, and exits 1 and names each bad key and its problem when it is not. [Spec]
 
-Keel's skills and checks read the config through `scripts/keel_config.py` (Python 3.13 or later, standard library only): `load(project_dir)` returns the validated `<project_dir>/.claude/keel.toml` as a dict, or raises `ConfigError` with one `key: problem` line per problem; `matches(path, patterns)` tells whether a POSIX path matches any glob, with `**` matching any depth (`PurePosixPath.full_match`). `check_config.py` is a thin command line over the same code. [CTO 2026-12-15]
+Keel's skills and checks read the config through `scripts/keel_config.py` (Python 3.13 or later, standard library only): `load(project_dir)` returns the validated `<project_dir>/.claude/keel.toml` as a dict, or raises `ConfigError` with one `key: problem` line per problem; `matches(path, patterns)` tells whether a POSIX path matches any glob, ignoring case, with `**` matching any depth (`PurePosixPath.full_match`). `check_config.py` is a thin command line over the same code. [CTO 2026-12-15]
 
 ### 8.2 Bagang example
 
@@ -527,7 +528,7 @@ harness = [                                  # ADR-0021 d.15
   "docs/decisions/0027-pull-request-review.md",
 ]
 # A glob list cannot express the [lints] and [profile.*] split of Cargo.toml,
-# case-insensitive names, or symbolic links, so Bagang keeps its own check.
+# so Bagang keeps its own check.
 harness_check_command = "python3 .github/scripts/harness_paths.py {base} {head}"
 tests = ["src/**/tests.rs", "src/**/tests/**", "tests/**"]
 docs = ["**/*.md"]                           # harness wins over docs, so CLAUDE.md is harness
