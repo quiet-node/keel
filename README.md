@@ -6,7 +6,6 @@ Keel is a Claude Code plugin that gives an agent-built repository one consistent
 - `/keel:pr-check`: CI checks that keep each pull request to one ticket, one focus, and a sane size.
 - `/keel:review`: prove-it review, where a finding counts only when a run proves it.
 - `/keel:commit`: Conventional Commits 1.0.0 titles with a sign-off.
-- `/keel:setup`: copies Keel's CI files into a project at the pinned Keel version.
 - `/keel:config`: prints the project's resolved `.claude/keel.toml`, or names each bad key.
 
 Each project keeps its own values (invariants, risky paths, commands, size limit, models) in `.claude/keel.toml`.
@@ -65,6 +64,8 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
 
 3. Add the project's values as `.claude/keel.toml` (SPEC section 8; the schema is `schema/keel.schema.json`), then run `/keel:config`. It prints the resolved config, or the checker's error naming each bad key.
 
+4. Add the CI callers from `examples/callers`. A project that adopts Keel splits these steps across two pull requests, as the next section says.
+
 The commit `<keel-sha>` holds a `.claude-plugin/marketplace.json` that pins the plugin by its own full `sha`, so one project pin fixes every Keel file. To move the pin, change `ref` in `.claude/settings.json`, then run:
 
 ```bash
@@ -73,6 +74,17 @@ claude plugin update keel@keel --scope project
 ```
 
 Cloud sessions skip `extraKnownMarketplaces`; SPEC section 9 covers them.
+
+### Adopting Keel in a project
+
+CI reads `keel.toml` from the base commit, never from the pull request (SPEC section 4.2), so the pull request that adds `keel.toml` cannot pass Keel's own check. Adopt Keel in two pull requests:
+
+1. Pull request 1: the `.claude/settings.json` pin of step 1, the `.claude/keel.toml` of step 3 with `branches.grandfathered` listing every branch open at adoption, and the project's rules files. It is a harness change; it merges before Keel's CI runs in the project, and it is reviewed by hand, since `/keel:review` reads `keel.toml` from the default branch.
+2. Pull request 2, after pull request 1 merges: the CI callers (SPEC section 9). Copy each workflow in `examples/callers` to `.github/workflows/`, and `examples/callers/keel-prepare/` to `.github/actions/keel-prepare/` with its `steps` set to install the project's toolchain. Replace the zeros with `<keel-sha>`, and make the jobs of `keel-pr-check.yml` required checks on the default branch. `keel-ticket-check.yml` runs on issues, never on a pull request, so it is not a required check.
+
+Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is in `commits.types`, such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
+
+Each pull request open at adoption gets a Keel round 1 that reviews the whole change. Rounds run under the project's earlier review process do not count toward Keel's round number. A pull request that the earlier process sent to split or redesign is split or redesigned before any Keel round.
 
 ## Development
 
