@@ -11,7 +11,6 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
-sys.path.append(str(HERE / "stubs"))  # test-only keel_config until the real one is present
 
 import check_issue_body  # noqa: E402
 import ticket_sections  # noqa: E402
@@ -39,10 +38,10 @@ def make_body(ticket_type="feature", drop=(), blank=(), heading="##", newline="\
 
 
 def run_main(*argv, config=CONFIG):
-    """Run main in process with load patched; return (exit code, stdout, load mock)."""
+    """Run main in process with load_file patched; return (exit code, stdout, load mock)."""
     out = io.StringIO()
     with (
-        mock.patch.object(check_issue_body.keel_config, "load", return_value=config) as load,
+        mock.patch.object(check_issue_body.keel_config, "load_file", return_value=config) as load,
         contextlib.redirect_stdout(out),
     ):
         code = check_issue_body.main(list(argv))
@@ -133,22 +132,17 @@ class BodyTest(FileCase):
             ),
         )
 
-    def test_config_is_loaded_from_the_project_dir_of_the_config_path(self):
-        _, _, load = self.check(make_body())
-        load.assert_called_once_with(Path("/proj"))
-
-    def test_config_path_outside_dot_claude_is_an_error(self):
+    def test_config_is_loaded_from_the_config_path(self):
         path = self.write("body.md", make_body())
-        with contextlib.redirect_stderr(io.StringIO()):
-            code, out, _ = run_main("--body-file", path, "--config", "/proj/other.toml")
-        self.assertEqual((code, out), (2, ""))
+        _, _, load = run_main("--body-file", path, "--config", "/x/custom.toml")
+        load.assert_called_once_with("/x/custom.toml")
 
     def test_config_error_exits_2(self):
         path = self.write("body.md", make_body())
         error = check_issue_body.keel_config.ConfigError("bad config")
         err = io.StringIO()
         with (
-            mock.patch.object(check_issue_body.keel_config, "load", side_effect=error),
+            mock.patch.object(check_issue_body.keel_config, "load_file", side_effect=error),
             contextlib.redirect_stderr(err),
         ):
             code = check_issue_body.main(["--body-file", path, "--config", CONFIG_PATH])

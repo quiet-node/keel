@@ -12,7 +12,7 @@ Event mode:  check_issue_body.py --event-path E --config C
     action: a bad body without the label adds it, a good body with the label removes it, and an
     unknown type counts as a bad body. Exit 0 whatever the body, so a caller can apply the answer.
 
-C is the project's <project>/.claude/keel.toml; the config comes from keel_config.load. Exit 2
+C is the path of the project's keel.toml; the config comes from keel_config.load_file. Exit 2
 means a usage or config error. Python 3 standard library only.
 """
 
@@ -23,14 +23,6 @@ from pathlib import Path
 
 import keel_config
 import ticket_sections
-
-
-def project_dir(config_path):
-    """Return the project directory of a <project>/.claude/keel.toml path."""
-    path = Path(config_path)
-    if path.name != "keel.toml" or path.parent.name != ".claude":
-        raise keel_config.ConfigError(f"{config_path}: expected <project>/.claude/keel.toml")
-    return path.parent.parent
 
 
 def problems(body, config):
@@ -64,10 +56,10 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--body-file", help="file holding the ticket body")
     source.add_argument("--event-path", help="file holding the GitHub issues event JSON")
-    parser.add_argument("--config", required=True, help="path of the project's .claude/keel.toml")
+    parser.add_argument("--config", required=True, help="path of the project's keel.toml")
     args = parser.parse_args(argv)
     try:
-        config = keel_config.load(project_dir(args.config))
+        config = keel_config.load_file(args.config)
     except keel_config.ConfigError as err:
         print(f"config error: {err}", file=sys.stderr)
         return 2
