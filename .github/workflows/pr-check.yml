@@ -180,14 +180,16 @@ jobs:
           if number=$(python3 keel/scripts/check_pr.py --ticket-number --event-path "$GITHUB_EVENT_PATH"); then
             gh api "repos/${GITHUB_REPOSITORY}/issues/${number}" > "$RUNNER_TEMP/ticket.json" || rm -f "$RUNNER_TEMP/ticket.json"
           fi
-      - name: List the tests at base
+      - name: List the tests at the merge base
         run: |
           python3 keel/scripts/check_config.py --json "base/$CONFIG_PATH" > "$RUNNER_TEMP/config.json"
           test_list=$(jq -er '.commands.test_list' "$RUNNER_TEMP/config.json") || {
             echo "commands.test_list is not set in $CONFIG_PATH" >&2
             exit 1
           }
-          (cd base && bash -c "$test_list") > "$RUNNER_TEMP/base-tests"
+          merge_base=$(git -C base merge-base "$BASE_SHA" "$HEAD_SHA")
+          git -C base worktree add --detach "$RUNNER_TEMP/merge-base-tree" "$merge_base"
+          (cd "$RUNNER_TEMP/merge-base-tree" && bash -c "$test_list") > "$RUNNER_TEMP/base-tests"
       - name: Download the head test list
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
