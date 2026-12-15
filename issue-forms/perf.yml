@@ -1,0 +1,54 @@
+name: Perf
+description: A speed or memory change with a benchmark
+body:
+  - type: textarea
+    attributes:
+      label: Type
+      value: perf
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Goal
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Benchmark
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Before and after
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Why
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Acceptance criteria
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Must not break
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Test first
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Out of scope
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Size estimate
+    validations:
+      required: true
