@@ -15,8 +15,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-# Stand-in for modules of open pull requests; the real module in scripts/ wins once it exists.
-sys.path.append(str(ROOT / "tests" / "stand_ins"))
 
 import check_commit_title  # noqa: E402
 import check_pr  # noqa: E402
@@ -331,10 +329,9 @@ class OutputTest(TempDirCase):
 
     def test_script_runs_from_the_command_line(self):
         repo = self.repo_with_config()
-        env = {**os.environ, "PYTHONPATH": str(ROOT / "tests" / "stand_ins")}
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "check_pr.py"), "--repo-dir", str(repo), *self.inputs()],
-            capture_output=True, text=True, env=env, check=False,
+            capture_output=True, text=True, check=False,
         )  # fmt: skip
         self.assertEqual((result.returncode, result.stdout), (0, "PASS ticket-ref\nPASS branch\nPASS title\n"))
 
