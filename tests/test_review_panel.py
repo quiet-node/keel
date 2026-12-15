@@ -137,6 +137,13 @@ class ClassTest(StandIns):
     def test_test_paths_are_code(self):
         self.assertEqual(review_panel.classes_of(config(), ["tests/a.rs"], None), {"code"})
 
+    def test_harness_beats_tests(self):
+        cfg = config(paths={"tests": ["tests/**", ".github/**"]})
+        self.assertEqual(review_panel.classes_of(cfg, [".github/workflows/ci.yml"], None), {"rules"})
+
+    def test_tests_beat_docs(self):
+        self.assertEqual(review_panel.classes_of(config(), ["tests/README.md"], None), {"code"})
+
     def test_test_first_by_path(self):
         self.assertEqual(
             review_panel.classes_of(config(), ["src/money.rs"], None), {"code", "test-first"}
@@ -238,6 +245,7 @@ class ModelTest(StandIns):
         self.assertEqual(seat(plan(["src/keys.rs"], cfg), "reader")["model"], "opus")
         self.assertEqual(seat(plan(["src/money.rs"], cfg), "reader")["model"], "opus")
         self.assertEqual(seat(plan(["src/keys.rs"], cfg), "breaker")["model"], "opus")
+        self.assertEqual(seat(plan(["src/a.rs", "src/keys.rs"], cfg), "reader")["model"], "opus")
 
     def test_correctness_model_by_class(self):
         self.assertEqual(seat(plan(["src/a.rs"]), "correctness")["model"], "sonnet")
@@ -253,6 +261,13 @@ class ModelTest(StandIns):
     def test_missing_model_is_an_error(self):
         models = dict(config()["review"]["models"])
         del models["records"]
+        cfg = config(review={**config()["review"], "models": models})
+        self.assert_error(
+            2, "no model configured for seat 'records'", lambda: plan(["README.md"], cfg)
+        )
+
+    def test_empty_model_is_an_error(self):
+        models = {**config()["review"]["models"], "records": ""}
         cfg = config(review={**config()["review"], "models": models})
         self.assert_error(
             2, "no model configured for seat 'records'", lambda: plan(["README.md"], cfg)
@@ -274,6 +289,7 @@ class ModelTest(StandIns):
 class SecurityTest(StandIns):
     def test_risky_path(self):
         self.assertEqual(plan(["src/keys.rs"])["security_review"], {"model": "opus"})
+        self.assertEqual(plan(["src/a.rs", "src/keys.rs"])["security_review"], {"model": "opus"})
 
     def test_marked_sensitive(self):
         self.assertEqual(plan(["src/a.rs"], security="yes")["security_review"], {"model": "opus"})
@@ -345,6 +361,15 @@ class RoundTest(StandIns):
         result = plan(["src/a.rs"], comments=[marker_comment(1, HEAD_A, login="stranger")])
         self.assertEqual(result["round"], 1)
 
+    def test_no_owners_is_an_error(self):
+        cfg = config()
+        cfg["project"]["owners"] = []
+        self.assert_error(
+            2,
+            "project.owners: required to count round markers",
+            lambda: plan(["src/a.rs"], cfg, comments=[marker_comment(1, HEAD_A)]),
+        )
+
     def test_marker_not_on_first_line_is_ignored(self):
         quoted = {"author": {"login": "owner"}, "body": "> " + marker_comment(1, HEAD_A)["body"]}
         self.assertEqual(plan(["src/a.rs"], comments=[quoted])["round"], 1)
@@ -370,6 +395,9 @@ class PlanOutputTest(StandIns):
         )
         self.assertNotIn("lens_text", seat(result, "correctness"))
         self.assertIn("claims", seat(result, "verifier")["inputs"])
+        self.assertIn("invariants", seat(result, "invariants_lens")["inputs"])
+        for item in result["seats"]:
+            self.assertIn("single_source_rules", item["inputs"])
 
     def test_invariants_seat_needs_lens_text(self):
         cfg = config()

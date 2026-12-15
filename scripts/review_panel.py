@@ -50,8 +50,8 @@ CLASS_ORDER = ("docs", "code", "test-first", "rules")
 VERIFIER_MODEL = "opus"
 SECURITY_MODEL = "opus"
 
-REVIEWER_INPUTS = ["diff", "ticket", "records"]
-VERIFIER_INPUTS = ["diff", "ticket", "records", "invariants", "claims"]
+REVIEWER_INPUTS = ["diff", "ticket", "records", "single_source_rules"]
+VERIFIER_INPUTS = ["diff", "ticket", "records", "single_source_rules", "invariants", "claims"]
 
 # SPEC 4.2: the project's Keel config is a harness path whatever paths.harness lists.
 ALWAYS_HARNESS = [".claude/keel.toml"]
@@ -148,8 +148,11 @@ def round_of(comments, owners, cap):
     """Return the round number and the head of the last round, if any.
 
     Only a comment by an owner whose first line is the round marker counts,
-    so a quoted or planted marker never moves the round.
+    so a quoted or planted marker never moves the round. With no owners no
+    marker could count, so that is an error rather than a silent round 1.
     """
+    if comments and not owners:
+        raise PanelError(2, "project.owners: required to count round markers")
     heads = []
     for comment in comments:
         if comment.get("author", {}).get("login") not in owners:
@@ -218,6 +221,8 @@ def seat_entry(name, model, inputs):
 def reviewer_inputs(name, config):
     """Return what a reviewer seat is given besides its prompt."""
     inputs = list(REVIEWER_INPUTS)
+    if name == "invariants_lens":
+        inputs.append("invariants")
     if name == "breaker":
         inputs.append("breaker_invariants")
         if config.get("commands", {}).get("mutation"):
