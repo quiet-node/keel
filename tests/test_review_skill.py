@@ -250,6 +250,31 @@ class SkillTest(unittest.TestCase):
         )
         self.assertLessEqual(used, accepted)
 
+    def test_record_only_lists_every_code_review_seat(self):
+        record = step(body(), 8)
+        self.assertIn(
+            "for each planned seat whose prompt has the code-review step: every seat but the breaker and the verifier.",
+            record,
+        )
+        self.assertNotIn("`correctness` and `reader`", record)
+
+    def test_spec_every_lens_seat_runs_code_review(self):
+        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+        rules = spec[spec.index("### 6.1 Rules") : spec.index("### 6.2 Models")]
+        self.assertIn(
+            "- Every lens seat (records, gate weakening, correctness, tests and simplicity, invariants lens, and "
+            "the reader) runs `/code-review high <n>` as its first step. Its findings are candidates the verifier "
+            "runs, nothing more. The breaker, the security step, and the verifier do not run it. [CTO 2026-12-15]",
+            rules,
+        )
+        self.assertIn(
+            "- The reviewer that runs `/code-review high` also checks for loops nested over all rows and for reads "
+            "of a whole table.",
+            rules,
+        )
+        self.assertIn("- So every lens seat carries this checklist. [CTO 2026-12-15]", rules)
+        self.assertNotIn("the correctness reviewer carries this checklist", rules)
+
     def test_writing_rules(self):
         fields, text = split(SKILL)
         self.assertIsNone(BANNED.search(fields["description"] + text))

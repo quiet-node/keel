@@ -21,6 +21,9 @@ LENS_PROMPTS = (
 # Every reviewer seat shares the reviewer rules; the verifier does not.
 REVIEWER_PROMPTS = LENS_PROMPTS + ("reader", "breaker", "security")
 
+# Every lens seat runs /code-review first; the breaker, the security step, and the verifier do not.
+CODE_REVIEW_PROMPTS = LENS_PROMPTS + ("reader",)
+
 SHARED_BLOCK = re.compile(
     r"<!-- shared reviewer rules: start -->\n.*?<!-- shared reviewer rules: end -->", re.S
 )
@@ -97,18 +100,36 @@ class PromptTest(unittest.TestCase):
             self.assertEqual(len(found), 1, name)
         self.assertEqual(len({found[0] for found in blocks.values()}), 1)
 
-    def test_correctness_carries_the_performance_checklist(self):
-        for name in ("correctness", "reader"):
+    def test_every_code_review_seat_carries_the_performance_checklist(self):
+        checklists = set()
+        for name in REVIEWER_PROMPTS + ("verifier",):
             with self.subTest(prompt=name):
                 text = read(name)
-                self.assertIn("loops nested over all rows", text)
-                self.assertIn("reads of a whole table", text)
-        for name in REVIEWER_PROMPTS:
+                self.assertEqual("loops nested over all rows" in text, name in CODE_REVIEW_PROMPTS)
+                self.assertEqual("reads of a whole table" in text, name in CODE_REVIEW_PROMPTS)
+                if name in CODE_REVIEW_PROMPTS:
+                    start = text.index("### Performance checklist")
+                    checklists.add(text[start : text.index("<!-- shared reviewer rules: start -->")])
+        self.assertEqual(len(checklists), 1)
+
+    def test_every_lens_seat_runs_code_review(self):
+        for name in REVIEWER_PROMPTS + ("verifier",):
             with self.subTest(prompt=name):
-                self.assertEqual("code-review" in read(name), name in ("correctness", "reader"))
+                text = read(name)
+                self.assertEqual("code-review" in text, name in CODE_REVIEW_PROMPTS)
+                self.assertEqual("`high {n}`" in text, name in CODE_REVIEW_PROMPTS)
+
+    def test_code_review_step_is_one_text(self):
+        steps = set()
+        for name in CODE_REVIEW_PROMPTS:
+            text = read(name)
+            lens = text[text.index("## Your lens") : text.index("### Step 2")]
+            self.assertTrue(lens.startswith("## Your lens\n\n### Step 1\n\n"), name)
+            steps.add(lens)
+        self.assertEqual(len(steps), 1)
 
     def test_code_review_step_has_a_record_only_form(self):
-        for name in ("correctness", "reader"):
+        for name in CODE_REVIEW_PROMPTS:
             with self.subTest(prompt=name):
                 text = read(name)
                 step_one = text[text.index("### Step 1") : text.index("### Step 2")]
