@@ -50,11 +50,17 @@ def run_main(*argv, config=CONFIG):
 
 
 class FileCase(unittest.TestCase):
-    def write(self, name, text):
-        """Write text to a temp file and return its path."""
+    @classmethod
+    def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        path = Path(tmp.name) / name
+        cls.addClassCleanup(tmp.cleanup)
+        cls.tmp = Path(tmp.name)
+        cls.count = 0
+
+    def write(self, name, text):
+        """Write text to a fresh file in the class's temp dir and return its path."""
+        type(self).count += 1
+        path = self.tmp / f"{self.count}-{name}"
         path.write_bytes(text.encode("utf-8"))
         return str(path)
 
@@ -133,7 +139,8 @@ class BodyTest(FileCase):
 
     def test_config_path_outside_dot_claude_is_an_error(self):
         path = self.write("body.md", make_body())
-        code, out, _ = run_main("--body-file", path, "--config", "/proj/other.toml")
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, out, _ = run_main("--body-file", path, "--config", "/proj/other.toml")
         self.assertEqual((code, out), (2, ""))
 
     def test_config_error_exits_2(self):
