@@ -9,10 +9,15 @@ README = (ROOT / "README.md").read_text(encoding="utf-8")
 SPEC = (ROOT / "SPEC.md").read_text(encoding="utf-8")
 
 
-def section(text, heading):
-    """Return the text under a Markdown heading, up to the next heading of the same or a higher level."""
-    level = heading.split(" ", 1)[0]
-    found = re.search(rf"^{re.escape(heading)}\n(.*?)(?=^#{{1,{len(level)}}} |\Z)", text, re.S | re.M)
+def section(text, heading, deepest=None):
+    """Return the text under a Markdown heading, up to the next heading of the same or a higher level.
+
+    With deepest set, the text also stops at any heading of that level or higher, so a parent
+    heading's own text can be read without its subsections.
+    """
+    level = len(heading.split(" ", 1)[0])
+    stop = max(level, deepest or level)
+    found = re.search(rf"^{re.escape(heading)}\n(.*?)(?=^#{{1,{stop}}} |\Z)", text, re.S | re.M)
     if found is None:
         raise AssertionError(f"no heading {heading!r}")
     return found.group(1)
@@ -31,13 +36,13 @@ class AdoptionDocsTest(unittest.TestCase):
         adoption = section(README, "### Adopting Keel in a project")
         self.assertIn("examples/callers", adoption)
         self.assertIn("SPEC section 9", adoption)
-        self.assertIn("examples/callers", section(README, "## Install"))
+        self.assertIn("examples/callers", section(README, "## Install", deepest=3))
 
     def test_readme_adoption_is_two_pull_requests(self):
         adoption = section(README, "### Adopting Keel in a project")
         first, second = adoption.index("Pull request 1"), adoption.index("Pull request 2")
         self.assertLess(first, second)
-        for needle in (".claude/settings.json", ".claude/keel.toml", "rules files", "reviewed by hand"):
+        for needle in (".claude/settings.json", ".claude/keel.toml", "`branches.grandfathered`", "rules files", "reviewed by hand"):
             self.assertIn(needle, adoption[first:second])
         for needle in ("examples/callers", "make the jobs of `keel-pr-check.yml` required checks", "`keel-ticket-check.yml` runs on issues"):
             self.assertIn(needle, adoption[second:])
@@ -59,6 +64,11 @@ class AdoptionDocsTest(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, adoption)
+
+    def test_spec_adopts_keel_in_two_pull_requests(self):
+        self.assertNotIn("one rules pull request", SPEC)
+        self.assertNotIn("the adoption pull request", SPEC.replace("the first adoption pull request", ""))
+        self.assertIn("adopts Keel in two pull requests", section(SPEC, "## 10. Bootstrap: reviewing Keel's own pull requests"))
 
     def test_spec_risky_list_update_lands_first(self):
         security = section(SPEC, "**Security check** [T3 5/5; Owner 2026-12-15]")
