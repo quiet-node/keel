@@ -7,10 +7,54 @@ Keel is a Claude Code plugin that gives an agent-built repository one consistent
 - `/keel:review`: prove-it review, where a finding counts only when a run proves it.
 - `/keel:commit`: Conventional Commits 1.0.0 titles with a sign-off.
 - `/keel:setup`: copies Keel's CI files into a project at the pinned Keel version.
+- `/keel:config`: prints the project's resolved `.claude/keel.toml`, or names each bad key.
 
 Each project keeps its own values (invariants, risky paths, commands, size limit, models) in `.claude/keel.toml`.
 
 The design is in [SPEC.md](SPEC.md). Keel is under construction; see the open issues.
+
+## Install
+
+Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the full 40-character commit of Keel the project uses.
+
+1. Check this into the project's `.claude/settings.json`:
+
+   ```json
+   {
+     "extraKnownMarketplaces": {
+       "keel": {
+         "source": { "source": "github", "repo": "quiet-node/keel", "ref": "<keel-sha>" }
+       }
+     },
+     "enabledPlugins": { "keel@keel": true }
+   }
+   ```
+
+2. Each clone runs this once:
+
+   ```bash
+   claude plugin install keel@keel --scope project
+   ```
+
+3. Add the project's values as `.claude/keel.toml` (SPEC section 8; the schema is `schema/keel.schema.json`), then run `/keel:config`. It prints the resolved config, or the checker's error naming each bad key.
+
+The commit `<keel-sha>` holds a `.claude-plugin/marketplace.json` that pins the plugin by its own full `sha`, so one project pin fixes every Keel file. To move the pin, change `ref` in `.claude/settings.json`, then run:
+
+```bash
+claude plugin marketplace add "quiet-node/keel#<new-keel-sha>" --scope project
+claude plugin update keel@keel --scope project
+```
+
+Cloud sessions skip `extraKnownMarketplaces`; SPEC section 9 covers them.
+
+## Development
+
+```bash
+python3 -m unittest
+claude plugin validate .
+```
+
+The scripts use Python 3.11 or later and the standard library only.
 
 ## License
 
