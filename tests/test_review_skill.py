@@ -253,7 +253,12 @@ class SkillTest(unittest.TestCase):
 
     def test_readiness_runs_before_any_agent(self):
         text = body()
-        self.assertIn("--jq '.body | capture(\"(?<k>Closes|Part of) #(?<t>[0-9]+)\") | \"\\(.k) \\(.t)\"'", text)
+        self.assertIn(
+            "--jq '.body | (capture(\"(?:Closes|Part of) #(?<t>[0-9]+)\") | .t) as $t | if test(\"\\\\b(close[sd]?|fix(e[sd])?"
+            "|resolve[sd]?) #\" + $t + \"\\\\b\"; \"i\") then \"Closes \" + $t else \"Part of \" + $t end'",
+            text,
+        )
+        self.assertIn("A body that says `Part of #<t>` and also closes #<t> with any GitHub closing keyword", text)
         (block,) = command_blocks(text, "review_ready.py")
         used = set(re.findall(r"--[a-z][a-z-]*", block))
         accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_ready, ["--help"])))
@@ -265,7 +270,7 @@ class SkillTest(unittest.TestCase):
         self.assertLess(text.index("review_ready.py"), text.index("review_panel.py"))
         for line in (
             "`gh api -X GET repos/<repo>/commits/<head>/check-runs -f check_name=<check> -f filter=latest > <tmp>/check-runs.json`",
-            "`git rev-list --first-parent --parents <base>..<head> > <tmp>/commits.txt`",
+            "`git rev-list --topo-order --parents <base>..<head> > <tmp>/commits.txt`",
             "Exit 1 or 2: show its message to the owner and stop. No agent starts.",
             "Record-only mode skips this check: it has no pull request and no CI.",
             "When it prints a `trial` that is not null, copy it into the draft as `trial`.",

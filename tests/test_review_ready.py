@@ -126,6 +126,20 @@ class ReadyTest(unittest.TestCase):
         result = ready(comments=[comment(f"Trial {HEAD}: tried it.")])
         self.assertEqual(result["trial"]["later_commits"], [])
 
+    def test_later_commits_name_merges_of_other_branches(self):
+        # The author merges a sibling branch after the trial: its commit X and the merge M2
+        # are in <base>..<head>, so neither was tried, and both are named.
+        sibling, merge = "1" * 40, "2" * 40
+        commits = [(HEAD, [merge]), (merge, [TRIED, sibling]), (sibling, [FIRST]), (TRIED, [FIRST]), (FIRST, ["f" * 40])]
+        result = ready(comments=[comment(f"Trial {TRIED}: tried it.")], commits=commits)
+        self.assertEqual(result["trial"]["later_commits"], [sibling, merge, HEAD])
+
+    def test_trial_of_a_merged_branch_commit_counts(self):
+        sibling, merge = "1" * 40, "2" * 40
+        commits = [(HEAD, [merge]), (merge, [TRIED, sibling]), (sibling, [FIRST]), (TRIED, [FIRST]), (FIRST, ["f" * 40])]
+        result = ready(comments=[comment(f"Trial {merge}: tried it.")], commits=commits)
+        self.assertEqual(result["trial"]["later_commits"], [HEAD])
+
     def test_no_trial_is_recorded_when_none_is_needed(self):
         self.assertEqual(ready(link="Part of", comments=[comment(f"Trial {TRIED}: tried it.")]), {"trial": None})
 
