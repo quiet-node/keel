@@ -520,16 +520,28 @@ def main(argv=None):
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []
+    refusal = None
     for design in designs:
         for entry in corpus.entries:
             for run in range(1, args.runs + 1):
                 try:
                     check_frozen(design)
                 except ReplayError as error:
-                    print(error, file=sys.stderr)
-                    return 2
+                    refusal = error
+                    break
                 print(f"[{len(results) + 1}/{total}] {design.name} {entry.id} run {run}", file=sys.stderr)
-                results.append(execute_run(args.repo, design, entry, run, out_dir))
+                result = execute_run(args.repo, design, entry, run, out_dir)
+                try:
+                    check_frozen(design)
+                except ReplayError as error:
+                    result = RunResult(
+                        design.name, entry.id, run, "failed", f"design changed its frozen files during the run: {error}", None
+                    )
+                results.append(result)
+            if refusal:
+                break
+        if refusal:
+            break
     names = [d.name for d in designs]
     metrics = build_metrics(corpus, names, args.runs, results)
     runs = [{k: v for k, v in asdict(r).items() if k != "record"} for r in results]
@@ -537,6 +549,9 @@ def main(argv=None):
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
     print()
     print(render_report(metrics), end="")
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 2
     return 0
 
 
