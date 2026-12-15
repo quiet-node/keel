@@ -618,11 +618,24 @@ class HarnessTest(TempDirCase):
         config = self.with_command("0")
         self.assertEqual(self.harness([".github/ci.yml", "src/a.rs"], config), "PASS harness-alone")
 
-    def test_check_command_failure_shows_its_output(self):
+    def test_check_command_failure_lists_its_paths_and_keeps_its_stderr(self):
         config = self.with_command("3")
         self.assertEqual(
             self.harness(["src/a.rs"], config),
-            "FAIL harness-alone: harness check command exited 3: got BASE HEAD | second line",
+            "FAIL harness-alone: harness check command exited 3: harness paths [a, b] | got BASE HEAD | second line",
+        )
+
+    def test_check_command_nul_separated_paths_print_without_raw_nuls(self):
+        config = self.with_command("1", quiet=True)
+        line = self.harness(["src/a.rs"], config)
+        self.assertEqual(line, "FAIL harness-alone: harness check command exited 1: harness paths [a, b]")
+        self.assertNotIn("\0", line)
+
+    def test_check_command_without_paths_shows_only_stderr(self):
+        config = self.with_command("2", paths=False)
+        self.assertEqual(
+            self.harness(["src/a.rs"], config),
+            "FAIL harness-alone: harness check command exited 2: got BASE HEAD | second line",
         )
 
     def test_check_command_still_treats_the_config_file_as_harness(self):
@@ -642,11 +655,18 @@ class HarnessTest(TempDirCase):
         config = {**FULL, "paths": {"harness_check_command": "no-such-program-keel {base} {head}"}}
         self.assertTrue(self.harness(["src/a.rs"], config).startswith("FAIL harness-alone: "))
 
-    def with_command(self, exit_code):
-        """Return a config whose check command is a temporary script that prints its arguments."""
+    def with_command(self, exit_code, quiet=False, paths=True):
+        """Return a config whose check command is a temporary script.
+
+        The script prints the paths a, b NUL-terminated on stdout, then "got <base> <head>" and a second line
+        on stderr, and exits with exit_code. quiet leaves stderr empty; paths=False leaves stdout empty.
+        """
         script = self.write(
             "check.py",
-            "import sys\nprint('got', sys.argv[1], sys.argv[2])\nprint('second line')\nsys.exit(int(sys.argv[3]))\n",
+            "import sys\n"
+            f"if {paths!r}: sys.stdout.write('a\\0b\\0')\n"
+            f"if not {quiet!r}: sys.stderr.write(f'got {{sys.argv[1]}} {{sys.argv[2]}}\\nsecond line\\n')\n"
+            "sys.exit(int(sys.argv[3]))\n",
         )
         command = f"{shlex.quote(sys.executable)} {shlex.quote(script)} {{base}} {{head}} {exit_code}"
         return {**FULL, "paths": {"harness": [".github/**"], "harness_check_command": command}}
