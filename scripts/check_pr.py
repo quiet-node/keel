@@ -38,6 +38,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -178,21 +179,25 @@ def size_problems(change, config, issue):
 
 
 def run_harness_command(change, command):
-    """Run the project's harness check command with {base} and {head} filled in; return its problems."""
+    """Run the project's harness check command with {base} and {head} filled in; return its problems.
+
+    On a non-zero exit the problem lists the harness paths the command printed on stdout, separated by
+    NUL, and keeps the lines of its stderr.
+    """
     try:
         argv = [
             word.replace("{base}", change.base).replace("{head}", change.head)
             for word in shlex.split(command)
         ]
-        result = subprocess.run(
-            argv, cwd=change.repo_dir, capture_output=True, text=True, errors="replace", check=False
-        )
+        result = subprocess.run(argv, cwd=change.repo_dir, capture_output=True, check=False)
     except (OSError, ValueError) as error:
         return [f"harness check command could not run: {getattr(error, 'strerror', None) or error}"]
     if result.returncode == 0:
         return []
-    output = " | ".join(line.strip() for line in (result.stdout + result.stderr).splitlines() if line.strip())
-    return [f"harness check command exited {result.returncode}" + (f": {output}" if output else "")]
+    paths = [path for path in result.stdout.decode("utf-8", "replace").split("\0") if path]
+    notes = [line.strip() for line in result.stderr.decode("utf-8", "replace").split("\n") if line.strip()]
+    parts = ([f"harness paths [{', '.join(paths)}]"] if paths else []) + notes
+    return [f"harness check command exited {result.returncode}" + (f": {' | '.join(parts)}" if parts else "")]
 
 
 def harness_problems(change, config, config_path=CONFIG_FILE):
@@ -238,7 +243,7 @@ def changed_lines(text):
         elif line.startswith("@@"):
             in_hunk = True
         elif in_hunk and line.startswith(("+", "-")):
-            yield path, line.rstrip()
+            yield path, line.rstrip(" \t\r")
 
 
 def tidy_up_problems(change, config):
@@ -270,11 +275,21 @@ def tidy_up_result(change, issue, branch, config):
     return tidy_up_problems(change, config)
 
 
+def escape(text):
+    """Replace control, format, and line-separator characters with \\u escapes so text stays on one line."""
+    return "".join(
+        (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
+        if unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
+        else char
+        for char in text
+    )
+
+
 def format_line(name, result):
-    """Return the PASS, FAIL, or SKIP line of one check."""
+    """Return the PASS, FAIL, or SKIP line of one check; pull request text in it is escaped."""
     if isinstance(result, Skip):
-        return f"SKIP {name}: {result.reason}" if result.reason else f"SKIP {name}"
-    return f"FAIL {name}: {'; '.join(result)}" if result else f"PASS {name}"
+        return f"SKIP {name}: {escape(result.reason)}" if result.reason else f"SKIP {name}"
+    return f"FAIL {name}: {escape('; '.join(result))}" if result else f"PASS {name}"
 
 
 def run_checks(title, body, branch, issue, config, change=None, config_path=CONFIG_FILE):

@@ -16,8 +16,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-# Stand-in for modules of open pull requests; the real module in scripts/ wins once it exists.
-sys.path.append(str(ROOT / "tests" / "stand_ins"))
 
 import check_commit_title  # noqa: E402
 import check_pr  # noqa: E402
@@ -387,10 +385,9 @@ class OutputTest(TempDirCase):
 
     def test_script_runs_from_the_command_line(self):
         repo = self.repo_with_config()
-        env = {**os.environ, "PYTHONPATH": str(ROOT / "tests" / "stand_ins")}
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "check_pr.py"), "--repo-dir", str(repo), *BASE_FLAGS, *self.inputs()],
-            capture_output=True, text=True, env=env, check=False,
+            capture_output=True, text=True, check=False,
         )  # fmt: skip
         self.assertEqual((result.returncode, result.stdout), (0, ALL_UNCONFIGURED))
 
@@ -588,6 +585,15 @@ class HarnessTest(TempDirCase):
         )
         self.assertEqual(self.harness([".claude/keel.toml", "README.md"], CONFIG)[:4], "FAIL")
 
+    def test_control_characters_in_a_path_are_escaped(self):
+        result = lines(config=FULL, change=diff(paths=[".github/a\nb.yml", "src/x\r.rs"], repo_dir=self.tmp))
+        self.assertIn(
+            "FAIL harness-alone: changed harness paths [.github/a\\u000ab.yml] together with other paths [src/x\\u000d.rs]",
+            result,
+        )
+        for line in result:
+            self.assertEqual(line.splitlines(), [line])
+
     def test_config_file_named_by_config_path_is_the_harness_path(self):
         change = diff(paths=["conf/keel.toml", "README.md"], repo_dir=self.tmp)
         result = lines(config=CONFIG, change=change, config_path="conf/keel.toml")
@@ -609,11 +615,24 @@ class HarnessTest(TempDirCase):
         config = self.with_command("0")
         self.assertEqual(self.harness([".github/ci.yml", "src/a.rs"], config), "PASS harness-alone")
 
-    def test_check_command_failure_shows_its_output(self):
+    def test_check_command_failure_lists_its_paths_and_keeps_its_stderr(self):
         config = self.with_command("3")
         self.assertEqual(
             self.harness(["src/a.rs"], config),
-            "FAIL harness-alone: harness check command exited 3: got BASE HEAD | second line",
+            "FAIL harness-alone: harness check command exited 3: harness paths [a, b] | got BASE HEAD | second line",
+        )
+
+    def test_check_command_nul_separated_paths_print_without_raw_nuls(self):
+        config = self.with_command("1", quiet=True)
+        line = self.harness(["src/a.rs"], config)
+        self.assertEqual(line, "FAIL harness-alone: harness check command exited 1: harness paths [a, b]")
+        self.assertNotIn("\0", line)
+
+    def test_check_command_without_paths_shows_only_stderr(self):
+        config = self.with_command("2", paths=False)
+        self.assertEqual(
+            self.harness(["src/a.rs"], config),
+            "FAIL harness-alone: harness check command exited 2: got BASE HEAD | second line",
         )
 
     def test_check_command_still_treats_the_config_file_as_harness(self):
@@ -633,11 +652,18 @@ class HarnessTest(TempDirCase):
         config = {**FULL, "paths": {"harness_check_command": "no-such-program-keel {base} {head}"}}
         self.assertTrue(self.harness(["src/a.rs"], config).startswith("FAIL harness-alone: "))
 
-    def with_command(self, exit_code):
-        """Return a config whose check command is a temporary script that prints its arguments."""
+    def with_command(self, exit_code, quiet=False, paths=True):
+        """Return a config whose check command is a temporary script.
+
+        The script prints the paths a, b NUL-terminated on stdout, then "got <base> <head>" and a second line
+        on stderr, and exits with exit_code. quiet leaves stderr empty; paths=False leaves stdout empty.
+        """
         script = self.write(
             "check.py",
-            "import sys\nprint('got', sys.argv[1], sys.argv[2])\nprint('second line')\nsys.exit(int(sys.argv[3]))\n",
+            "import sys\n"
+            f"if {paths!r}: sys.stdout.write('a\\0b\\0')\n"
+            f"if not {quiet!r}: sys.stderr.write(f'got {{sys.argv[1]}} {{sys.argv[2]}}\\nsecond line\\n')\n"
+            "sys.exit(int(sys.argv[3]))\n",
         )
         command = f"{shlex.quote(sys.executable)} {shlex.quote(script)} {{base}} {{head}} {exit_code}"
         return {**FULL, "paths": {"harness": [".github/**"], "harness_check_command": command}}
@@ -712,6 +738,14 @@ class TidyUpTest(TempDirCase):
         for name in separators:
             with self.subTest(separator=name):
                 self.assertTrue(any(f"src/{name}.rs" in problem for problem in problems), problems)
+
+    def test_control_characters_in_a_reported_line_are_escaped(self):
+        text = EDIT_DIFF.replace("let y = 1;", "assert!(x); \r::error::boom\x1b[31m\u2028")
+        self.assertEqual(
+            self.tidy(text=text),
+            "FAIL tidy-up: changed assertion line: src/a.rs: "
+            "+    assert!(x); \\u000d::error::boom\\u001b[31m\\u2028",
+        )
 
     def test_token_in_a_changed_comment_counts(self):
         text = EDIT_DIFF.replace("let y = 1;", "let y = 1; // assert! here")
