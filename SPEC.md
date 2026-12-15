@@ -331,6 +331,13 @@ This design replaces the interim panel for code pull requests only after the rep
   - A seat that catches nothing the others miss is dropped. A third whole-PR reader is kept only if the replay shows unique catches. [T1 4/5; T4 5/5]
 - If adopted, a test-first round costs 3 or 4 agent runs. [T4 5/5]
 - The replay needs a custom script; `/eval-builder` does not evaluate a multi-agent panel. [R7 5/5]
+- **Replay corpus file.** The project supplies it as JSON; `scripts/replay.py` reads it. [Spec, ticket #11]
+  - `defects`: each has `id`, `pr`, `base` and `head` (40 hex each, `head` is the pre-fix head), `ticket_file`, and `locations`, a list of at least one `{file, line_ranges}`. Each location carries its own file and its own optional `line_ranges` (a list of `[start, end]` lines, 1-based, inclusive); a location without `line_ranges` covers the whole file. A defect may also carry `match_regex`.
+  - `controls`: each has `id`, `pr`, `base`, `head`, and `ticket_file`.
+  - Ids are unique across both lists. Paths in the file, including `ticket_file`, are relative to the directory of the corpus file.
+  - Unknown keys, at any level, are allowed and ignored, so a project can keep its own notes in the file.
+  - A run catches a defect when a claim graded `defect` with a confirmed verdict sits in one of the defect's locations (same file; line inside that location's ranges, when it has any) and its text matches `match_regex`, when the defect has one.
+- **Frozen design file.** `name`, `command` (an argument list), `frozen_files` (the prompt files, relative to the design file), and `frozen_sha256`: the SHA-256 of the files sorted by path, each as its path, a zero byte, its content, and a zero byte. A design whose hash differs never runs. [Spec, ticket #11]
 
 ## 7. Tests and benchmarks Keel requires of a project
 

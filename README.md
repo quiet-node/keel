@@ -11,6 +11,26 @@ Keel is a Claude Code plugin that gives an agent-built repository one consistent
 
 Each project keeps its own values (invariants, risky paths, commands, size limit, models) in `.claude/keel.toml`.
 
+## Replay
+
+`scripts/replay.py` replays frozen review designs on a project's known defects and clean controls ([SPEC.md](SPEC.md) section 6.4). It reports catches, noise, and tokens as facts; it gives no adoption verdict, and it never posts to GitHub.
+
+```
+python3 scripts/replay.py --corpus corpus.json --design interim.json --design candidate.json --runs 3 --out-dir out/
+```
+
+Add `--plan` to print the number of runs and stop. The first `--design` is the baseline.
+
+The corpus is a JSON file. `defects` hold `id`, `pr`, `base`, `head`, `ticket_file`, `locations`, and an optional `match_regex`; `controls` hold `id`, `pr`, `base`, `head`, and `ticket_file`. Each defect location carries its own file and its own optional `line_ranges`:
+
+```json
+{"id": "D1", "pr": 7, "base": "<40 hex>", "head": "<40 hex>", "ticket_file": "tickets/pr-7.md",
+ "locations": [{"file": "src/a.rs", "line_ranges": [[10, 40]]}, {"file": "src/b.rs"}],
+ "match_regex": "(?i)drops a row"}
+```
+
+Unknown keys are allowed and ignored, at every level, so a project can keep its own notes in the corpus.
+
 The design is in [SPEC.md](SPEC.md). Keel is under construction; see the open issues.
 
 ## Install
