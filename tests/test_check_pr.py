@@ -118,6 +118,11 @@ class TicketRefTest(unittest.TestCase):
         result = lines(issue=ticket(author="stranger"))
         self.assertIn("FAIL ticket-ref: issue #184 is written by 'stranger', not an owner", result)
 
+    def test_pull_request_is_not_a_ticket(self):
+        issue = {**ticket(), "pull_request": {"url": "https://api.github.com/repos/quiet-node/keel/pulls/184"}}
+        result = lines(issue=issue)
+        self.assertIn("FAIL ticket-ref: #184 is a pull request, not a ticket", result)
+
     def test_owner_author_passes_ignoring_case(self):
         self.assertIn("PASS ticket-ref", lines(issue=ticket(author="Quiet-Node")))
 
