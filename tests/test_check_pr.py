@@ -588,6 +588,15 @@ class HarnessTest(TempDirCase):
         )
         self.assertEqual(self.harness([".claude/keel.toml", "README.md"], CONFIG)[:4], "FAIL")
 
+    def test_control_characters_in_a_path_are_escaped(self):
+        result = lines(config=FULL, change=diff(paths=[".github/a\nb.yml", "src/x\r.rs"], repo_dir=self.tmp))
+        self.assertIn(
+            "FAIL harness-alone: changed harness paths [.github/a\\u000ab.yml] together with other paths [src/x\\u000d.rs]",
+            result,
+        )
+        for line in result:
+            self.assertEqual(line.splitlines(), [line])
+
     def test_config_file_named_by_config_path_is_the_harness_path(self):
         change = diff(paths=["conf/keel.toml", "README.md"], repo_dir=self.tmp)
         result = lines(config=CONFIG, change=change, config_path="conf/keel.toml")
@@ -712,6 +721,14 @@ class TidyUpTest(TempDirCase):
         for name in separators:
             with self.subTest(separator=name):
                 self.assertTrue(any(f"src/{name}.rs" in problem for problem in problems), problems)
+
+    def test_control_characters_in_a_reported_line_are_escaped(self):
+        text = EDIT_DIFF.replace("let y = 1;", "assert!(x); \r::error::boom\x1b[31m\u2028")
+        self.assertEqual(
+            self.tidy(text=text),
+            "FAIL tidy-up: changed assertion line: src/a.rs: "
+            "+    assert!(x); \\u000d::error::boom\\u001b[31m\\u2028",
+        )
 
     def test_token_in_a_changed_comment_counts(self):
         text = EDIT_DIFF.replace("let y = 1;", "let y = 1; // assert! here")
