@@ -33,7 +33,7 @@ class SkillTest(unittest.TestCase):
         fields, _ = split(SKILL)
         self.assertEqual(
             fields["allowed-tools"],
-            "Bash(python3 *check_issue_body.py *), Bash(gh issue create *), Read, Write, Agent",
+            "Bash(python3 *check_issue_body.py* *), Bash(gh issue create *), Read, Write, Agent",
         )
 
     def test_filing_waits_for_the_owner(self):
