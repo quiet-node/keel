@@ -176,6 +176,21 @@ class InvalidFile(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
         self.assertIn("invalid TOML", result.stderr)
 
+    def assert_one_config_error_line(self, result):
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertTrue(lines[0].startswith("config error: ValueError: "), lines[0])
+
+    def test_unexpected_error_while_validating_is_one_error_line(self):
+        text = MINIMAL + "[tests]\ncoverage_floor_percent = 0x" + "f" * 4000 + "\n"
+        self.assert_one_config_error_line(run_checker(text))
+
+    def test_unexpected_error_while_printing_json_is_one_error_line(self):
+        text = MINIMAL + "[tests]\nreruns = 0x" + "f" * 4000 + "\n"
+        self.assert_one_config_error_line(run_checker(text, "--json"))
+
     def test_unreadable_file(self):
         result = subprocess.run(
             [sys.executable, str(CHECKER), "/nonexistent/keel.toml"],
