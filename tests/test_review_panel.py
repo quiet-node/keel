@@ -55,11 +55,19 @@ def config(**overrides):
     return base
 
 
-def plan(paths, cfg=None, ticket=None, security="no", comments=None, harness_exit=None, harness_printed=None):
-    """Build a plan with the default config."""
+def plan(paths, cfg=None, ticket=None, security="no", comments=None, harness_exit=None, harness_printed=None, links=()):
+    """Build a plan with the default config; links are the changed paths that are symbolic links."""
     return review_panel.build_plan(
         cfg or config(), paths, ticket=ticket, security=security, comments=comments or [],
-        harness_exit=harness_exit, harness_printed=harness_printed,
+        harness_exit=harness_exit, harness_printed=harness_printed, links=set(links),
+    )
+
+
+def raw(paths, links=()):
+    """Return the paths as `git diff -z --raw --no-renames` prints them; links are symbolic links at the head."""
+    return "".join(
+        f":{'000000' if path in links else '100644'} {'120000' if path in links else '100644'} 1111111 2222222 M\0{path}\0"
+        for path in paths
     )
 
 
@@ -137,13 +145,13 @@ class ClassTest(PanelTest):
 
     def test_harness_check_that_printed_a_path_adds_rules(self):
         for code in (0, 1):
-            result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=code, harness_printed=True)
+            result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=code, harness_printed=["CLAUDE.md"])
             self.assertEqual(result["classes"], ["code", "rules"])
             self.assertIn("gate_weakening", seats(result))
             self.assertNotIn("rules_reason", result)
 
     def test_harness_check_that_could_not_run_adds_rules_with_reason(self):
-        for printed in (None, False, True):
+        for printed in (None, [], ["CLAUDE.md"]):
             result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=2, harness_printed=printed)
             self.assertEqual(result["classes"], ["code", "rules"])
             self.assertIn("gate_weakening", seats(result))
@@ -153,7 +161,7 @@ class ClassTest(PanelTest):
             )
 
     def test_mixed_harness_check_with_no_paths_adds_rules_with_reason(self):
-        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=1, harness_printed=False)
+        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=1, harness_printed=[])
         self.assertEqual(result["classes"], ["code", "rules"])
         self.assertEqual(
             result["rules_reason"],
@@ -161,7 +169,7 @@ class ClassTest(PanelTest):
         )
 
     def test_harness_check_with_no_harness_paths_adds_no_rules(self):
-        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=0, harness_printed=False)
+        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=0, harness_printed=[])
         self.assertEqual(result["classes"], ["code"])
         self.assertNotIn("gate_weakening", seats(result))
         self.assertNotIn("rules_reason", result)
@@ -170,12 +178,12 @@ class ClassTest(PanelTest):
         self.assert_error(
             2,
             "paths.harness_check_command: set, so its exit code is required",
-            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_printed=False),
+            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_printed=[]),
         )
         self.assert_error(
             2,
             "harness check exit code: expected 0, 1, or 2, got 3",
-            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=3, harness_printed=False),
+            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=3, harness_printed=[]),
         )
 
     def test_harness_check_that_ran_needs_its_output(self):
@@ -191,6 +199,54 @@ class ClassTest(PanelTest):
             review_panel.classes_of(config(), ["README.md", "src/a.rs", "CLAUDE.md"], None),
             {"docs", "code", "rules"},
         )
+
+
+class HarnessCommandTest(PanelTest):
+    def harness_cfg(self):
+        return config(paths={"harness_check_command": "python3 .github/scripts/harness_paths.py {base} {head}"})
+
+    def test_printed_path_is_classed_as_harness_only(self):
+        result = plan(["Cargo.toml"], cfg=self.harness_cfg(), harness_exit=0, harness_printed=["Cargo.toml"])
+        self.assertEqual(result["classes"], ["rules"])
+        self.assertNotIn("tests_and_simplicity", seats(result))
+
+    def test_printed_path_keeps_other_paths_classes(self):
+        result = plan(
+            ["Cargo.toml", "src/a.rs"], cfg=self.harness_cfg(), harness_exit=1, harness_printed=["Cargo.toml"]
+        )
+        self.assertEqual(result["classes"], ["code", "rules"])
+        result = plan(
+            ["Cargo.toml", "README.md"], cfg=self.harness_cfg(), harness_exit=1, harness_printed=["Cargo.toml"]
+        )
+        self.assertEqual(result["classes"], ["docs", "rules"])
+
+    def test_printed_path_still_adds_test_first(self):
+        result = plan(["src/money.rs"], cfg=self.harness_cfg(), harness_exit=0, harness_printed=["src/money.rs"])
+        self.assertEqual(result["classes"], ["test-first", "rules"])
+
+    def test_printed_docs_path_is_not_docs(self):
+        result = plan(["docs/x.md"], cfg=self.harness_cfg(), harness_exit=0, harness_printed=["docs/x.md"])
+        self.assertEqual(result["classes"], ["rules"])
+
+    def test_output_of_a_failed_run_never_classes_a_path(self):
+        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=2, harness_printed=["src/a.rs"])
+        self.assertEqual(result["classes"], ["code", "rules"])
+
+
+class SymlinkTest(PanelTest):
+    def test_symlink_is_classed_as_harness(self):
+        result = plan(["docs/x.md", "src/a.rs"], links=["docs/x.md"])
+        self.assertEqual(result["classes"], ["code", "rules"])
+        self.assertIn("gate_weakening", seats(result))
+
+    def test_symlink_is_harness_with_check_command(self):
+        cfg = config(paths={"harness_check_command": "check {base} {head}"})
+        result = plan(["docs/x.md"], cfg=cfg, harness_exit=0, harness_printed=[], links=["docs/x.md"])
+        self.assertEqual(result["classes"], ["rules"])
+
+    def test_case_variant_of_a_harness_path_is_rules(self):
+        self.assertEqual(review_panel.classes_of(config(), ["claude.md"], None), {"rules"})
+        self.assertEqual(review_panel.classes_of(config(), [".Claude/keel.toml"], None), {"rules"})
 
 
 class InterimPanelTest(PanelTest):
@@ -455,11 +511,11 @@ class PlanOutputTest(PanelTest):
 
 
 class MainTest(PanelTest):
-    def run_main(self, toml, paths, ticket=None, comments=None, security="no", harness_output=None, harness_exit=None):
+    def run_main(self, toml, paths, ticket=None, comments=None, security="no", harness_output=None, harness_exit=None, links=()):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "keel.toml").write_text(toml, encoding="utf-8")
-            (tmp / "paths").write_text("\0".join(paths) + "\0", encoding="utf-8")
+            (tmp / "paths").write_text(raw(paths, links), encoding="utf-8")
             argv = ["--config", str(tmp / "keel.toml"), "--paths-file", str(tmp / "paths"),
                     "--security", security]
             if harness_output is not None:
@@ -524,7 +580,7 @@ tests_and_simplicity = "sonnet"
 
     def test_lone_printed_path_without_nul_is_rules(self):
         result = self.harness_plan(["CLAUDE.md"], "CLAUDE.md", 0)
-        self.assertEqual(result["classes"], ["docs", "rules"])
+        self.assertEqual(result["classes"], ["rules"])
         self.assertNotIn("rules_reason", result)
 
     def test_empty_harness_output_with_exit_0_adds_no_rules(self):
@@ -540,32 +596,47 @@ tests_and_simplicity = "sonnet"
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"COLUMNS": "400"}), contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
             review_panel.main(["--help"])
-        self.assertIn("git diff -z --no-renames --name-only", " ".join(out.getvalue().split()))
+        self.assertIn("git diff -z --raw --no-renames", " ".join(out.getvalue().split()))
 
     def test_paths_file_is_nul_separated(self):
         code, out, err = self.run_main(self.TOML, ["docs/a\nb.md"])
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["classes"], ["docs"])
 
-    def test_path_files_without_nul_are_rejected(self):
+    def test_unparsable_raw_record_exits_2(self):
         with tempfile.TemporaryDirectory() as tmp:
             listed = Path(tmp) / "paths"
-            listed.write_text("README.md\nsrc/a.rs\n", encoding="utf-8")
-            with self.assertRaises(review_panel.PanelError) as caught:
-                review_panel.read_paths(str(listed))
-            self.assertEqual(caught.exception.code, 2)
-            self.assertEqual(str(caught.exception), f"{listed}: expected NUL-separated paths, as `git diff -z` prints them")
+            for text in ("README.md\nsrc/a.rs\n", "README.md\0src/a.rs\0"):
+                listed.write_text(text, encoding="utf-8")
+                with self.subTest(text=text), self.assertRaises(review_panel.PanelError) as caught:
+                    review_panel.read_paths(str(listed))
+                self.assertEqual(caught.exception.code, 2)
+                self.assertTrue(
+                    str(caught.exception).startswith(f"{listed}: expected `git diff -z --raw --no-renames` output: "),
+                    str(caught.exception),
+                )
 
     def test_path_files_keep_every_character(self):
         with tempfile.TemporaryDirectory() as tmp:
             listed = Path(tmp) / "paths"
-            listed.write_bytes(b"docs/a\rb.md\0src/c\r\nd.rs\0\0")
-            self.assertEqual(review_panel.read_paths(str(listed)), ["docs/a\rb.md", "src/c\r\nd.rs"])
+            listed.write_bytes(raw(["docs/a\rb.md", "src/c\r\nd.rs"]).encode())
+            self.assertEqual(review_panel.read_paths(str(listed)), (["docs/a\rb.md", "src/c\r\nd.rs"], set()))
             listed.write_bytes(b"")
-            self.assertEqual(review_panel.read_paths(str(listed)), [])
+            self.assertEqual(review_panel.read_paths(str(listed)), ([], set()))
+
+    def test_symlink_in_the_paths_file_is_rules(self):
+        code, out, err = self.run_main(self.HARNESS_TOML, ["docs/x.md"], harness_output="", harness_exit=0, links=["docs/x.md"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["classes"], ["rules"])
+
+    def test_removed_symlink_is_classed_as_harness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            listed = Path(tmp) / "paths"
+            listed.write_text(":120000 000000 1111111 0000000 D\0docs/x.md\0", encoding="utf-8")
+            self.assertEqual(review_panel.read_paths(str(listed)), (["docs/x.md"], {"docs/x.md"}))
 
     def test_prints_the_plan(self):
-        code, out, err = self.run_main(self.TOML, ["README.md", ""])
+        code, out, err = self.run_main(self.TOML, ["README.md"])
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(seats(json.loads(out)), ["records", "verifier"])
 

@@ -135,13 +135,18 @@ class SkillTest(unittest.TestCase):
 
     def test_paths_are_nul_separated_and_harness_checked(self):
         text = body()
-        self.assertIn("`git -c core.quotePath=false diff -z --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`", text)
         self.assertIn("run it in the session's checkout, never in the head's", text)
         self.assertIn("The panel takes the check's verdict, not path matching", text)
         self.assertNotIn("the panel refuses a non-empty file with no NUL", text)
         (block,) = command_blocks(text, "review_panel.py")
         self.assertIn("--harness-paths-file <tmp>/harness.txt --harness-exit <harness exit code>", block)
         self.assertIn("note its exit code: 0, 1, and 2 are its answers, so pass each to the panel", text)
+
+    def test_paths_file_carries_modes(self):
+        text = body()
+        self.assertIn("`git -c core.quotePath=false diff -z --raw --no-renames --output=<tmp>/paths.txt <base>...<head>`", text)
+        self.assertNotIn("--name-only", text)
+        self.assertIn("symbolic link", step(text, 2))
 
     def test_never_loads_what_it_reviews(self):
         text = body()

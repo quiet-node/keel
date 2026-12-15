@@ -69,6 +69,70 @@ class Matches(unittest.TestCase):
         self.assertTrue(keel_config.matches("CLAUDE.md", ["CLAUDE.md"]))
         self.assertFalse(keel_config.matches("docs/CLAUDE.md", ["CLAUDE.md"]))
 
+    def test_case_is_ignored(self):
+        self.assertTrue(keel_config.matches("claude.md", ["CLAUDE.md"]))
+        self.assertTrue(keel_config.matches(".Cargo/config.toml", [".cargo/**"]))
+        self.assertTrue(keel_config.matches("DOCS/A.MD", ["docs/"]))
+        self.assertTrue(keel_config.matches(".claude/settings.json", [".CLAUDE/**"]))
+        self.assertFalse(keel_config.matches("src/a.rs", ["CLAUDE.md"]))
+
+    def test_canonically_equal_names_match(self):
+        kelvin = "K"
+        self.assertTrue(keel_config.matches(f".claude/{kelvin}eel.toml", [".claude/keel.toml"]))
+        self.assertTrue(keel_config.matches("docs/café.md", ["docs/café.md"]))
+
+
+    def test_folding_never_narrows_a_match(self):
+        for path, pattern in (
+            ("docs/\u00e9.md", "docs/?.md"),
+            ("docs/stra\u00dfe.md", "docs/stra?e.md"),
+            ("src/money/\ufb01.rs", "src/money/?.rs"),
+            ("docs/a.md", "docs/[Z-a].md"),
+            ("docs/\u00e9.md", "docs/[\u00e9].md"),
+        ):
+            with self.subTest(path=path, pattern=pattern):
+                self.assertTrue(keel_config.matches(path, [pattern]))
+
+
+class RawDiff(unittest.TestCase):
+    def test_reads_paths_and_symbolic_links(self):
+        raw = (
+            ":100644 100644 1111111 2222222 M\0src/a.rs\0"
+            ":000000 120000 0000000 3333333 A\0docs/x.md\0"
+            ":120000 000000 4444444 0000000 D\0docs/old.md\0"
+            ":100644 120000 5555555 6666666 T\0docs/now.md\0"
+        )
+        self.assertEqual(
+            keel_config.read_raw_diff(raw),
+            (["src/a.rs", "docs/x.md", "docs/old.md", "docs/now.md"], {"docs/x.md", "docs/old.md", "docs/now.md"}),
+        )
+
+    def test_keeps_every_character_of_a_path(self):
+        raw = ":100644 100644 1111111 2222222 M\0docs/a\nb\r.md\0"
+        self.assertEqual(keel_config.read_raw_diff(raw), (["docs/a\nb\r.md"], set()))
+
+    def test_empty_diff_is_no_paths(self):
+        self.assertEqual(keel_config.read_raw_diff(""), ([], set()))
+
+    def test_name_only_output_is_rejected(self):
+        for raw in ("src/a.rs\0README.md\0", "src/a.rs\nREADME.md\n", ":100644 100644 1 2 M\0"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                keel_config.read_raw_diff(raw)
+
+    def test_rename_records_are_rejected(self):
+        with self.assertRaises(ValueError):
+            keel_config.read_raw_diff(":100644 100644 1111111 2222222 R100\0a.rs\0b.rs\0")
+
+
+class SpecText(unittest.TestCase):
+    def test_spec_names_case_and_symbolic_links(self):
+        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+        config_section = spec[spec.index("### 8.1 What belongs in `keel.toml`"):spec.index("### 8.2 Bagang example")]
+        ci_section = spec[spec.index("### 4.2 Enforcement, layer 2"):spec.index("### 4.3 Enforcement, layer 3")]
+        self.assertIn("Matching ignores case", config_section)
+        self.assertIn("classes each printed path as harness only", config_section)
+        self.assertIn("A symbolic link (git mode `120000`)", ci_section)
+
 
 class Load(unittest.TestCase):
     def test_returns_the_parsed_config(self):

@@ -77,13 +77,13 @@ def ticket(number=184, author="quiet-node", labels=(), body=""):
     return {"number": number, "user": {"login": author}, "labels": [{"name": n} for n in labels], "body": body}
 
 
-def diff(added=None, paths=None, text="", base_tests=None, head_tests=None, repo_dir="."):
-    """Return what a pull request changes, as read_diff would read it."""
+def diff(added=None, paths=None, text="", base_tests=None, head_tests=None, repo_dir=".", links=()):
+    """Return what a pull request changes, as read_diff would read it; links are its symbolic link paths."""
     added = added or {}
     return check_pr.Diff(
         repo_dir=str(repo_dir), base="BASE", head="HEAD", added=added,
         paths=list(added if paths is None else paths), text=text,
-        base_tests=base_tests, head_tests=head_tests,
+        base_tests=base_tests, head_tests=head_tests, links=set(links),
     )  # fmt: skip
 
 
@@ -563,9 +563,9 @@ class SizeTest(TempDirCase):
 
 
 class HarnessTest(TempDirCase):
-    def harness(self, paths, config=FULL):
-        """Return the harness-alone line for a pull request that changes these paths."""
-        result = lines(config=config, change=diff(paths=paths, repo_dir=self.tmp))
+    def harness(self, paths, config=FULL, links=()):
+        """Return the harness-alone line for a pull request that changes these paths; links are symbolic links."""
+        result = lines(config=config, change=diff(paths=paths, repo_dir=self.tmp, links=links))
         return [line for line in result if "harness-alone" in line][0]
 
     def test_mixed_paths_fail_naming_both_groups(self):
@@ -640,6 +640,65 @@ class HarnessTest(TempDirCase):
         self.assertEqual(
             self.harness(["src/a.rs"], config),
             "FAIL harness-alone: harness check command exited 2: got BASE HEAD | second line",
+        )
+
+    def test_config_file_in_another_case_is_harness(self):
+        config = {**FULL, "paths": {"harness": []}}
+        self.assertEqual(
+            self.harness([".Claude/keel.toml", "src/a.rs"], config),
+            "FAIL harness-alone: changed harness paths [.Claude/keel.toml] together with other paths [src/a.rs]",
+        )
+        self.assertEqual(self.harness([".claude/KEEL.toml", "src/a.rs"], self.with_command("0"))[:4], "FAIL")
+
+    def test_symlink_is_harness(self):
+        repo = self.tmp / "links"
+        git(repo.parent, "init", "-q", "-b", "main", "--template=", str(repo))
+        (repo / "src").mkdir()
+        (repo / "src" / "a.rs").write_text("fn a() {}\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "base")
+        base = git(repo, "rev-parse", "HEAD")
+        (repo / "docs").mkdir()
+        (repo / "docs" / "x.md").symlink_to("../.claude/settings.json")
+        (repo / "src" / "a.rs").write_text("fn a() { 1; }\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "link")
+        change = check_pr.read_diff(str(repo), base, git(repo, "rev-parse", "HEAD"))
+        self.assertEqual(change.links, {"docs/x.md"})
+        result = lines(config=FULL, change=change)
+        self.assertIn(
+            "FAIL harness-alone: changed harness paths [docs/x.md] together with other paths [src/a.rs]", result
+        )
+
+    def test_symlink_is_harness_with_check_command(self):
+        config = self.with_command("0", paths=False)
+        line = self.harness(["docs/x.md", "src/a.rs"], config, links=["docs/x.md"])
+        self.assertEqual(
+            line, "FAIL harness-alone: changed harness paths [docs/x.md] together with other paths [src/a.rs]"
+        )
+
+    def test_symlink_alone_passes(self):
+        self.assertEqual(self.harness(["docs/x.md"], links=["docs/x.md"]), "PASS harness-alone")
+
+    def test_removed_symlink_is_harness(self):
+        repo = self.tmp / "gone"
+        git(repo.parent, "init", "-q", "-b", "main", "--template=", str(repo))
+        (repo / "docs").mkdir()
+        (repo / "docs" / "x.md").symlink_to("../README.md")
+        (repo / "src").mkdir()
+        (repo / "src" / "a.rs").write_text("fn a() {}\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "base")
+        base = git(repo, "rev-parse", "HEAD")
+        (repo / "docs" / "x.md").unlink()
+        (repo / "src" / "a.rs").write_text("fn a() { 1; }\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "unlink")
+        change = check_pr.read_diff(str(repo), base, git(repo, "rev-parse", "HEAD"))
+        self.assertEqual(change.links, {"docs/x.md"})
+        self.assertIn(
+            "FAIL harness-alone: changed harness paths [docs/x.md] together with other paths [src/a.rs]",
+            lines(config=FULL, change=change),
         )
 
     def test_check_command_still_treats_the_config_file_as_harness(self):
