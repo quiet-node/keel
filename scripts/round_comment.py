@@ -223,6 +223,10 @@ def check(record):
             raise RecordError(f"{where}.outcome: an upheld contest leaves claim {claim_id!r} confirmed")
     for index, fix in enumerate(need_objects(record, "fixes", required=False)):
         check_fix(fix, f"fixes[{index}]")
+    if "not_run" in record:
+        for index, skipped in enumerate(need_objects(record, "not_run", required=False)):
+            for key in ("seat", "step", "reason"):
+                need_text(skipped, key, f"not_run[{index}]")
 
 
 def compute_result(record):
@@ -362,6 +366,8 @@ def render(record):
         [f"- {item['claim']}: {item['outcome']}, on {cited(item['evidence'])}." for item in record["contests"]],
     )
     section("Fixes", [fix_line(fix) for fix in record["fixes"]])
+    if record.get("not_run"):
+        section("Not run", [f"- {item['seat']}: {item['step']} not run: {sentence(item['reason'])}" for item in record["not_run"]])
     lines.extend(["### Result", "", f"**{RESULTS[record['result']]}**"])
     return "\n".join(lines) + "\n"
 
