@@ -30,9 +30,10 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
    }
    ```
 
-2. Each clone runs this once:
+2. Each clone runs these once. The first adds the marketplace that step 1 declares; `claude plugin install` alone does not find it on a fresh machine.
 
    ```bash
+   claude plugin marketplace add "quiet-node/keel#<keel-sha>" --scope project
    claude plugin install keel@keel --scope project
    ```
 
@@ -54,7 +55,7 @@ python3 -m unittest
 claude plugin validate .
 ```
 
-The scripts use Python 3.11 or later and the standard library only.
+The scripts use Python 3.13 or later and the standard library only.
 
 ## License
 
