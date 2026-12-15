@@ -1,10 +1,12 @@
 ---
 name: review
 description: Run one round of Keel review on a pull request and post the round comment, or in record-only mode write the round record to a file and post nothing.
-allowed-tools: Bash(python3 *), Bash(printenv *), Bash(mktemp *), Bash(git fetch *), Bash(git show *), Bash(git status *), Bash(git rev-parse *), Bash(git rev-list *), Bash(git cat-file *), Bash(git diff *), Bash(git -c core.quotePath=false diff *), Bash(git worktree *), Bash(gh api user *), Bash(gh repo view *), Bash(gh pr view *), Bash(gh issue view *), Bash(gh pr comment * --body-file *), Read, Write, Agent
+allowed-tools: Bash(printenv KEEL_REPLAY_OUT), Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(git cat-file -t *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
 ---
 
 Run one round of Keel review. Decide the mode first, then work in these steps, in order.
+
+**Permissions.** The skill pre-approves only commands that read and can neither write a file nor run code. Every other step asks under the session's own permission rules: each script run, each write to `<tmp>`, the worktree, the fetch, and the post. A replay or other headless run passes its own allow list.
 
 **Mode.** Run `printenv KEEL_REPLAY_OUT`.
 
@@ -20,16 +22,17 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
 
 2. **Write the inputs.** Write these to `<tmp>`. The lead never reads the diff, the pull request body, or a comment beyond what a step names: only the agents read the change.
    - the diff: `git diff --output=<tmp>/diff.patch <base>...<head>`.
-   - the changed paths, one per line: `git -c core.quotePath=false diff --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`.
+   - the changed paths, NUL-separated, so no path name is quoted or split: `git -c core.quotePath=false diff -z --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`.
+   - when the config sets `paths.harness_check_command`, the harness paths it prints: run it in the session's checkout, never in the head's, with `{base}` and `{head}` replaced by the hashes, and write its output to `<tmp>/harness.txt`. If it fails, stop and tell the owner.
    - the ticket body: in lead mode `gh issue view <t> --repo <repo> --json body --jq .body > <tmp>/ticket.md`. In record-only mode, use the file at `KEEL_REPLAY_TICKET` as it is. Call the ticket file `<ticket file>`.
    - in lead mode only, the prior comments: `gh pr view <n> --repo <repo> --json comments > <tmp>/comments.json`.
 
    Decide the security input from the ticket's Test first section: `yes` when it marks the change security-sensitive, `no` when it plainly says the change is not, and `unknown` otherwise. When unsure, `unknown`.
 
-3. **Plan the round.** Run this. In record-only mode, leave out `--comments-file` and its path.
+3. **Plan the round.** Run this. In record-only mode, leave out `--comments-file` and its path. When the config sets no `paths.harness_check_command`, leave out `--harness-paths-file` and its path.
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_panel.py" --config <tmp>/keel.toml --paths-file <tmp>/paths.txt --ticket-file <ticket file> --security <yes|no|unknown> --comments-file <tmp>/comments.json
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_panel.py" --config <tmp>/keel.toml --paths-file <tmp>/paths.txt --ticket-file <ticket file> --security <yes|no|unknown> --comments-file <tmp>/comments.json --harness-paths-file <tmp>/harness.txt
    ```
 
    Exit 0 prints the plan as JSON: `round`, `scope`, `since` in rounds 2 and 3, `classes`, `panel`, `seats`, and `security_review` when planned. Exit 2: show the message to the owner and stop. Exit 3: the round cap is reached. Tell the owner the pull request is split or redesigned, and stop.
@@ -63,7 +66,7 @@ Run one round of Keel review. Decide the mode first, then work in these steps, i
 
 5. **Never load what is under review.** Never let a reviewer or the verifier load a skill, agent, or prompt under review. The session runs from a checkout of the default branch in lead mode and of the base in record-only mode, never from `<dir>`, so the change under review never sets the rules of its own review. Every agent reads the change from the diff file and from `git show <head>:<path>`, and uses `<dir>` only to run commands.
 
-6. **Run the security step.** When the plan holds `security_review`, start one more fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. Its prompt asks for the review that `/security-review` makes, of exactly the change in the diff file: read `<tmp>/diff.patch` and `git show <head>:<path>`, work in `<dir>`, never change the branch, never load a skill, agent, or prompt the change adds or changes, and answer `No claims.` or each finding in the claim format of the reviewer prompts, grade included, then the Model ID line. It never invokes the `/security-review` skill itself: that skill reads the diff of the session's own checkout, which in lead mode is the default branch, so it would review nothing. The security agent must answer like every planned seat: on an error or any other answer, start it again once with `model: opus`; if it fails again, stop the round and tell the owner. Each finding becomes a claim for the verifier, with seat `security`.
+6. **Run the security step.** When the plan holds `security_review`, start one more fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. Its prompt is `${CLAUDE_PLUGIN_ROOT}/prompts/security.md` with its fields filled as in step 4 and `{seat}` set to `security`: the review that `/security-review` makes, of exactly the change in the diff file, under the shared reviewer rules. It never invokes the `/security-review` skill itself: that skill reads the diff of the session's own checkout, which in lead mode is the default branch, so it would review nothing. The security agent must answer like every planned seat: on an error or any other answer, start it again once with `model: opus`; if it fails again, stop the round and tell the owner. Each finding becomes a claim for the verifier, with seat `security`.
 
 7. **Start the verifier.** Start one more fresh agent: Agent tool, `subagent_type: general-purpose`, with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/prompts/verifier.md`, never a fork, its fields filled as in step 4. Its Model ID line comes after the JSON answer. `{claims}` holds:
    - every claim of every reviewer and of the security step, whatever grade, copied whole and numbered R<round>-C1, R<round>-C2, and so on across all reviewers, such as `R2-C1` in round 2, each with its seat. Ids are unique across the pull request, so a contest, a decision, or a ticket names one claim in any round;

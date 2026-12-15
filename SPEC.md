@@ -264,7 +264,7 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 - `/security-review` runs as a tool step only when the diff touches a risky path listed in `keel.toml`, or when the ticket's Test first section marks the change security-sensitive. When unsure, run it.
 - A new module that takes input from outside the program joins the risky list in the same pull request. [T3 5/5]
 - The security step is a fresh Opus agent that makes the review `/security-review` makes, of the pull request's diff file and the files at the head. It does not invoke the `/security-review` skill, because that skill reads the diff of the session's own checkout, which is the default branch during a review, so it would review nothing. [CTO 2026-12-15]
-- Known limit: `/keel:review` pre-approves `Bash(python3 *)`, which its scripts need. That pattern also allows a Python one-liner that runs a GitHub write, so the rule that record-only mode writes nothing to GitHub rests on the skill's text and on its narrowed `gh` and `git` tools, not on the tool list alone. [CTO 2026-12-15]
+- Known limit: `/keel:review` pre-approves only commands that read and can neither write a file nor run code. Its script runs, its writes, and its post go through the session's own permission rules, so a headless run, such as the replay's record-only mode, must pass its own allow list, and the rule that record-only mode writes nothing to GitHub rests on the skill's text and that list. [CTO 2026-12-15]
 - Bagang-specific: T3 also asks Bagang to repair the checkout tooling of its security step and to measure the step's yield again (section 8.2 notes).
 
 **Round comment** [T4 5/5; R2 5/5; Owner 2026-12-15]
