@@ -210,6 +210,15 @@ Keel review is the name of the design. [Owner 2026-12-15] Section 6.1 and 6.2 ap
 - Reviewers stay blind to each other. Every finding any reviewer reports is kept, with no vote. The verifier filters them by running each one. [T1 4/5]
 - There is no debate thread and no cross-read where reviewers rate each other's findings. [R5 5/5; O3 5/5]
 
+**Before a round starts** [CTO 2026-12-15]
+
+- In lead mode, `/keel:review` starts no agent until the pull request is ready for review:
+  1. the check named by `review.required_check` is green at the head: it has a run there, and every run of it completed with success;
+  2. when the pull request says `Closes #n` and ticket n is listed in `tickets.milestones` or carries the `labels.owner_trial` label, an owner comment whose first line is `Trial <hash>:` confirms a trial of a commit of the pull request. The last such comment counts. A `Part of #n` slice needs no trial.
+- Without `review.required_check`, `/keel:review` stops in lead mode and names the key.
+- Record-only mode runs neither check: it has no pull request and no CI.
+- The round comment names the commit the owner tried and every commit after it, merges of the default branch left out, so the owner sees what the trial did not cover.
+
 **A finding counts only when a run proves it** [Owner 2026-12-15; R2 5/5; R3 5/5]
 
 - The verifier receives every behavior claim from every reviewer, whatever grade the reviewer gave it. [R2 5/5]
@@ -281,6 +290,7 @@ One comment per round, posted by the lead. It holds:
 - each refutation with its run and the step that reaches the claimed state;
 - each contest and its result;
 - each fix commit, with the fail-before-pass command and its result;
+- the commit the owner tried, and every commit after it, when the ticket needs a trial;
 - the result: clean, not clean, split or redesign, or waiting on an owner choice.
 
 **Reader checklist for performance** [Owner 2026-12-15]
@@ -420,7 +430,7 @@ Everything that differs between projects. Keel reads nothing project-specific fr
 | `commands` | Fast check, test, test list, coverage, dependency check, mutation, and nightly commands. |
 | `tests` | Required-test registry, the invariant model test, assertion names and the test-name regex for the tidy-up check, timing patterns, rerun count, load recipe, coverage floor. |
 | `benchmarks` | Benchmark command, gate percent, whether the gate is required yet. |
-| `review` | Models per agent and class, lens texts, breaker invariants, round cap. |
+| `review` | Models per agent and class, lens texts, breaker invariants, round cap, and the required CI check that must be green before a round. |
 
 Paths are glob patterns. `**` matches any depth. A pattern ending in `/` names a folder and everything below it. A file is matched by the first list that names it. [Spec]
 
@@ -582,6 +592,7 @@ required = false                             # true only after the gate is shown
 
 [review]
 round_cap = 3
+required_check = "required"                  # the CI check that must be green before a round
 invariants_lens_text = "Can the change lose, duplicate, or miscount a transaction or a cent, and can a crash or a repeat leave a wrong state?"   # ADR-0027 d.2
 breaker_invariants = ["counted-once", "never-below-reported", "journaled", "undo-step-back"]   # R1
 single_source_rules = ["money", "count", "undo"]   # R4: a second copy of these is a defect
