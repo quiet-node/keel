@@ -146,6 +146,8 @@ def load_file(path):
         raise ConfigError(f"{path}: cannot read: {error.strerror}") from error
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ConfigError(f"{path}: invalid TOML: {error}") from error
+    except RecursionError as error:
+        raise ConfigError(f"{path}: invalid TOML: nested too deeply") from error
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     errors = validate(config, schema, schema)
     if errors:
