@@ -235,7 +235,7 @@ class CorpusTest(unittest.TestCase):
         self.assertIn("'D1'", str(caught.exception))
         self.assertIn("unique", str(caught.exception))
 
-    def test_defect_without_locations_rejected(self):
+    def test_defect_without_files_rejected(self):
         for locations in ([], None):
             entry = defect_entry("D3", locations=locations)
             with self.assertRaises(replay.ReplayError) as caught:
@@ -513,6 +513,13 @@ class MatchTest(unittest.TestCase):
         defect = load_one_defect(match_regex="(?i)DROPS a row")
         self.assertTrue(replay.catches(defect, record([claim(text="Sum drops a row")])))
         self.assertFalse(replay.catches(defect, record([claim(text="sum is slow")])))
+
+    def test_claim_without_a_location_never_catches_but_counts_as_noise(self):
+        defect = load_one_defect()
+        bare = claim()
+        del bare["file"], bare["line"]
+        self.assertFalse(replay.catches(defect, record([bare])))
+        self.assertEqual(len(replay.round_record.confirmed_defects(record([bare]))), 1)
 
     def test_one_claim_must_meet_every_condition(self):
         defect = load_one_defect(
