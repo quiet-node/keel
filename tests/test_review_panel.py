@@ -435,7 +435,7 @@ class MainTest(StandIns):
             argv = ["--config", str(tmp / "keel.toml"), "--paths-file", str(tmp / "paths"),
                     "--security", security]
             if harness_paths is not None:
-                (tmp / "harness").write_text("".join(path + "\n" for path in harness_paths), encoding="utf-8")
+                (tmp / "harness").write_text("".join(path + "\0" for path in harness_paths), encoding="utf-8")
                 argv += ["--harness-paths-file", str(tmp / "harness")]
             if ticket is not None:
                 (tmp / "ticket.md").write_text(ticket, encoding="utf-8")
@@ -469,6 +469,28 @@ tests_and_simplicity = "sonnet"
         code, out, err = self.run_main(self.TOML, ["docs/a\nb.md"])
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["classes"], ["docs"])
+
+    def test_harness_paths_file_is_nul_separated(self):
+        toml = self.TOML.replace("[paths]\n", '[paths]\nharness_check_command = "check {base} {head}"\n')
+        code, out, err = self.run_main(toml, ["docs/a\nb.md"], harness_paths=["docs/a\nb.md"])
+        self.assertEqual((code, err), (2, "no model configured for seat 'gate_weakening'\n"), out)
+
+    def test_path_files_without_nul_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            listed = Path(tmp) / "paths"
+            listed.write_text("README.md\nsrc/a.rs\n", encoding="utf-8")
+            with self.assertRaises(review_panel.PanelError) as caught:
+                review_panel.read_paths(str(listed))
+            self.assertEqual(caught.exception.code, 2)
+            self.assertEqual(str(caught.exception), f"{listed}: expected NUL-separated paths, as `git diff -z` prints them")
+
+    def test_path_files_keep_every_character(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            listed = Path(tmp) / "paths"
+            listed.write_bytes(b"docs/a\rb.md\0src/c\r\nd.rs\0\0")
+            self.assertEqual(review_panel.read_paths(str(listed)), ["docs/a\rb.md", "src/c\r\nd.rs"])
+            listed.write_bytes(b"")
+            self.assertEqual(review_panel.read_paths(str(listed)), [])
 
     def test_reads_the_harness_paths(self):
         toml = self.TOML.replace("[paths]\n", '[paths]\nharness_check_command = "check {base} {head}"\n')
