@@ -90,11 +90,12 @@ def diff(added=None, paths=None, text="", base_tests=None, head_tests=None, repo
 
 
 def lines(
-    title="fix: count once", body="Closes #184", branch="fix/184-undo-mark", issue=None, config=CONFIG, change=None
+    title="fix: count once", body="Closes #184", branch="fix/184-undo-mark", issue=None, config=CONFIG, change=None,
+    config_path=".claude/keel.toml",
 ):
     """Run every check in process and return the printed lines."""
     issue = ticket() if issue is None else issue
-    return check_pr.run_checks(title, body, branch, issue, config, change)
+    return check_pr.run_checks(title, body, branch, issue, config, change, config_path)
 
 
 def git(repo, *args):
@@ -402,12 +403,14 @@ class ConfigSourceTest(TempDirCase):
         base_config = CONFIG_TOML + '[pull_requests.size]\nlimit = 500\nproduct_paths = ["src/**/*.rs"]\n'
         (cls.repo / ".claude" / "keel.toml").write_text(base_config, encoding="utf-8")
         (cls.repo / "conf" / "bad.toml").write_text(CONFIG_TOML + "\n[\n", encoding="utf-8")
+        (cls.repo / "conf" / "keel.toml").write_text(base_config, encoding="utf-8")
         git(cls.repo, "add", ".")
         git(cls.repo, "commit", "-q", "-m", "base")
         cls.base = git(cls.repo, "rev-parse", "HEAD")
         head_config = base_config.replace('owners = ["quiet-node"]', 'owners = ["quiet-node", "stranger"]')
         (cls.repo / ".claude" / "keel.toml").write_text(head_config.replace("limit = 500", "limit = 9999"), encoding="utf-8")
         (cls.repo / "src" / "a.rs").write_text("line\n" * 600, encoding="utf-8")
+        (cls.repo / "conf" / "keel.toml").write_text(head_config, encoding="utf-8")
         git(cls.repo, "add", "-A")
         git(cls.repo, "commit", "-q", "-m", "head")
         cls.head = git(cls.repo, "rev-parse", "HEAD")
@@ -435,12 +438,18 @@ class ConfigSourceTest(TempDirCase):
         self.assertIn("FAIL ticket-ref: issue #184 is written by 'stranger', not an owner", out)
         self.assertIn("FAIL size: 600 product lines, limit 500", out)
 
+    def test_harness_path_is_the_config_file_given_by_config(self):
+        code, out, err = self.run_pull_request("--config-ref", self.base, "--config", "conf/keel.toml")
+        self.assertEqual(code, 1, err)
+        self.assertIn("FAIL harness-alone: changed harness paths [conf/keel.toml] together with other paths", out)
+        self.assertNotIn(".claude/keel.toml", out)
+
     def test_without_a_ref_the_checked_out_config_is_read(self):
         code, out, err = self.run_pull_request()
         self.assertIn("PASS ticket-ref", out)
         self.assertIn("PASS size", out)
         self.assertEqual([line for line in out.splitlines() if line.startswith("FAIL")],
-                         ["FAIL harness-alone: changed harness paths [.claude/keel.toml] together with other paths [src/a.rs]"])
+                         ["FAIL harness-alone: changed harness paths [.claude/keel.toml] together with other paths [conf/keel.toml, src/a.rs]"])
         self.assertEqual(code, 1, err)
 
     def test_config_path_names_the_file_under_the_ref(self):
@@ -574,6 +583,23 @@ class HarnessTest(TempDirCase):
             "FAIL harness-alone: changed harness paths [.claude/keel.toml] together with other paths [README.md]",
         )
         self.assertEqual(self.harness([".claude/keel.toml", "README.md"], CONFIG)[:4], "FAIL")
+
+    def test_config_file_named_by_config_path_is_the_harness_path(self):
+        change = diff(paths=["conf/keel.toml", "README.md"], repo_dir=self.tmp)
+        result = lines(config=CONFIG, change=change, config_path="conf/keel.toml")
+        self.assertIn(
+            "FAIL harness-alone: changed harness paths [conf/keel.toml] together with other paths [README.md]", result
+        )
+
+    def test_config_path_is_compared_normalized(self):
+        change = diff(paths=["conf/keel.toml", "README.md"], repo_dir=self.tmp)
+        result = lines(config=CONFIG, change=change, config_path="./conf//keel.toml")
+        self.assertTrue(any(line.startswith("FAIL harness-alone") for line in result), result)
+
+    def test_default_config_file_is_not_harness_when_config_path_differs(self):
+        change = diff(paths=[".claude/keel.toml", "README.md"], repo_dir=self.tmp)
+        result = lines(config=CONFIG, change=change, config_path="conf/keel.toml")
+        self.assertIn("PASS harness-alone", result)
 
     def test_check_command_exit_0_passes(self):
         config = self.with_command("0")
