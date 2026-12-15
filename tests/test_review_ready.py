@@ -43,7 +43,8 @@ def comment(body, login="quiet-node"):
 
 def ready(config=CONFIG, runs=None, ticket=19, link="Closes", labels=(), comments=(), commits=COMMITS):
     """Return what review_ready.ready gives for these inputs."""
-    return review_ready.ready(config, run() if runs is None else runs, ticket, link, list(labels), list(comments), commits)
+    runs = (run() if runs is None else runs)["check_runs"]
+    return review_ready.ready(config, runs, ticket, link, list(labels), list(comments), commits)
 
 
 class ReadyTest(unittest.TestCase):
