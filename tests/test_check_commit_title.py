@@ -4,34 +4,12 @@ import io
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-
-if not (SCRIPTS / "keel_config.py").exists():
-    # Stand-in for the loader that ticket #5 ships. Tests only; removed in effect once #5 lands.
-    import types
-
-    standin = types.ModuleType("keel_config")
-
-    class ConfigError(Exception):
-        pass
-
-    def load(project_dir):
-        path = Path(project_dir) / ".claude" / "keel.toml"
-        try:
-            with open(path, "rb") as handle:
-                return tomllib.load(handle)
-        except (OSError, tomllib.TOMLDecodeError) as error:
-            raise ConfigError(f"{path}: {error}") from error
-
-    standin.ConfigError = ConfigError
-    standin.load = load
-    sys.modules["keel_config"] = standin
 
 import check_commit_title  # noqa: E402
 import keel_config  # noqa: E402
@@ -44,6 +22,7 @@ def write_config(root, types=TYPES, scopes=()):
     claude.mkdir(exist_ok=True)
     listing = lambda items: ", ".join(f'"{item}"' for item in items)
     (claude / "keel.toml").write_text(
+        'version = 1\n[project]\nrepo = "acme/app"\ndefault_branch = "main"\nowners = ["acme"]\n'
         f"[commits]\ntypes = [{listing(types)}]\nscopes = [{listing(scopes)}]\nsignoff = true\n"
     )
 
@@ -153,6 +132,15 @@ class TitleTest(CliCase):
         code, _, err = self.title("feat: x")
         self.assertEqual(code, 2)
         self.assertIn(str(caught.exception), err)
+
+
+    def test_missing_commits_table_exits_2(self):
+        (Path(self.root) / ".claude" / "keel.toml").write_text(
+            'version = 1\n[project]\nrepo = "acme/app"\ndefault_branch = "main"\nowners = ["acme"]\n'
+        )
+        code, _, err = self.title("feat: x")
+        self.assertEqual(code, 2)
+        self.assertIn("commits", err)
 
 
 class MessageTest(CliCase):

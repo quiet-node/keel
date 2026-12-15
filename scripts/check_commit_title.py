@@ -87,15 +87,19 @@ def main(argv=None):
     parser.add_argument("--project-dir", default=os.environ.get("CLAUDE_PROJECT_DIR", "."))
     args = parser.parse_args(argv)
     try:
-        commits = keel_config.load(args.project_dir)["commits"]
+        config = keel_config.load(args.project_dir)
     except keel_config.ConfigError as error:
         print(error, file=sys.stderr)
         return 2
+    if "commits" not in config:
+        print("commits: required table is missing from .claude/keel.toml", file=sys.stderr)
+        return 2
+    types, scopes = config["commits"]["types"], config["commits"].get("scopes", [])
     if args.title is not None:
-        errors = check_title(args.title, commits["types"], commits["scopes"], args.squash)
+        errors = check_title(args.title, types, scopes, args.squash)
     else:
         text = Path(args.message_file).read_text()
-        errors = check_message(text, commits["types"], commits["scopes"], args.squash)
+        errors = check_message(text, types, scopes, args.squash)
     for error in errors:
         print(error, file=sys.stderr)
     return 1 if errors else 0
