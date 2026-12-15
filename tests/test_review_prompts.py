@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
+SPEC = Path(__file__).resolve().parents[1] / "SPEC.md"
 
 LENS_PROMPTS = (
     "correctness",
@@ -195,8 +196,6 @@ class PromptTest(unittest.TestCase):
             "A claim you can neither reproduce nor refute stays open, with the reason it could not be run.",
             "Every verdict names the command or the quoted line it rests on.",
             "A run at the head passes, and that run reaches the state the claim names.",
-            "A quoted record line permits the behavior, and no release-blocking invariant breaks.",
-            '"The ticket asks for it" never refutes a claim that breaks a release-blocking invariant.',
             "A performance claim is a defect only when you show it on a big input",
             "You judge a contest only on a test that passes at the head or a quoted record line.",
             "run its reproduction on the commit before the fix and require a test failure",
@@ -209,6 +208,32 @@ class PromptTest(unittest.TestCase):
         for phrase in phrases:
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_verifier_guard_covers_every_invariant(self):
+        text = read("verifier")
+        for phrase in (
+            "5. The project's invariants, each with whether it is release-blocking: {invariants}.",
+            "2. A quoted record line permits the behavior, and no invariant on the project's list breaks, "
+            "release-blocking or not.",
+            '"The ticket asks for it" never refutes a claim that breaks an invariant on the project\'s list, '
+            "release-blocking or not.",
+            "A contest by a quoted record line is upheld only under case 2 of the refutation rule above.",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("no release-blocking invariant breaks", text)
+        self.assertNotIn("The release-blocking invariants:", text)
+
+    def test_verifier_pins_text_that_states_behavior(self):
+        fixes = read("verifier").split("## Fixes", 1)[1].split("## Answer", 1)[0]
+        for phrase in (
+            "A fix to text that states how the code behaves also names the test that pins that behavior.",
+            "Run that test at the head: a pass refutes the carried claim by that run, with its entry in "
+            '`"refutations"`.',
+            "With no such test, or a test that fails, the fix is not shown: the claim stays confirmed.",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, fixes)
 
     def test_verifier_answers_with_record_fields(self):
         text = read("verifier")
@@ -229,6 +254,50 @@ class PromptTest(unittest.TestCase):
         used = set(re.findall(r"\{([a-z_]+)\}", read("verifier")))
         self.assertLessEqual(used, VERIFIER_PLACEHOLDERS)
         self.assertIn("claims", used)
+
+
+def spec_section(start, end):
+    """Return the SPEC.md text from the heading start up to the heading end."""
+    text = SPEC.read_text(encoding="utf-8")
+    return text[text.index(start) : text.index(end)]
+
+
+class SpecTest(unittest.TestCase):
+    def test_refutation_guard_covers_every_invariant(self):
+        rules = spec_section("### 6.1 Rules that apply now", "### 6.2 Models")
+        for phrase in (
+            "2. A quoted record line permits the behavior, and no invariant listed in `keel.toml` breaks, "
+            "release-blocking or not.",
+            '"The ticket asks for it" never refutes a claim that breaks an invariant listed in `keel.toml`, '
+            "release-blocking or not.",
+            "A contest by a quoted record line is upheld only under case 2.",
+            "`release_blocking` decides only which defects get the release-blocking label, and through that "
+            "label the fail-before-pass gate of section 7.3 and the release block of section 7.4.",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rules)
+        self.assertNotIn("no invariant listed as release-blocking", rules)
+        self.assertNotIn("never refutes a claim that breaks a release-blocking invariant", rules)
+        terms = spec_section("## 2. Terms", "## 3. Tickets")
+        self.assertIn("and no invariant listed in `keel.toml` breaks.", terms)
+        self.assertNotIn("no release-blocking invariant breaks", terms)
+
+    def test_text_fix_names_its_pinning_test(self):
+        rules = spec_section("### 6.1 Rules that apply now", "### 6.2 Models")
+        self.assertIn(
+            "A fix to text that states how the code behaves also names the test that pins that behavior. "
+            "The verifier runs that test at the head, and a pass refutes the claim by that run. "
+            "With no such test, the fix is not shown. [CTO 2026-12-15]",
+            rules,
+        )
+        owner_calls = spec_section("### 11.1 Owner calls", "### 11.2 Design questions")
+        self.assertIn(
+            "O8: the test-pin rule for text that states how the code behaves today is in force by CTO ruling "
+            "of 2026-12-15 (section 6.1). Whether a decision about future behavior names the ticket whose "
+            "tests will pin it stays open.",
+            owner_calls,
+        )
+        self.assertIn("| O8 | 2/5 | 6.1 (its pin rule for today's behavior, by CTO ruling), 11.1 |", SPEC.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

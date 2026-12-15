@@ -149,6 +149,19 @@ def seat_model(seat, models, condition):
     return entry
 
 
+def owner_comments(comments, owners):
+    """Yield (first line, comment) for each comment by an owner, in order.
+
+    GitHub logins ignore case, so the comparison does too. Only the first line
+    is a marker, so a marker quoted further down a comment is never read.
+    """
+    owners = {owner.casefold() for owner in owners}
+    for comment in comments:
+        login = (comment.get("author") or {}).get("login") or ""
+        if login.casefold() in owners:
+            yield comment.get("body", "").split("\n", 1)[0].strip(), comment
+
+
 def round_of(comments, owners):
     """Return the round number and the head of the last round, if any.
 
@@ -160,13 +173,8 @@ def round_of(comments, owners):
     """
     if comments and not owners:
         raise PanelError(2, "project.owners: required to count round markers")
-    owners = {owner.casefold() for owner in owners}
     heads = []
-    for comment in comments:
-        login = (comment.get("author") or {}).get("login") or ""
-        if login.casefold() not in owners:
-            continue
-        first_line = comment.get("body", "").split("\n", 1)[0].strip()
+    for first_line, comment in owner_comments(comments, owners):
         found = MARKER.fullmatch(first_line)
         if found:
             heads.append(found.group(2))
