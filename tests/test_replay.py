@@ -824,6 +824,23 @@ class OutputTest(RepoCase):
         self.assertIn("changed its frozen files during the run", stdout.getvalue())
         self.assertTrue((self.out / "metrics.json").exists())
 
+    def test_edit_on_the_last_run_stops_before_the_next_design(self):
+        counter = self.work / "count"
+        mutate = f"open({str(self.work / 'mutating.md')!r}, 'a').write('x'); open({str(counter)!r}, 'a').write('1')"
+        other = f"open({str(counter)!r}, 'a').write('2')"
+        first = write_design(self.work, "mutating", [sys.executable, "-c", mutate], {"mutating.md": "frozen\n"})
+        second = write_design(self.work, "other", [sys.executable, "-c", other])
+        corpus = write_corpus(self.work, [defect_entry("D1", base=self.first, head=self.first)], [])
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            code = replay.main(
+                ["--corpus", str(corpus), "--design", str(first), "--design", str(second), "--runs", "1",
+                 "--out-dir", str(self.out), "--repo", str(self.repo)]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("design 'mutating' is not frozen", stderr.getvalue())
+        self.assertEqual(counter.read_text(), "1")
+
     def test_json_written_to_out_dir(self):
         self.run_main()
         metrics = json.loads((self.out / "metrics.json").read_text())
