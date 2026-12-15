@@ -199,6 +199,12 @@ class RecordTest(unittest.TestCase):
         bad["contests"][0]["outcome"] = "upheld"
         self.assertRejected(bad, "contests[0].outcome: an upheld contest leaves claim 'C1' confirmed")
 
+    def test_not_run_names_seat_step_and_reason(self):
+        good = record(not_run=[{"seat": "reader", "step": "code-review", "reason": "record-only"}])
+        round_comment.validate(good)
+        self.assertRejected(record(not_run="code-review"), "not_run: required")
+        self.assertRejected(record(not_run=[{"seat": "reader", "step": "code-review"}]), "not_run[0].reason: required")
+
     def test_text_exemption_is_valid(self):
         good = record()
         good["fixes"][1]["exempt"] = {"kind": "text", "quote": {"source": "README.md:3", "text": "Run `make`."}}
@@ -310,6 +316,11 @@ class RenderTest(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 self.assertIn(line + "\n", body)
+
+    def test_not_run_is_rendered(self):
+        body = round_comment.render(record(not_run=[{"seat": "reader", "step": "code-review", "reason": "record-only"}]))
+        self.assertIn("### Not run\n\n- reader: code-review not run: record-only.\n", body)
+        self.assertNotIn("### Not run", round_comment.render(copy.deepcopy(RECORD)))
 
     def test_free_text_stays_on_its_line(self):
         forged = record()

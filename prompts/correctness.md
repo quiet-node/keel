@@ -6,7 +6,7 @@
 
 ### Step 1
 
-Run the `code-review` skill through the Skill tool with the arguments `high {n}`, exactly. Never add `--fix`, `--comment`, `--max-findings`, or `ultra`, and never pass another level. Its findings are candidates, nothing more. In rounds 2 and 3, keep only those on lines this round's scope covers.
+Run the `code-review` skill through the Skill tool with the arguments `high {n}`, exactly. Never add `--fix`, `--comment`, `--max-findings`, or `ultra`, and never pass another level. Its findings are candidates, nothing more. In rounds 2 and 3, keep only those on lines this round's scope covers. When `{n}` is `none`, no pull request exists: skip this step.
 
 ### Step 2
 
