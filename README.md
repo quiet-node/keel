@@ -8,7 +8,7 @@ Keel is a Claude Code plugin that gives an agent-built repository one consistent
 - `/keel:commit`: Conventional Commits 1.0.0 titles with a sign-off.
 - `/keel:setup`: copies Keel's CI files into a project at the pinned Keel version.
 
-Each project keeps its own values (invariants, risky paths, commands, size limit, models) in `.claude/keel.yml`.
+Each project keeps its own values (invariants, risky paths, commands, size limit, models) in `.claude/keel.toml`.
 
 The design is in [SPEC.md](SPEC.md). Keel is under construction; see the open issues.
 
