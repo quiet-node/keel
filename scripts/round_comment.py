@@ -24,6 +24,7 @@ from review_panel import MARKER_LINE
 
 CLASSES = ("docs", "code", "test-first", "rules")
 HASH = re.compile(r"[0-9a-f]{40}")
+CLAIM_ID = re.compile(r"[A-Za-z0-9-]+")
 RESULTS = {
     "clean": "Clean.",
     "not_clean": "Not clean.",
@@ -121,6 +122,8 @@ def check_claims(claims):
     for index, claim in enumerate(claims):
         where = f"claims[{index}]"
         claim_id = need_text(claim, "id", where)
+        if not CLAIM_ID.fullmatch(claim_id):
+            raise RecordError(f"{where}.id: expected letters, digits, and hyphens only, got {claim_id!r}")
         if claim_id in ids:
             raise RecordError(f"{where}.id: {claim_id!r} is used twice")
         ids.add(claim_id)
