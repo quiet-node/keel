@@ -199,7 +199,7 @@ class MessageTest(CliCase):
 
     def test_git_commit_s_output_passes(self):
         git = lambda *a: subprocess.run(
-            ["git", *a], cwd=self.root, check=True, capture_output=True, text=True
+            ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *a], cwd=self.root, check=True, capture_output=True, text=True
         ).stdout
         git("init", "-q")
         git("config", "user.name", "Ada Lovelace")
