@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import review_gate  # noqa: E402
+import review_panel  # noqa: E402
 import round_comment  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -22,6 +23,7 @@ HEAD = "a" * 40
 OLD = "b" * 40
 OTHER = "c" * 40
 CONFIG = FIXTURES / "tickets" / "project" / ".claude" / "keel.toml"
+TAMPERED = "an owner's comment on this pull request was edited by someone other than an owner"
 
 
 def round_record(head=HEAD, round=1, claims=()):
@@ -132,11 +134,7 @@ class DecisionTest(unittest.TestCase):
         body = round_body(round_record())
         for editors in ([STRANGER], [OWNER, STRANGER], [STRANGER, OWNER], [None]):
             with self.subTest(editors=editors):
-                self.assertStatus(
-                    decide([node(body, editors=editors)]),
-                    "failure",
-                    "round comment for head aaaaaaa was edited by someone other than an owner",
-                )
+                self.assertStatus(decide([node(body, editors=editors)]), "failure", TAMPERED)
 
     def test_edit_history_past_the_page_is_failure(self):
         comment = node(round_body(round_record()), editors=[OWNER])
@@ -152,9 +150,22 @@ class DecisionTest(unittest.TestCase):
         long_history["userContentEdits"]["totalCount"] = 101
         self.assertEqual(decide([clean, long_history]).state, "failure")
 
-    def test_stranger_edit_of_an_older_head_round_is_irrelevant(self):
-        old = node(round_body(round_record(head=OLD)), editors=[STRANGER])
-        self.assertEqual(decide([old, node(round_body(round_record()))]).state, "success")
+    def test_first_line_tamper_of_a_later_round_never_revives_an_earlier_clean_round(self):
+        clean = node(round_body(round_record(round=1)))
+        not_clean = round_body(round_record(round=2, claims=[owned_defect()]))
+        for tampered in ("x" + not_clean, not_clean.replace(HEAD, OLD, 1), "gone"):
+            with self.subTest(first_line=tampered.split("\n", 1)[0][:30]):
+                self.assertStatus(decide([clean, node(tampered, editors=[OWNER, STRANGER])]), "failure", TAMPERED)
+
+    def test_stranger_edit_of_any_owner_comment_is_failure(self):
+        clean = node(round_body(round_record()))
+        for edited in (node(round_body(round_record(head=OLD)), editors=[STRANGER]), node("looks good", editors=[STRANGER])):
+            with self.subTest(body=edited["body"][:20]):
+                self.assertStatus(decide([edited, clean]), "failure", TAMPERED)
+
+    def test_edit_of_a_stranger_comment_is_irrelevant(self):
+        edited = node("drive-by note", author=STRANGER, editors=[STRANGER])
+        self.assertEqual(decide([edited, node(round_body(round_record()))]).state, "success")
 
     def test_owner_edit_counts(self):
         edited = node(round_body(round_record()), editors=[OWNER, OWNER])
@@ -250,6 +261,21 @@ class DecisionTest(unittest.TestCase):
             with self.subTest(state=status.state):
                 self.assertNotIn("::", status.description)
                 self.assertLessEqual(len(status.description), 140)
+
+
+class SingleSourceTest(unittest.TestCase):
+    def test_patterns_and_owner_helpers_have_one_copy(self):
+        for name in ("HASH", "COMMENT_URL", "EDITS_PAGE"):
+            with self.subTest(name=name):
+                self.assertNotIn(name, vars(review_gate))
+        self.assertIs(review_gate.is_owner, review_panel.is_owner)
+        self.assertIs(review_gate.first_line, review_panel.first_line)
+
+    def test_owner_helpers(self):
+        self.assertTrue(review_panel.is_owner("ACME-Owner", [OWNER]))
+        self.assertFalse(review_panel.is_owner(None, [OWNER]))
+        self.assertFalse(review_panel.is_owner("acme-owner-bot", [OWNER]))
+        self.assertEqual(review_panel.first_line("  <!-- x -->  \nrest"), "<!-- x -->")
 
 
 def git(repo, *args, check=True):
@@ -387,6 +413,27 @@ class MechanicalTest(unittest.TestCase):
         status = decide(self.comments(HEAD, self.repo.reviewed), merge_check=self.repo.check())
         self.assertEqual(status.state, "failure")
 
+    def test_shallow_checkout_fetches_history_for_a_mechanical_round(self):
+        merged = self.repo.merge_main_into_topic()
+        git(self.repo.path, "update-ref", "refs/pull/7/head", merged)
+        with tempfile.TemporaryDirectory() as other:
+            clone = Path(other) / "base"
+            git(Path(other), "clone", "-q", "--depth", "1", "--branch", "main", f"file://{self.repo.path}", str(clone))
+            self.assertEqual(git(clone, "rev-parse", "--is-shallow-repository"), "true")
+            comments = self.comments(merged, self.repo.reviewed)
+            unfetched = review_gate.git_merge_check(str(clone), "HEAD")
+            self.assertEqual(decide(comments, head=merged, merge_check=unfetched).state, "failure")
+            fetched = review_gate.git_merge_check(str(clone), "HEAD", "refs/pull/7/head")
+            self.assertEqual(decide(comments, head=merged, merge_check=fetched).state, "success")
+
+    def test_failed_fetch_is_an_error(self):
+        merged = self.repo.merge_main_into_topic()
+        for pull_ref in ("refs/pull/8/head", "refs/heads/main", "refs/pull/7/head:x"):
+            with self.subTest(pull_ref=pull_ref):
+                check = review_gate.git_merge_check(str(self.repo.path), "main", pull_ref)
+                with self.assertRaises(review_gate.GateError):
+                    check(merged, self.repo.reviewed)
+
 
 def page(head, nodes, has_next=False, cursor=None):
     """Return one page of the gate's GraphQL query, as `gh api graphql --paginate --slurp` writes it."""
@@ -422,37 +469,118 @@ class InputTest(unittest.TestCase):
                     review_gate.read_pull_request(pages)
 
 
+def pull(author=OWNER, head=HEAD, base="main"):
+    """Return a pull request as the REST API returns it, with the fields the gate reads."""
+    return {"user": {"login": author} if author else None, "head": {"sha": head}, "base": {"ref": base}}
+
+
+def statuses(*entries, pages=1):
+    """Return the combined status of a commit, split over pages, holding (context, state, description) entries."""
+    items = [{"context": context, "state": state, "description": text} for context, state, text in entries]
+    return [{"state": "pending", "statuses": items[index::pages]} for index in range(pages)]
+
+
+class PullTest(unittest.TestCase):
+    def test_reads_the_rest_pull_request(self):
+        self.assertEqual(review_gate.Pull.from_rest(pull()), review_gate.Pull(OWNER, HEAD, "main"))
+        self.assertEqual(review_gate.Pull.from_rest(pull(author=None)).author, None)
+
+    def test_bad_pull_request_is_an_error(self):
+        for data in ({}, [], pull(head="abc"), pull(base=None), {**pull(), "head": None}):
+            with self.subTest(data=data):
+                with self.assertRaises(review_gate.GateError):
+                    review_gate.Pull.from_rest(data)
+
+    def test_only_an_owner_pull_request_is_in_scope(self):
+        self.assertTrue(review_gate.in_scope(review_gate.Pull(OWNER, HEAD, "main"), [OWNER]))
+        self.assertTrue(review_gate.in_scope(review_gate.Pull("ACME-Owner", HEAD, "main"), [OWNER]))
+        for author in (STRANGER, None, "acme-owner-bot"):
+            with self.subTest(author=author):
+                self.assertFalse(review_gate.in_scope(review_gate.Pull(author, HEAD, "main"), [OWNER]))
+
+    def test_invalid_config_keeps_the_gate_in_scope(self):
+        self.assertTrue(review_gate.in_scope(review_gate.Pull(STRANGER, HEAD, "main"), None))
+
+
+class StatusOfTest(unittest.TestCase):
+    def status_of(self, base="main", owners=(OWNER,), comments=None):
+        """Return the gate's status for an owner's pull request on head with base."""
+        comments = [node(round_body(round_record()))] if comments is None else comments
+        found = [review_gate.Comment.from_node(item) for item in comments]
+        owners = list(owners) if owners is not None else None
+        return review_gate.status_of(review_gate.Pull(OWNER, HEAD, base), found, owners, "main", never_merges)
+
+    def test_clean_round_on_the_default_branch_is_success(self):
+        self.assertEqual(self.status_of().state, "success")
+
+    def test_base_other_than_the_default_branch_is_failure(self):
+        status = self.status_of(base="release")
+        self.assertEqual(
+            (status.state, status.description), ("failure", "pull request for head aaaaaaa does not target the default branch")
+        )
+
+    def test_invalid_config_is_failure(self):
+        status = self.status_of(owners=None)
+        self.assertEqual((status.state, status.description), ("failure", "Keel config on the default branch is invalid"))
+
+
+class LatestTest(unittest.TestCase):
+    def test_reads_the_latest_gate_status(self):
+        pages = statuses(("ci", "success", "ok"), ("keel/review", "success", "clean"), pages=2)
+        self.assertEqual(review_gate.latest_of(pages), ("success", "clean"))
+        self.assertIsNone(review_gate.latest_of(statuses(("ci", "success", "ok"))))
+        self.assertIsNone(review_gate.latest_of([{"state": "pending", "statuses": []}]))
+
+    def test_bad_combined_status_is_an_error(self):
+        for pages in ([], {}, [{"statuses": "x"}], [{"statuses": [{"context": "keel/review", "state": "success"}]}]):
+            with self.subTest(pages=pages):
+                with self.assertRaises(review_gate.GateError):
+                    review_gate.latest_of(pages)
+
+    def test_posts_only_a_change(self):
+        status = review_gate.Status("success", "clean", "https://github.com/acme/ledger/pull/7#issuecomment-1")
+        self.assertFalse(review_gate.changed(status, ("success", "clean")))
+        for latest in (None, ("pending", "clean"), ("success", "clean Keel review round 2 for head aaaaaaa")):
+            with self.subTest(latest=latest):
+                self.assertTrue(review_gate.changed(status, latest))
+
+
 class MainTest(unittest.TestCase):
-    def run_main(self, pages, config=CONFIG):
-        """Run the script on pages and return (exit code, stdout, stderr, status JSON or None)."""
+    def run_main(self, pages, config=CONFIG, pull_data=None, latest=None):
+        """Run decide on pages and return (exit code, stdout, stderr, status JSON or None)."""
         with tempfile.TemporaryDirectory() as directory:
-            pr_file = Path(directory) / "pr.json"
-            pr_file.write_text(json.dumps(pages), encoding="utf-8")
+            files = {}
+            for name, data in (("pr", pages), ("pull", pull() if pull_data is None else pull_data),
+                               ("latest", statuses() if latest is None else latest)):
+                files[name] = Path(directory) / f"{name}.json"
+                files[name].write_text(json.dumps(data), encoding="utf-8")
             out = Path(directory) / "status.json"
             stdout, stderr = io.StringIO(), io.StringIO()
-            argv = ["decide", "--pr-file", str(pr_file), "--config", str(config), "--repo-dir", directory,
+            argv = ["decide", "--pull", str(files["pull"]), "--pr-file", str(files["pr"]), "--latest", str(files["latest"]),
+                    "--config", str(config), "--default-branch", "main", "--repo-dir", directory,
                     "--default-ref", "HEAD", "--out", str(out)]
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 code = review_gate.main(argv)
             status = json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
         return code, stdout.getvalue(), stderr.getvalue(), status
 
-    def test_head_prints_the_head(self):
+    def run_scope(self, pull_data, config=CONFIG):
+        """Run scope on pull_data and return (exit code, stdout)."""
         with tempfile.TemporaryDirectory() as directory:
-            pr_file = Path(directory) / "pr.json"
-            pr_file.write_text(json.dumps([page(HEAD, [])]), encoding="utf-8")
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = review_gate.main(["head", "--pr-file", str(pr_file)])
-            self.assertEqual((code, out.getvalue(), err.getvalue()), (0, HEAD + "\n", ""))
-            pr_file.write_text("{}", encoding="utf-8")
+            pull_file = Path(directory) / "pull.json"
+            pull_file.write_text(json.dumps(pull_data), encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
-                code = review_gate.main(["head", "--pr-file", str(pr_file)])
-            self.assertEqual((code, out.getvalue()), (2, ""))
+                code = review_gate.main(["scope", "--pull", str(pull_file), "--config", str(config)])
+        return code, out.getvalue()
 
-    def test_writes_the_status_and_prints_the_head(self):
+    def test_scope_prints_whether_the_gate_applies(self):
+        self.assertEqual(self.run_scope(pull()), (0, "true\n"))
+        self.assertEqual(self.run_scope(pull(author=STRANGER)), (0, "false\n"))
+        self.assertEqual(self.run_scope({}), (2, ""))
+
+    def test_writes_a_changed_status(self):
         code, out, _, status = self.run_main([page(HEAD, [node(round_body(round_record()))])])
-        self.assertEqual((code, out), (0, HEAD + "\n"))
+        self.assertEqual((code, out), (0, ""))
         self.assertEqual(
             status,
             {
@@ -462,6 +590,27 @@ class MainTest(unittest.TestCase):
                 "target_url": "https://github.com/acme/ledger/pull/7#issuecomment-1",
             },
         )
+
+    def test_writes_nothing_when_the_status_is_unchanged(self):
+        latest = statuses(("keel/review", "success", "clean Keel review round 1 for head aaaaaaa"))
+        code, out, _, status = self.run_main([page(HEAD, [node(round_body(round_record()))])], latest=latest)
+        self.assertEqual((code, out, status), (0, "", None))
+        code, _, _, status = self.run_main([page(HEAD, [])], latest=latest)
+        self.assertEqual((code, status["state"]), (0, "pending"))
+
+    def test_unreadable_latest_status_writes_no_status(self):
+        code, _, err, status = self.run_main([page(HEAD, [])], latest={})
+        self.assertEqual((code, status), (2, None))
+        self.assertTrue(err)
+
+    def test_head_moved_since_the_pull_request_was_read_writes_no_status(self):
+        code, _, err, status = self.run_main([page(HEAD, [node(round_body(round_record()))])], pull_data=pull(head=OLD))
+        self.assertEqual((code, status), (2, None))
+        self.assertIn("the head moved", err)
+
+    def test_base_other_than_the_default_branch_is_failure(self):
+        code, _, _, status = self.run_main([page(HEAD, [node(round_body(round_record()))])], pull_data=pull(base="release"))
+        self.assertEqual((code, status["state"]), (0, "failure"))
 
     def test_pending_status_has_no_target_url(self):
         code, _, _, status = self.run_main([page(HEAD, [])])
@@ -474,7 +623,7 @@ class MainTest(unittest.TestCase):
             config = Path(directory) / "keel.toml"
             config.write_text("version = 1\n", encoding="utf-8")
             code, out, _, status = self.run_main([page(HEAD, [node(round_body(round_record()))])], config)
-        self.assertEqual((code, out), (0, HEAD + "\n"))
+        self.assertEqual((code, out), (0, ""))
         self.assertEqual(status["state"], "failure")
         self.assertEqual(status["description"], "Keel config on the default branch is invalid")
 

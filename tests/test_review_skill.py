@@ -260,6 +260,7 @@ class SkillTest(unittest.TestCase):
         text = body()
         self.assertIn("its `effort`, the effort set in its Agent call, or `default` when the call set none", step(text, 8))
         self.assertIn("Save each agent's whole answer, as returned, to `<tmp>/reports/<i>.md`", text)
+        self.assertIn("An agent that returned nothing gets a report file holding the line `No report: the agent returned nothing.`", text)
 
     def test_mechanical_round_step(self):
         mechanical = step(body(), 11)

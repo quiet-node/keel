@@ -1,5 +1,6 @@
 """Checks that README.md and SPEC.md describe the keel/review gate a project installs."""
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -28,6 +29,30 @@ class GateDocsTest(unittest.TestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, install)
+
+    def test_readme_rule_adds_the_check_next_to_existing_ones(self):
+        install = section((ROOT / "README.md").read_text(encoding="utf-8"), "## Install")
+        self.assertIn("never replace", install)
+        blocks = re.findall(r"```json\n(.*?)```", install, re.S)
+        rules = [json.loads(block) for block in blocks if "required_status_checks" in block]
+        self.assertEqual(len(rules), 1)
+        checks = rules[0]["parameters"]["required_status_checks"]
+        self.assertIn({"context": "keel/review", "integration_id": 15368}, checks)
+        self.assertGreater(len(checks), 1)
+
+    def test_spec_states_the_gate_limits_plainly(self):
+        delivery = section((ROOT / "SPEC.md").read_text(encoding="utf-8"), "## 9. Delivery and pinning")
+        for phrase in (
+            "stops mistakes and outsiders, not a session that holds the owner's token",
+            "without a merge",
+            "post a made-up clean round",
+            "only network read before",
+            "posts nothing",
+            "fails closed",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, delivery)
+        self.assertNotIn("none cancelled", delivery)
 
     def test_spec_describes_the_gate(self):
         spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")

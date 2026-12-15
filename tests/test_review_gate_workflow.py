@@ -1,10 +1,15 @@
 """Structural tests for .github/workflows/review-gate.yml, the reusable workflow that sets the keel/review status.
 
 The shared contract of Keel's reusable workflows is in test_reusable_contract.py; these tests pin what
-only the gate does: its permissions, when it runs, how it reads the head, and where it posts.
+only the gate does: its permissions, when it runs, how it finds the head, when it posts, and how it
+fails closed. The first step runs for real under bash, since it decides alone whether a run may post.
 """
 
+import json
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -13,6 +18,14 @@ from tests import workflow_text as wt
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "review-gate.yml"
 QUERY = ROOT / "scripts" / "review_gate.graphql"
+REPOSITORY = "acme/ledger"
+HEAD = "a" * 40
+SAME_REPO = "steps.pull.outputs.same_repo == 'true'"
+IN_SCOPE = "steps.scope.outputs.gate == 'true'"
+FAIL_CLOSED = (
+    "if: ${{ (failure() || cancelled()) && steps.pull.outputs.same_repo == 'true' "
+    "&& steps.scope.outputs.gate != 'false' }}"
+)
 
 
 def text():
@@ -28,6 +41,63 @@ def job():
     return lines
 
 
+def steps():
+    """Return each step of the job as one string."""
+    return ["\n".join(step) for step in wt.split_steps(job())]
+
+
+def condition(step):
+    """Return the `if:` line of a step, stripped, or None."""
+    found = re.search(r"(?m)^\s+if: (.*)$", step)
+    return f"if: {found.group(1)}" if found else None
+
+
+def run_of(step):
+    """Return the dedented `run:` text of a step."""
+    (block,) = wt.run_blocks(step.split("\n"))
+    return textwrap.dedent(block)
+
+
+def first_step(event_name, event, pull=None):
+    """Run the job's first step under bash for one event and return (exit code, outputs, gh calls).
+
+    A fake `gh` on PATH prints pull for any call and records its arguments, so the step's one
+    network read is visible.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        (tmp / "event.json").write_text(json.dumps(event), encoding="utf-8")
+        (tmp / "bin").mkdir()
+        fake = tmp / "bin" / "gh"
+        fake.write_text(f'#!/bin/sh\necho "$*" >> "{tmp}/gh.log"\ncat "{tmp}/rest.json"\n', encoding="utf-8")
+        fake.chmod(0o755)
+        (tmp / "rest.json").write_text(json.dumps(pull or {}), encoding="utf-8")
+        output = tmp / "output"
+        output.touch()
+        env = {
+            "PATH": f"{tmp / 'bin'}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+            "GITHUB_EVENT_NAME": event_name,
+            "GITHUB_EVENT_PATH": str(tmp / "event.json"),
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_REPOSITORY": REPOSITORY,
+            "RUNNER_TEMP": str(tmp),
+            "PR_NUMBER": "7",
+        }
+        done = subprocess.run(["bash", "-e", "-c", run_of(steps()[0])], env=env, capture_output=True, text=True)
+        outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+        calls = (tmp / "gh.log").read_text(encoding="utf-8") if (tmp / "gh.log").exists() else ""
+        return done.returncode, outputs, calls
+
+
+def pull(head_repo=REPOSITORY, head=HEAD):
+    """Return a pull request as the REST API and the pull_request_target event give it."""
+    return {
+        "user": {"login": "acme-owner"},
+        "head": {"sha": head, "repo": {"full_name": head_repo} if head_repo else None},
+        "base": {"ref": "main"},
+    }
+
+
 class GateWorkflowTest(unittest.TestCase):
     def test_permissions_exact(self):
         self.assertEqual(wt.mapping(wt.top_block(text(), "permissions")), {"contents": "read"})
@@ -37,34 +107,68 @@ class GateWorkflowTest(unittest.TestCase):
         )
 
     def test_runs_only_for_pull_requests(self):
-        (condition,) = [line.strip() for line in job() if re.match(r"^    if:", line)]
+        (line,) = [line.strip() for line in job() if re.match(r"^    if:", line)]
         self.assertEqual(
-            condition,
+            line,
             "if: ${{ github.event_name == 'pull_request_target' || "
             "(github.event_name == 'issue_comment' && github.event.issue.pull_request) }}",
         )
 
     def test_never_checks_out_head(self):
         self.assertNotIn("github.event.pull_request.head", text())
-        checkouts = [
-            "\n".join(step) for step in wt.split_steps(job()) if any("actions/checkout@" in line for line in step)
-        ]
+        checkouts = [step for step in steps() if "actions/checkout@" in step]
         self.assertEqual(len(checkouts), 2)
         refs = [re.search(r"(?m)^\s+ref: (.*)$", step).group(1) for step in checkouts]
         self.assertEqual(refs, ["${{ job.workflow_sha }}", "${{ github.event.repository.default_branch }}"])
-
-    def test_fetches_head_as_objects_only(self):
-        runs = wt.run_blocks(job())
-        fetches = [block for block in runs if "refs/pull/" in block]
-        self.assertEqual(
-            [block.strip() for block in fetches],
-            ['git -C base fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/keel/pull-head"'],
-        )
-        for block in runs:
+        for block in wt.run_blocks(job()):
             with self.subTest(block=block.strip()[:40]):
                 self.assertNotRegex(block, r"\b(checkout|switch|worktree|cd)\b")
-                if block not in fetches:
-                    self.assertNotIn("refs/keel/pull-head", block)
+
+    def test_default_branch_checkout_is_shallow(self):
+        self.assertNotIn("fetch-depth", text())
+        self.assertNotIn("git -C base fetch", text())
+        (decide,) = [step for step in steps() if "review_gate.py decide" in step]
+        self.assertIn('--pull-ref "refs/pull/${PR_NUMBER}/head"', run_of(decide))
+
+    def test_first_step_reads_the_head_from_the_event_with_no_network(self):
+        code, outputs, calls = first_step("pull_request_target", {"pull_request": pull()})
+        self.assertEqual((code, outputs, calls), (0, {"head": HEAD, "same_repo": "true"}, ""))
+
+    def test_first_step_reads_the_pull_request_once_for_a_comment(self):
+        code, outputs, calls = first_step("issue_comment", {"issue": {"number": 7}}, pull())
+        self.assertEqual((code, outputs), (0, {"head": HEAD, "same_repo": "true"}))
+        self.assertEqual(calls, f"api repos/{REPOSITORY}/pulls/7\n")
+
+    def test_fork_pull_request_is_out_of_scope(self):
+        for head_repo in ("stranger/ledger", None):
+            with self.subTest(head_repo=head_repo):
+                code, outputs, _ = first_step("pull_request_target", {"pull_request": pull(head_repo=head_repo)})
+                self.assertEqual((code, outputs), (0, {"head": HEAD, "same_repo": "false"}))
+
+    def test_bad_head_sets_no_output(self):
+        code, outputs, _ = first_step("pull_request_target", {"pull_request": pull(head="abc")})
+        self.assertNotEqual(code, 0)
+        self.assertEqual(outputs, {})
+
+    def test_fork_or_non_owner_pull_request_posts_nothing(self):
+        later = steps()[1:]
+        self.assertTrue(later)
+        for step in later:
+            with self.subTest(step=step.strip().split("\n")[0]):
+                guard = condition(step)
+                self.assertIsNotNone(guard)
+                self.assertTrue(SAME_REPO in guard or IN_SCOPE in guard, guard)
+        posting = [step for step in steps() if "/statuses/" in step]
+        self.assertEqual([condition(step) for step in posting], [f"if: {IN_SCOPE}", FAIL_CLOSED])
+
+    def test_scope_step_reads_owners_from_the_default_branch(self):
+        (scope,) = [step for step in steps() if "id: scope" in step]
+        self.assertEqual(condition(scope), f"if: {SAME_REPO}")
+        self.assertEqual(
+            run_of(scope),
+            'gate=$(python3 keel/scripts/review_gate.py scope --pull "$RUNNER_TEMP/pull.json" --config "base/$CONFIG_PATH")\n'
+            'echo "gate=$gate" >> "$GITHUB_OUTPUT"\n',
+        )
 
     def test_reads_comments_with_their_editors(self):
         query = QUERY.read_text(encoding="utf-8")
@@ -79,28 +183,30 @@ class GateWorkflowTest(unittest.TestCase):
         self.assertIn("-F query=@keel/scripts/review_gate.graphql", read)
         self.assertIn('-F number="$PR_NUMBER"', read)
 
-    def test_posts_status_from_file(self):
-        (post,) = [block for block in wt.run_blocks(job()) if "review_gate.py decide" in block]
-        self.assertIn(
-            'head=$(python3 keel/scripts/review_gate.py decide --pr-file "$RUNNER_TEMP/pr.json" --config "base/$CONFIG_PATH" '
-            '--repo-dir base --default-ref HEAD --out "$RUNNER_TEMP/status.json")',
-            post,
+    def test_posts_only_a_changed_status(self):
+        (decide,) = [step for step in steps() if "review_gate.py decide" in step]
+        self.assertIn("HEAD_SHA: ${{ steps.pull.outputs.head }}", decide)
+        self.assertEqual(
+            run_of(decide),
+            'gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" > "$RUNNER_TEMP/latest.json"\n'
+            'python3 keel/scripts/review_gate.py decide --pull "$RUNNER_TEMP/pull.json" --pr-file "$RUNNER_TEMP/pr.json" '
+            '--latest "$RUNNER_TEMP/latest.json" --config "base/$CONFIG_PATH" --default-branch "$DEFAULT_BRANCH" '
+            '--repo-dir base --default-ref HEAD --pull-ref "refs/pull/${PR_NUMBER}/head" --out "$RUNNER_TEMP/status.json"\n'
+            'if [ -f "$RUNNER_TEMP/status.json" ]; then\n'
+            '  gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" --input "$RUNNER_TEMP/status.json" > /dev/null\n'
+            "fi\n",
         )
-        self.assertIn('gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head}" --input "$RUNNER_TEMP/status.json"', post)
 
-    def test_sets_pending_before_deciding(self):
-        runs = wt.run_blocks(job())
-        (pending,) = [index for index, block in enumerate(runs) if "state=pending" in block]
-        (fetch,) = [index for index, block in enumerate(runs) if "refs/pull/" in block]
-        (final,) = [index for index, block in enumerate(runs) if "review_gate.py decide" in block]
-        self.assertLess(pending, fetch)
-        self.assertLess(fetch, final)
-        self.assertIn('head=$(python3 keel/scripts/review_gate.py head --pr-file "$RUNNER_TEMP/pr.json")', runs[pending])
-        self.assertIn(
-            'gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head}" -f state=pending -f context=keel/review '
-            '-f description="Keel review gate is checking this head" > /dev/null',
-            runs[pending],
+    def test_fails_closed_to_pending(self):
+        closing = steps()[-1]
+        self.assertEqual(condition(closing), FAIL_CLOSED)
+        self.assertIn("HEAD_SHA: ${{ steps.pull.outputs.head }}", closing)
+        self.assertEqual(
+            run_of(closing).strip(),
+            'gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f state=pending -f context=keel/review '
+            '-f description="Keel review gate could not decide this head" > /dev/null',
         )
+        self.assertEqual(text().count("state=pending"), 1)
 
     def test_concurrency_per_pull_request(self):
         concurrency = wt.mapping(wt.block_under(job(), "concurrency:"))
@@ -109,11 +215,13 @@ class GateWorkflowTest(unittest.TestCase):
             "keel-review-gate-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}",
         )
         self.assertEqual(concurrency["cancel-in-progress"], "false")
+        self.assertNotIn("none cancelled", text())
 
-    def test_pull_request_number_comes_from_the_event_number_only(self):
+    def test_job_env(self):
         env = wt.mapping(wt.block_under(job(), "env:"))
         self.assertEqual(env["PR_NUMBER"], "${{ github.event.pull_request.number || github.event.issue.number }}")
         self.assertEqual(env["CONFIG_PATH"], "${{ inputs.config_path }}")
+        self.assertEqual(env["DEFAULT_BRANCH"], "${{ github.event.repository.default_branch }}")
         self.assertEqual(env["GH_TOKEN"], "${{ github.token }}")
 
 
