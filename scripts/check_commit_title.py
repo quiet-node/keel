@@ -59,10 +59,15 @@ def check_message(text, types, scopes, squash):
     lines = text.rstrip("\n").split("\n")
     errors = check_title(lines[0], types, scopes, squash)
     trailers = [line for line in lines[1:] if line.strip()]
+    seen = set()
     for line in trailers:
         if line.startswith("Signed-off-by:"):
             if not SIGNOFF_PATTERN.match(line):
                 errors.append("message error: Signed-off-by must have the form 'Name <email>'")
+            elif line in seen:
+                name = line[len("Signed-off-by: "):].rsplit(" <", 1)[0]
+                errors.append(f"message error: duplicate Signed-off-by: {name}")
+            seen.add(line)
         else:
             errors.append("message error: a commit has no body")
             break

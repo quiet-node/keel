@@ -184,6 +184,16 @@ class MessageTest(CliCase):
                     "message error: Signed-off-by must have the form 'Name <email>'",
                 )
 
+    def test_duplicate_identity_rejected(self):
+        self.assert_fails(
+            self.message(f"fix: x\n\n{self.SIGNOFF}\n{self.SIGNOFF}\n"),
+            "duplicate Signed-off-by: Ada Lovelace",
+        )
+
+    def test_two_identities_pass(self):
+        other = "Signed-off-by: Bob <bob@example.com>"
+        self.assertEqual(self.message(f"fix: x\n\n{self.SIGNOFF}\n{other}\n")[0], 0)
+
     def test_bad_title_in_message_rejected(self):
         self.assert_fails(self.message(f"wip: x\n\n{self.SIGNOFF}\n"), "title error: type 'wip'")
 
