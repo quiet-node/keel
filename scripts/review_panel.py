@@ -253,13 +253,25 @@ def invariants_lens_text(review):
     return text
 
 
-def read_text(path):
+def read_text(path, newline=None):
     """Return the text of a file, or raise PanelError naming it."""
     try:
-        with open(path, encoding="utf-8") as handle:
+        with open(path, encoding="utf-8", newline=newline) as handle:
             return handle.read()
     except OSError as error:
         raise PanelError(2, f"{path}: cannot read: {error.strerror}") from error
+
+
+def read_paths(path):
+    """Return the NUL-separated paths of a file, every other character kept.
+
+    A non-empty file with no NUL was written one path per line, which would
+    read as a single path, so it is an error rather than a wrong class.
+    """
+    text = read_text(path, newline="")
+    if text and "\0" not in text:
+        raise PanelError(2, f"{path}: expected NUL-separated paths, as `git diff -z` prints them")
+    return [item for item in text.split("\0") if item]
 
 
 def main(argv=None):
@@ -271,7 +283,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--harness-paths-file",
-        help="the harness paths paths.harness_check_command printed, one per line; required when it is set",
+        help="the harness paths paths.harness_check_command printed, NUL-separated; required when it is set",
     )
     parser.add_argument("--ticket-file", help="the ticket body, as Markdown")
     parser.add_argument(
@@ -286,10 +298,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
-        paths = read_text(args.paths_file).split("\0")
+        paths = read_paths(args.paths_file)
         harness_paths = None
         if args.harness_paths_file:
-            harness_paths = [path for path in read_text(args.harness_paths_file).splitlines() if path]
+            harness_paths = read_paths(args.harness_paths_file)
         ticket = read_text(args.ticket_file) if args.ticket_file else None
         comments = []
         if args.comments_file:
