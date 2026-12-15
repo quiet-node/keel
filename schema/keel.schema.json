@@ -157,6 +157,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "panel": {
+          "type": "string",
+          "enum": ["interim", "candidate"],
+          "description": "The review panel in force: interim (SPEC 6.3) unless the owner adopts the candidate panel (SPEC 6.4)."
+        },
         "round_cap": { "type": "integer", "minimum": 1 },
         "invariants_lens_text": { "type": "string", "minLength": 1 },
         "breaker_invariants": { "$ref": "#/$defs/names", "description": "Ids from the invariants list." },
