@@ -1,0 +1,202 @@
+"""Tests for scripts/check_commit_title.py."""
+
+import io
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+if not (SCRIPTS / "keel_config.py").exists():
+    # Stand-in for the loader that ticket #5 ships. Tests only; removed in effect once #5 lands.
+    import types
+
+    standin = types.ModuleType("keel_config")
+
+    class ConfigError(Exception):
+        pass
+
+    def load(project_dir):
+        path = Path(project_dir) / ".claude" / "keel.toml"
+        try:
+            with open(path, "rb") as handle:
+                return tomllib.load(handle)
+        except (OSError, tomllib.TOMLDecodeError) as error:
+            raise ConfigError(f"{path}: {error}") from error
+
+    standin.ConfigError = ConfigError
+    standin.load = load
+    sys.modules["keel_config"] = standin
+
+import check_commit_title  # noqa: E402
+import keel_config  # noqa: E402
+
+TYPES = ["feat", "fix", "docs", "refactor", "chore", "test", "perf"]
+
+
+def write_config(root, types=TYPES, scopes=()):
+    claude = Path(root) / ".claude"
+    claude.mkdir(exist_ok=True)
+    listing = lambda items: ", ".join(f'"{item}"' for item in items)
+    (claude / "keel.toml").write_text(
+        f"[commits]\ntypes = [{listing(types)}]\nscopes = [{listing(scopes)}]\nsignoff = true\n"
+    )
+
+
+class CliCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        write_config(self.root)
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = check_commit_title.main(["--project-dir", self.root, *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def title(self, title, *flags):
+        return self.run_cli("--title", title, *flags)
+
+    def message(self, text):
+        path = Path(self.root) / "MSG"
+        path.write_text(text)
+        return self.run_cli("--message-file", str(path))
+
+    def assert_fails(self, result, fragment):
+        code, _, err = result
+        self.assertEqual(code, 1, err)
+        self.assertIn(fragment, err)
+
+
+class TitleTest(CliCase):
+    def test_accepts_plain_title(self):
+        self.assertEqual(self.title("feat: add ticket checker")[0], 0)
+
+    def test_rejects_unknown_type(self):
+        self.assert_fails(
+            self.title("wip: stuff"),
+            "title error: type 'wip' is not allowed; allowed types: feat, fix, docs, refactor, chore, test, perf",
+        )
+
+    def test_scope_rejected_when_none_configured(self):
+        self.assert_fails(
+            self.title("feat(core): add x"),
+            "title error: scope 'core' is not allowed; no scopes are configured",
+        )
+
+    def test_scope_accepted_when_listed(self):
+        write_config(self.root, scopes=["core"])
+        self.assertEqual(self.title("feat(core): add x")[0], 0)
+
+    def test_unlisted_scope_rejected(self):
+        write_config(self.root, scopes=["core", "cli"])
+        self.assert_fails(
+            self.title("feat(ui): add x"),
+            "title error: scope 'ui' is not allowed; allowed scopes: core, cli",
+        )
+
+    def test_type_is_case_sensitive(self):
+        self.assert_fails(self.title("Feat: x"), "type 'Feat' is not allowed")
+
+    def test_space_required_after_colon(self):
+        self.assert_fails(self.title("feat:x"), "a space is required after the colon")
+
+    def test_empty_description_rejected(self):
+        self.assert_fails(self.title("feat: "), "the description is empty")
+
+    def test_leading_space_rejected(self):
+        self.assert_fails(self.title(" feat: x"), "leading or trailing space")
+
+    def test_trailing_space_rejected(self):
+        self.assert_fails(self.title("feat: x "), "leading or trailing space")
+
+    def test_multiline_title_rejected(self):
+        self.assert_fails(self.title("feat: x\nmore"), "the title must be one line")
+
+    def test_title_without_colon_rejected(self):
+        self.assert_fails(self.title("add a thing"), "expected '<type>(<scope>)!: <description>'")
+
+    def test_accepts_breaking_marker(self):
+        write_config(self.root, scopes=["core"])
+        self.assertEqual(self.title("feat!: drop the old flag")[0], 0)
+        self.assertEqual(self.title("feat(core)!: drop the old flag")[0], 0)
+
+    def test_suffix_rejected_without_squash(self):
+        self.assert_fails(
+            self.title("fix: count once (#184)"),
+            "title error: the (#n) suffix is only allowed on squash titles",
+        )
+
+    def test_suffix_allowed_with_squash(self):
+        self.assertEqual(self.title("fix: count once (#184)", "--squash")[0], 0)
+        self.assertEqual(self.title("fix: count once", "--squash")[0], 0)
+
+    def test_function_returns_error_list(self):
+        check = check_commit_title.check_title
+        self.assertEqual(check("feat: x", TYPES, [], False), [])
+        errors = check("wip: x", TYPES, [], False)
+        self.assertIsInstance(errors, list)
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].startswith("title error: "))
+
+    def test_invalid_config_exits_2(self):
+        (Path(self.root) / ".claude" / "keel.toml").unlink()
+        with self.assertRaises(keel_config.ConfigError) as caught:
+            keel_config.load(self.root)
+        code, _, err = self.title("feat: x")
+        self.assertEqual(code, 2)
+        self.assertIn(str(caught.exception), err)
+
+
+class MessageTest(CliCase):
+    SIGNOFF = "Signed-off-by: Ada Lovelace <ada@example.com>"
+
+    def test_title_and_signoff_passes(self):
+        self.assertEqual(self.message(f"fix: x\n\n{self.SIGNOFF}\n")[0], 0)
+
+    def test_missing_trailer_rejected(self):
+        self.assert_fails(self.message("fix: x\n"), "message error: missing Signed-off-by trailer")
+
+    def test_body_line_rejected(self):
+        self.assert_fails(
+            self.message(f"fix: x\n\nsome body\n\n{self.SIGNOFF}\n"),
+            "message error: a commit has no body",
+        )
+
+    def test_co_authored_by_rejected(self):
+        self.assert_fails(
+            self.message(f"fix: x\n\n{self.SIGNOFF}\nCo-Authored-By: Bob <bob@example.com>\n"),
+            "message error: a commit has no body",
+        )
+
+    def test_malformed_trailer_rejected(self):
+        for trailer in ("Signed-off-by: Ada Lovelace", "Signed-off-by: <ada@example.com>"):
+            with self.subTest(trailer=trailer):
+                self.assert_fails(
+                    self.message(f"fix: x\n\n{trailer}\n"),
+                    "message error: Signed-off-by must have the form 'Name <email>'",
+                )
+
+    def test_bad_title_in_message_rejected(self):
+        self.assert_fails(self.message(f"wip: x\n\n{self.SIGNOFF}\n"), "title error: type 'wip'")
+
+    def test_git_commit_s_output_passes(self):
+        git = lambda *a: subprocess.run(
+            ["git", *a], cwd=self.root, check=True, capture_output=True, text=True
+        ).stdout
+        git("init", "-q")
+        git("config", "user.name", "Ada Lovelace")
+        git("config", "user.email", "ada@example.com")
+        git("commit", "-q", "-s", "--allow-empty", "-m", "fix: x")
+        self.assertEqual(self.message(git("log", "-1", "--format=%B"))[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

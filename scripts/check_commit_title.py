@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Check a Conventional Commits 1.0.0 title, or a whole commit message.
+
+Allowed types and scopes come from `.claude/keel.toml` through keel_config.
+Exit 0 when valid, 1 when invalid, 2 when the config cannot be loaded.
+"""
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import keel_config  # noqa: E402
+
+TITLE_PATTERN = re.compile(r"^([^():!\s]+)(?:\(([^)]*)\))?(!)?:(.*)$")
+SUFFIX_PATTERN = re.compile(r"\s\(#\d+\)$")
+SIGNOFF_PATTERN = re.compile(r"^Signed-off-by: \S.* <[^<>\s]+@[^<>\s]+>$")
+
+
+def check_title(title, types, scopes, squash):
+    """Return a list of error strings for `title`; empty when the title is valid."""
+    if "\n" in title or "\r" in title:
+        return ["title error: the title must be one line"]
+    errors = []
+    if title != title.strip():
+        errors.append("title error: the title has leading or trailing space")
+    match = TITLE_PATTERN.match(title.strip())
+    if not match:
+        return errors + ["title error: expected '<type>(<scope>)!: <description>'"]
+    kind, scope, _, rest = match.groups()
+    if kind not in types:
+        errors.append(f"title error: type '{kind}' is not allowed; allowed types: {', '.join(types)}")
+    if scope is not None:
+        if not scope:
+            errors.append("title error: the scope is empty")
+        elif not scopes:
+            errors.append(f"title error: scope '{scope}' is not allowed; no scopes are configured")
+        elif scope not in scopes:
+            errors.append(f"title error: scope '{scope}' is not allowed; allowed scopes: {', '.join(scopes)}")
+    if rest and not rest.startswith(" "):
+        errors.append("title error: a space is required after the colon")
+    elif rest[1:2].isspace():
+        errors.append("title error: use exactly one space after the colon")
+    description = rest.strip()
+    if SUFFIX_PATTERN.search(" " + description):
+        if not squash:
+            errors.append("title error: the (#n) suffix is only allowed on squash titles")
+        description = SUFFIX_PATTERN.sub("", " " + description).strip()
+    if not description:
+        errors.append("title error: the description is empty")
+    return errors
+
+
+def check_message(text, types, scopes, squash):
+    """Return error strings for a whole commit message: a title, a blank line, sign-off lines."""
+    lines = text.rstrip("\n").split("\n")
+    errors = check_title(lines[0], types, scopes, squash)
+    trailers = [line for line in lines[1:] if line.strip()]
+    for line in trailers:
+        if line.startswith("Signed-off-by:"):
+            if not SIGNOFF_PATTERN.match(line):
+                errors.append("message error: Signed-off-by must have the form 'Name <email>'")
+        else:
+            errors.append("message error: a commit has no body")
+            break
+    if not any(line.startswith("Signed-off-by:") for line in trailers):
+        errors.append("message error: missing Signed-off-by trailer")
+    if len(lines) > 1 and lines[1].strip():
+        errors.append("message error: a blank line must follow the title")
+    return errors
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--title", help="a commit or pull request title")
+    source.add_argument("--message-file", help="a file holding a whole commit message")
+    parser.add_argument("--squash", action="store_true", help="allow the ' (#n)' suffix")
+    parser.add_argument("--project-dir", default=os.environ.get("CLAUDE_PROJECT_DIR", "."))
+    args = parser.parse_args(argv)
+    try:
+        commits = keel_config.load(args.project_dir)["commits"]
+    except keel_config.ConfigError as error:
+        print(error, file=sys.stderr)
+        return 2
+    if args.title is not None:
+        errors = check_title(args.title, commits["types"], commits["scopes"], args.squash)
+    else:
+        text = Path(args.message_file).read_text()
+        errors = check_message(text, commits["types"], commits["scopes"], args.squash)
+    for error in errors:
+        print(error, file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
