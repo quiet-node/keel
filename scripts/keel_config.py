@@ -139,6 +139,16 @@ class ConfigError(Exception):
     """
 
 
+def check_references(config):
+    """Return the problems of ids that name no listed invariant."""
+    known = {item["id"] for item in config.get("invariants", [])}
+    return [
+        f"review.breaker_invariants[{index}]: unknown invariant id {name!r}"
+        for index, name in enumerate(config.get("review", {}).get("breaker_invariants", []))
+        if name not in known
+    ]
+
+
 def load_file(path):
     """Read, parse, and validate the keel.toml at path; return it as a dict."""
     try:
@@ -150,7 +160,7 @@ def load_file(path):
     except RecursionError as error:
         raise ConfigError(f"{path}: invalid TOML: nested too deeply") from error
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-    errors = validate(config, schema, schema)
+    errors = validate(config, schema, schema) or check_references(config)
     if errors:
         raise ConfigError("\n".join(errors))
     return config
