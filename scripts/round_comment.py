@@ -20,7 +20,7 @@ import re
 import sys
 from pathlib import Path
 
-from review_panel import MARKER_LINE
+from review_panel import MARKER_LINE, SPLIT_RESULT
 
 CLASSES = ("docs", "code", "test-first", "rules")
 HASH = re.compile(r"[0-9a-f]{40}")
@@ -28,7 +28,7 @@ CLAIM_ID = re.compile(r"[A-Za-z0-9-]+")
 RESULTS = {
     "clean": "Clean.",
     "not_clean": "Not clean.",
-    "split_or_redesign": "Split or redesign.",
+    "split_or_redesign": SPLIT_RESULT,
     "waiting_on_owner": "Waiting on an owner choice.",
 }
 

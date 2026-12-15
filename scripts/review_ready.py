@@ -14,7 +14,7 @@ import json
 import re
 import sys
 
-from review_panel import owner_first_lines
+from review_panel import owner_comments
 
 LINKS = ("Closes", "Part of")
 TRIAL = re.compile(r"Trial ([0-9a-f]{40}):.*")
@@ -54,7 +54,7 @@ def needs_trial(config, ticket, link, labels):
 def last_trial(comments, owners):
     """Return the commit named by the last owner comment whose first line is `Trial <hash>:`, or None."""
     tried = None
-    for first_line in owner_first_lines(comments, owners):
+    for first_line, _ in owner_comments(comments, owners):
         found = TRIAL.fullmatch(first_line)
         if found:
             tried = found.group(1)
