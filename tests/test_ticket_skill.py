@@ -29,6 +29,13 @@ class SkillTest(unittest.TestCase):
                 self.assertGreater(position, last, f"{needle!r} missing or out of order")
                 last = position
 
+    def test_allowed_tools_are_pinned_to_the_steps(self):
+        fields, _ = split(SKILL)
+        self.assertEqual(
+            fields["allowed-tools"],
+            "Bash(python3 *check_issue_body.py* *), Bash(gh issue create *), Read, Write, Agent",
+        )
+
     def test_filing_waits_for_the_owner(self):
         _, body = split(SKILL)
         self.assertRegex(body, r"(?i)only when the owner asks")

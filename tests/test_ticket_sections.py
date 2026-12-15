@@ -72,6 +72,7 @@ class ParseTypeTest(unittest.TestCase):
             ("tidy-up (rename)\nmore", "tidy-up"),
             ("\n\nperf", "perf"),
             ("", ""),
+            ("(feature)", "(feature)"),
         ]:
             with self.subTest(text=text):
                 self.assertEqual(ticket_sections.parse_type(text), want)
