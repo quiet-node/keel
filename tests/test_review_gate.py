@@ -252,12 +252,15 @@ class DecisionTest(unittest.TestCase):
                 self.assertLessEqual(len(status.description), 140)
 
 
-def git(repo, *args):
-    """Run git in repo and return its stripped stdout."""
+def git(repo, *args, check=True):
+    """Run git in repo with a fixed identity and no user config, and return its stripped stdout."""
     env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(repo),
            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+    if check and done.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {done.stdout}{done.stderr}")
+    return done.stdout.strip()
 
 
 class Repo:
@@ -323,7 +326,7 @@ class MechanicalTest(unittest.TestCase):
         git(self.repo.path, "checkout", "-q", "main")
         self.repo.commit("a.txt", "one\nMAIN\nthree\n", "main edits the same line")
         git(self.repo.path, "checkout", "-q", "topic")
-        subprocess.run(["git", "-C", str(self.repo.path), "merge", "-q", "main"], capture_output=True, check=False)
+        git(self.repo.path, "merge", "-q", "main", check=False)
         (self.repo.path / "a.txt").write_text("one\nresolved\nthree\n", encoding="utf-8")
         git(self.repo.path, "add", "a.txt")
         git(self.repo.path, "commit", "-q", "--no-edit")
