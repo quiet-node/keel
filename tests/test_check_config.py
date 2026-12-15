@@ -140,6 +140,11 @@ class InvalidFile(unittest.TestCase):
                     f"benchmarks.max_slowdown_percent: expected a finite number, got {value}",
                 )
 
+    def test_key_names_are_escaped_in_error_lines(self):
+        result = run_checker('"a\\nb" = 1\n' + MINIMAL)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.splitlines(), ['"a\\nb": unknown key'])
+
     def test_toml_syntax_error(self):
         result = run_checker("version = \n")
         self.assertEqual(result.returncode, 1)
