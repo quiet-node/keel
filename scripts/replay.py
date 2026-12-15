@@ -295,7 +295,7 @@ def execute_run(repo, design, entry, run, out_dir):
                 }
                 try:
                     done = subprocess.run(
-                        list(design.command), cwd=base_dir, env=environment, capture_output=True, text=True
+                        list(design.command), cwd=base_dir, env=environment, capture_output=True, text=True, errors="replace"
                     )
                 except OSError as error:
                     return failed(f"command could not start: {error}")
@@ -318,10 +318,15 @@ def execute_run(repo, design, entry, run, out_dir):
 def read_record(path):
     """Read a round record file and validate it under ticket #10's format."""
     try:
-        record = json.loads(Path(path).read_text(encoding="utf-8"))
-    except ValueError as error:
+        record = json.loads(Path(path).read_bytes().decode("utf-8"))
+    except (ValueError, RecursionError) as error:
         raise round_comment.RecordError(f"record is not valid JSON: {error}") from error
-    round_comment.validate(record)
+    try:
+        round_comment.validate(record)
+    except round_comment.RecordError:
+        raise
+    except Exception as error:  # a malformed record must fail one run, never the whole replay
+        raise round_comment.RecordError(f"record could not be checked: {error!r}") from error
     return record
 
 
@@ -512,6 +517,11 @@ def main(argv=None):
     for design in designs:
         for entry in corpus.entries:
             for run in range(1, args.runs + 1):
+                try:
+                    check_frozen(design)
+                except ReplayError as error:
+                    print(error, file=sys.stderr)
+                    return 2
                 print(f"[{len(results) + 1}/{total}] {design.name} {entry.id} run {run}", file=sys.stderr)
                 results.append(execute_run(args.repo, design, entry, run, out_dir))
     names = [d.name for d in designs]
