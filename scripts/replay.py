@@ -38,7 +38,7 @@ class Location:
 
     def covers(self, file, line):
         """Return whether a claim at file:line falls inside this location."""
-        if file != self.file:
+        if file != self.file or line is None:
             return False
         return not self.line_ranges or any(start <= line <= end for start, end in self.line_ranges)
 
@@ -281,7 +281,7 @@ def catches(entry, record):
     """Return whether a confirmed defect claim of the record matches the defect's file, range, and regex."""
     pattern = re.compile(entry.match_regex) if entry.match_regex else None
     return any(
-        any(location.covers(claim["file"], claim["line"]) for location in entry.locations)
+        any(location.covers(claim.get("file"), claim.get("line")) for location in entry.locations)
         and (pattern is None or pattern.search(claim["text"]))
         for claim in round_record.confirmed_defects(record)
     )

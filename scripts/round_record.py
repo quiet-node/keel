@@ -1,8 +1,8 @@
 """Reads and checks a Keel review round record (ticket #10, acceptance criterion 10).
 
 The replay (scripts/replay.py) depends on the record format only through this module.
-Assumed, because ticket #10 names the record's fields but not these two: a claim carries
-`file` and `line`, and its `verdict` carries a `status` of `confirmed`, `refuted`, or `open`.
+Assumed, because ticket #10 names the record's fields but not these two: a claim may carry
+`file` and `line` (a claim without them can never match a defect's location), and its `verdict` carries a `status` of `confirmed`, `refuted`, or `open`.
 When ticket #10's validator lands, swap the bodies of `parse` and `confirmed_defects`.
 """
 
@@ -92,11 +92,10 @@ def _check_claim(claim, where):
         raise RecordError(f"{where}.text must be a string")
     if claim.get("grade") not in GRADES:
         raise RecordError(f"{where}.grade must be one of {sorted(GRADES)}")
-    if claim["grade"] == "defect":
-        if not isinstance(claim.get("file"), str) or not claim["file"]:
-            raise RecordError(f"{where}.file must be a non-empty string")
-        if not _is_count(claim.get("line"), 1):
-            raise RecordError(f"{where}.line must be a positive integer")
+    if "file" in claim and (not isinstance(claim["file"], str) or not claim["file"]):
+        raise RecordError(f"{where}.file must be a non-empty string")
+    if "line" in claim and not _is_count(claim["line"], 1):
+        raise RecordError(f"{where}.line must be a positive integer")
     if "verdict" in claim:
         _check_verdict(claim["verdict"], f"{where}.verdict")
 
