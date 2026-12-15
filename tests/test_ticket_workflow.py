@@ -118,6 +118,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertLess(block.index("gh label create"), block.index("--add-label"))
         self.assertIn("--remove-label", block)
 
+    def test_label_is_created_with_a_fixed_color(self):
+        creates = re.findall(r"gh label create .*", self.text)
+        self.assertEqual(len(creates), 1)
+        self.assertRegex(creates[0], r"--force\b")
+        self.assertRegex(creates[0], r"--color [0-9a-f]{6}\b")
+
     def test_actions_are_pinned_by_full_commit_hash(self):
         uses = [line for line in self.lines if re.match(r"^\s*(- )?uses:", line)]
         self.assertTrue(uses)
