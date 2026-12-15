@@ -34,6 +34,7 @@ from review_panel import MARKER_LINE, SPLIT_RESULT
 
 CLASSES = ("docs", "code", "test-first", "rules")
 HASH = re.compile(r"[0-9a-f]{40}")
+BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,255}")
 CLAIM_ID = re.compile(r"[A-Za-z0-9-]+")
 RESULTS = {
     "clean": "Clean.",
@@ -196,6 +197,11 @@ def check_fix(fix, where):
         raise RecordError(f"{where}: needs fail_before_pass_command or exempt")
 
 
+def base_of(record):
+    """Return the verdict's base sentence, with a leading space, or nothing when the record names no base."""
+    return f" Base: {code(record['base_ref'])}." if "base_ref" in record else ""
+
+
 def check(record):
     """Check every field of a record except its result."""
     if not isinstance(record, dict):
@@ -203,6 +209,10 @@ def check(record):
     need_positive(record, "round", "", "round number")
     need_positive(record, "round_cap", "", "round number")
     need_hash(record, "head", "")
+    if "base_ref" in record:
+        base_ref = record["base_ref"]
+        if not isinstance(base_ref, str) or not BRANCH.fullmatch(base_ref):
+            raise RecordError(f"base_ref: expected a branch name, got {base_ref!r}")
     classes = record.get("classes")
     if not isinstance(classes, list) or not classes:
         raise RecordError("classes: required")
@@ -394,7 +404,7 @@ def render(record):
         *record_block(record),
         f"## Keel review round {record['round']} of {record['round_cap']}",
         "",
-        f"Head: {code(record['head'])}. Classes: {', '.join(record['classes'])}. Panel: {record['panel']}.",
+        f"Head: {code(record['head'])}.{base_of(record)} Classes: {', '.join(record['classes'])}. Panel: {record['panel']}.",
         "",
     ]
 

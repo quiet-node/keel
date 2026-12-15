@@ -97,20 +97,21 @@ jobs:
         env:
           HEAD_SHA: ${{ steps.pull.outputs.head }}
         run: |
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" > "$RUNNER_TEMP/latest.json"
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" > "$RUNNER_TEMP/latest.json"
           python3 keel/scripts/review_gate.py decide --pull "$RUNNER_TEMP/pull.json" --pr-file "$RUNNER_TEMP/pr.json" --latest "$RUNNER_TEMP/latest.json" --config "base/$CONFIG_PATH" --default-branch "$DEFAULT_BRANCH" --repo-dir base --default-ref HEAD --pull-ref "refs/pull/${PR_NUMBER}/head" --out "$RUNNER_TEMP/status.json"
           if [ -f "$RUNNER_TEMP/status.json" ]; then
             gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" --input "$RUNNER_TEMP/status.json" > /dev/null
           fi
-      # Any failure or cancellation after the head is known, for a pull request the gate may apply to,
-      # leaves the head pending, so a failed read never leaves an earlier success standing. It skips the
-      # post only when the head already holds this same pending; when that read fails, it posts.
+      # Any failure or cancellation after the run has found an owner's pull request from this repository
+      # leaves the head pending, so a failed read never leaves an earlier success standing. A run that
+      # fails before then posts nothing. It skips the post only when the gate's own newest status on the
+      # head is this same pending; when that read fails, it posts.
       - name: Fail closed
-        if: ${{ (failure() || cancelled()) && steps.pull.outputs.same_repo == 'true' && steps.scope.outputs.gate != 'false' }}
+        if: ${{ (failure() || cancelled()) && steps.scope.outputs.gate == 'true' }}
         env:
           HEAD_SHA: ${{ steps.pull.outputs.head }}
         run: |
-          latest=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status?per_page=100" --jq '.statuses[] | select(.context == "keel/review") | .state + " " + (.description // "")' || true)
+          latest=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" --jq '[.[] | select(.context == "keel/review" and .creator.login == "github-actions[bot]")][0] | if . == null then "" else .state + " " + (.description // "") end' || true)
           if [ "$latest" != "pending Keel review gate could not decide this head" ]; then
             gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f state=pending -f context=keel/review -f description="Keel review gate could not decide this head" > /dev/null
           fi

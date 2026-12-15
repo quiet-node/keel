@@ -27,7 +27,7 @@ Usage:
 
 PULL is the pull request as the REST API gives it. PAGES is what `gh api graphql
 --paginate --slurp` prints for review_gate.graphql, and LATEST what it prints
-for the commit's combined status. `scope` prints `true` when the gate applies
+for the commit's statuses. `scope` prints `true` when the gate applies
 and `false` when it must post nothing. `decide` writes STATUS, a JSON body for
 the commit status API, only when it differs from the latest keel/review status,
 so a run that changes nothing posts nothing. DIR is a shallow checkout of the
@@ -50,6 +50,7 @@ import round_comment
 from review_panel import MARKER, first_line, is_owner
 
 CONTEXT = "keel/review"
+GATE_LOGIN = "github-actions[bot]"
 PULL_REF = re.compile(r"refs/pull/[0-9]+/head")
 TAMPERED = "an owner's comment on this pull request was edited by someone other than an owner"
 NOT_CLEAN = {
@@ -205,8 +206,8 @@ def link_of(comment):
     return comment.url if round_comment.PART_URL.fullmatch(comment.url) else None
 
 
-def evaluate(head, comments, owners, merge_check, seen):
-    """Return the status of head from the owners' comments; seen holds the heads already on this chain."""
+def evaluate(head, base, comments, owners, merge_check, seen):
+    """Return the status of head on base from the owners' comments; seen holds the heads already on this chain."""
     deciding = next((comment for comment in reversed(comments) if named_head(comment) == head), None)
     if deciding is None:
         return Status("pending", f"no Keel review round for head {short(head)}")
@@ -217,7 +218,7 @@ def evaluate(head, comments, owners, merge_check, seen):
         failed = Status("failure", f"mechanical round for head {short(head)} does not hold", url)
         if from_head == head or from_head in seen:
             return failed
-        if evaluate(from_head, comments, owners, merge_check, seen | {head}).state != "success":
+        if evaluate(from_head, base, comments, owners, merge_check, seen | {head}).state != "success":
             return failed
         if not merge_check(head, from_head):
             return failed
@@ -226,13 +227,16 @@ def evaluate(head, comments, owners, merge_check, seen):
     if record is None or record["head"] != head:
         return Status("failure", f"round comment for head {short(head)} has an invalid record", url)
     number = record["round"]
+    if record.get("base_ref") != base:
+        reviewed = record.get("base_ref", "no recorded base")[:40]
+        return Status("pending", f"Keel review round {number} for head {short(head)} was reviewed against {reviewed}", url)
     if record["result"] != "clean":
         return Status("failure", f"Keel review round {number} for head {short(head)} {NOT_CLEAN[record['result']]}", url)
     return Status("success", f"clean Keel review round {number} for head {short(head)}", url)
 
 
-def decide(head, comments, owners, merge_check):
-    """Return the keel/review status of head.
+def decide(head, base, comments, owners, merge_check):
+    """Return the keel/review status of head on the base branch named base; a round counts only for that base.
 
     merge_check(head, from_head) tells whether head only merges a commit of the
     default branch into from_head, with nothing added; it is asked only for a
@@ -242,7 +246,7 @@ def decide(head, comments, owners, merge_check):
     tampered = next((comment for comment in by_owners if not untouched(comment, owners)), None)
     if tampered is not None:
         return Status("failure", TAMPERED, link_of(tampered))
-    return evaluate(head, by_owners, owners, merge_check, frozenset())
+    return evaluate(head, base, by_owners, owners, merge_check, frozenset())
 
 
 def in_scope(pull, owners):
@@ -259,26 +263,30 @@ def status_of(pull, comments, owners, default_branch, merge_check):
         return Status("failure", "Keel config on the default branch is invalid")
     if pull.base != default_branch:
         return Status("failure", f"pull request for head {short(pull.head)} does not target the default branch")
-    return decide(pull.head, comments, owners, merge_check)
+    return decide(pull.head, pull.base, comments, owners, merge_check)
 
 
 def latest_of(pages):
-    """Return (state, description) of the latest keel/review status in a commit's combined status pages, or None.
+    """Return (state, description) of the newest keel/review status the gate itself set, from a commit's status pages, or None.
 
-    GitHub allows a status with no description; its description is None here, so any decided status differs from it.
+    The pages list the commit's statuses newest first, each with its creator; a status any other
+    account set is skipped, so it can never stand in for the gate's own. GitHub allows a status with
+    no description; its description is None here, so any decided status differs from it.
     """
     if not isinstance(pages, list) or not pages:
-        raise GateError("combined status: expected a non-empty list of pages")
+        raise GateError("statuses: expected a non-empty list of pages")
     for page in pages:
-        entries = page.get("statuses") if isinstance(page, dict) else None
-        if not isinstance(entries, list):
-            raise GateError("combined status: expected statuses on every page")
-        for entry in entries:
-            if isinstance(entry, dict) and entry.get("context") == CONTEXT:
-                if not isinstance(entry.get("state"), str):
-                    raise GateError("combined status: keel/review has no state")
-                description = entry.get("description")
-                return entry["state"], description if isinstance(description, str) else None
+        if not isinstance(page, list):
+            raise GateError("statuses: expected every page to be a list")
+        for entry in page:
+            if not isinstance(entry, dict) or entry.get("context") != CONTEXT:
+                continue
+            if login_of(entry.get("creator")) != GATE_LOGIN:
+                continue
+            if not isinstance(entry.get("state"), str):
+                raise GateError("statuses: keel/review has no state")
+            description = entry.get("description")
+            return entry["state"], description if isinstance(description, str) else None
     return None
 
 
@@ -386,7 +394,7 @@ def main(argv=None):
     deciding = commands.add_parser("decide", help="write the status of the head when it changed")
     deciding.add_argument("--pull", required=True, help=pull_help)
     deciding.add_argument("--pr-file", required=True, help="the pages of review_gate.graphql, as gh api --paginate --slurp prints them")
-    deciding.add_argument("--latest", required=True, help="the commit's combined status pages, as gh api --paginate --slurp prints them")
+    deciding.add_argument("--latest", required=True, help="the commit's status pages, as gh api --paginate --slurp prints them")
     deciding.add_argument("--config", required=True, help=config_help)
     deciding.add_argument("--default-branch", required=True, help="the name of the default branch")
     deciding.add_argument("--repo-dir", required=True, help="a checkout of the default branch")

@@ -82,6 +82,12 @@ class RecordTest(unittest.TestCase):
                 bad["agents"][0]["tokens"] = tokens
                 self.assertRejected(bad, f"agents[0].tokens: expected a whole number, got {tokens!r}")
 
+    def test_base_ref_is_a_branch_name_when_present(self):
+        round_comment.validate(record(base_ref="release/2026-12"))
+        for base_ref in ("", "a b", "x" * 256, 7, "-->", "a\nb"):
+            with self.subTest(base_ref=base_ref):
+                self.assertRejected(record(base_ref=base_ref), f"base_ref: expected a branch name, got {base_ref!r}")
+
     def test_agent_needs_effort(self):
         bad = record()
         del bad["agents"][0]["effort"]
@@ -295,13 +301,6 @@ class ResultTest(unittest.TestCase):
         self.assertEqual(result_of([claim("C1", owner_choice="keep it?")], round=3), "waiting_on_owner")
         both = [claim("C1", owner_choice="keep it?"), claim("C2")]
         self.assertEqual(result_of(both, round=3), "split_or_redesign")
-
-
-    def test_base_ref_is_a_branch_name_when_present(self):
-        round_comment.validate(record(base_ref="release/2026-12"))
-        for base_ref in ("", "a b", "x" * 256, 7, "-->", "a\nb"):
-            with self.subTest(base_ref=base_ref):
-                self.assertRejected(record(base_ref=base_ref), f"base_ref: expected a branch name, got {base_ref!r}")
 
 
 class RenderTest(unittest.TestCase):
