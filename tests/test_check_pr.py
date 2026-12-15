@@ -77,13 +77,16 @@ def ticket(number=184, author="quiet-node", labels=(), body=""):
     return {"number": number, "user": {"login": author}, "labels": [{"name": n} for n in labels], "body": body}
 
 
-def diff(added=None, paths=None, text="", base_tests=None, head_tests=None, repo_dir=".", links=()):
-    """Return what a pull request changes, as read_diff would read it; links are its symbolic link paths."""
+def diff(added=None, paths=None, text="", base_tests=None, head_tests=None, repo_dir=".", links=(), link_targets=()):
+    """Return what a pull request changes, as read_diff would read it.
+
+    links are its changed symbolic link and submodule paths; link_targets the (link, target) pairs at base and head.
+    """
     added = added or {}
     return check_pr.Diff(
         repo_dir=str(repo_dir), base="BASE", head="HEAD", added=added,
         paths=list(added if paths is None else paths), text=text,
-        base_tests=base_tests, head_tests=head_tests, links=set(links),
+        base_tests=base_tests, head_tests=head_tests, links=frozenset(links), link_targets=frozenset(link_targets),
     )  # fmt: skip
 
 
@@ -620,7 +623,93 @@ class HarnessTest(TempDirCase):
 
     def test_check_command_exit_0_passes(self):
         config = self.with_command("0")
-        self.assertEqual(self.harness([".github/ci.yml", "src/a.rs"], config), "PASS harness-alone")
+        self.assertEqual(self.harness(["src/a.rs", "README.md"], config), "PASS harness-alone")
+
+    def test_globs_count_with_check_command(self):
+        config = self.with_command("0", paths=False)
+        self.assertEqual(
+            self.harness([".github/ci.yml", "src/a.rs"], config),
+            "FAIL harness-alone: changed harness paths [.github/ci.yml] together with other paths [src/a.rs]",
+        )
+        self.assertEqual(self.harness([".Claude/Keel.toml", "src/a.rs"], config)[:4], "FAIL")
+
+    def test_printed_paths_count_with_exit_0(self):
+        self.assertEqual(
+            self.harness(["a", "src/a.rs"], self.with_command("0", quiet=True)),
+            "FAIL harness-alone: changed harness paths [a] together with other paths [src/a.rs]",
+        )
+
+    def repo(self, name):
+        """Return a new git repository under the temp dir."""
+        repo = self.tmp / name
+        git(repo.parent, "init", "-q", "-b", "main", "--template=", str(repo))
+        return repo
+
+    def commit(self, repo, files=(), links=(), remove=()):
+        """Write files {path: text} and links {path: target}, remove paths, commit everything; return the hash."""
+        for path, text in dict(files).items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(text, encoding="utf-8")
+        for path, target in dict(links).items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).symlink_to(target)
+        for path in remove:
+            (repo / path).unlink()
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "c")
+        return git(repo, "rev-parse", "HEAD")
+
+    def link_change(self, base_files, base_links, head_files, harness):
+        """Return the harness-alone line for a real change from base_files and base_links to head_files."""
+        repo = self.repo("t")
+        base = self.commit(repo, base_files, base_links)
+        head = self.commit(repo, head_files)
+        config = {**FULL, "paths": {"harness": harness}}
+        return [line for line in lines(config=config, change=check_pr.read_diff(str(repo), base, head)) if "harness-alone" in line][0]
+
+    def test_target_of_a_harness_link_is_harness(self):
+        line = self.link_change(
+            {"AGENTS.md": "a\n", "src/a.rs": "x\n"}, {"CLAUDE.md": "AGENTS.md"},
+            {"AGENTS.md": "b\n", "src/a.rs": "y\n"}, ["CLAUDE.md"],
+        )
+        self.assertEqual(line, "FAIL harness-alone: changed harness paths [AGENTS.md] together with other paths [src/a.rs]")
+
+    def test_target_folder_of_a_harness_link_is_harness(self):
+        line = self.link_change(
+            {"ci/workflows/x.yml": "a\n", "src/a.rs": "x\n"}, {".github": "ci"},
+            {"ci/workflows/x.yml": "b\n", "src/a.rs": "y\n"}, [".github/**"],
+        )
+        self.assertEqual(
+            line, "FAIL harness-alone: changed harness paths [ci/workflows/x.yml] together with other paths [src/a.rs]"
+        )
+
+    def test_target_of_a_plain_link_is_not_harness(self):
+        line = self.link_change(
+            {"README.md": "a\n", "src/a.rs": "x\n"}, {"docs/x.md": "../README.md"},
+            {"README.md": "b\n", "src/a.rs": "y\n"}, [".github/**"],
+        )
+        self.assertEqual(line, "PASS harness-alone")
+
+    def test_target_of_a_harness_link_with_check_command(self):
+        repo = self.repo("cmd")
+        base = self.commit(repo, {"AGENTS.md": "a\n", "src/a.rs": "x\n"}, {"CLAUDE.md": "AGENTS.md"})
+        head = self.commit(repo, {"AGENTS.md": "b\n", "src/a.rs": "y\n"})
+        config = {**self.with_command("0", paths=False), "paths": {**self.with_command("0", paths=False)["paths"], "harness": ["CLAUDE.md"]}}
+        result = lines(config=config, change=check_pr.read_diff(str(repo), base, head))
+        self.assertIn("FAIL harness-alone: changed harness paths [AGENTS.md] together with other paths [src/a.rs]", result)
+
+    def test_submodule_is_harness(self):
+        repo = self.repo("sub")
+        base = self.commit(repo, {"src/a.rs": "x\n"})
+        (repo / "src" / "a.rs").write_text("y\n", encoding="utf-8")
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{base},vendor/x")
+        git(repo, "commit", "-q", "-am", "sub")
+        change = check_pr.read_diff(str(repo), base, git(repo, "rev-parse", "HEAD"))
+        self.assertIn("vendor/x", change.links)
+        self.assertIn(
+            "FAIL harness-alone: changed harness paths [vendor/x] together with other paths [src/a.rs]",
+            lines(config=FULL, change=change),
+        )
 
     def test_check_command_failure_lists_its_paths_and_keeps_its_stderr(self):
         config = self.with_command("3")

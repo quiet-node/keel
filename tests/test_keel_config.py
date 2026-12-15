@@ -101,10 +101,15 @@ class RawDiff(unittest.TestCase):
             ":000000 120000 0000000 3333333 A\0docs/x.md\0"
             ":120000 000000 4444444 0000000 D\0docs/old.md\0"
             ":100644 120000 5555555 6666666 T\0docs/now.md\0"
+            ":000000 160000 0000000 7777777 A\0vendor/x\0"
+            ":160000 000000 8888888 0000000 D\0vendor/y\0"
         )
         self.assertEqual(
             keel_config.read_raw_diff(raw),
-            (["src/a.rs", "docs/x.md", "docs/old.md", "docs/now.md"], {"docs/x.md", "docs/old.md", "docs/now.md"}),
+            (
+                ["src/a.rs", "docs/x.md", "docs/old.md", "docs/now.md", "vendor/x", "vendor/y"],
+                {"docs/x.md", "docs/old.md", "docs/now.md", "vendor/x", "vendor/y"},
+            ),
         )
 
     def test_keeps_every_character_of_a_path(self):

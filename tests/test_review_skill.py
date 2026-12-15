@@ -251,7 +251,7 @@ class SkillTest(unittest.TestCase):
         accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_panel, ["--help"])))
         self.assertEqual(
             used, {"--config", "--paths-file", "--ticket-file", "--security", "--comments-file", "--harness-paths-file",
-             "--harness-exit"}
+             "--harness-exit", "--base", "--head"}
         )
         self.assertLessEqual(used, accepted)
 

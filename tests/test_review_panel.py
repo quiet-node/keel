@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,33 @@ import review_panel  # noqa: E402
 HEAD_A = "a" * 40
 HEAD_B = "b" * 40
 HEAD_C = "c" * 40
+GIT_ENV = {
+    **os.environ,
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+EMPTY_REPO = None
+
+
+def git(repo, *args):
+    """Run git in repo with the machine's git configuration ignored; return stdout."""
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, env=GIT_ENV
+    ).stdout.strip()
+
+
+def setUpModule():
+    """Build one git repository with one empty commit, which the command-line tests read links from."""
+    global EMPTY_REPO
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    EMPTY_REPO = Path(tmp.name)
+    git(EMPTY_REPO, "init", "-q", "-b", "main", "--template=")
+    git(EMPTY_REPO, "commit", "-q", "--allow-empty", "-m", "base")
 
 
 def config(**overrides):
@@ -55,11 +83,14 @@ def config(**overrides):
     return base
 
 
-def plan(paths, cfg=None, ticket=None, security="no", comments=None, harness_exit=None, harness_printed=None, links=()):
-    """Build a plan with the default config; links are the changed paths that are symbolic links."""
+def plan(paths, cfg=None, ticket=None, security="no", comments=None, harness_exit=None, harness_printed=None, links=(), link_targets=()):
+    """Build a plan with the default config.
+
+    links are the changed symbolic link and submodule paths; link_targets the (link, target) pairs at base and head.
+    """
     return review_panel.build_plan(
         cfg or config(), paths, ticket=ticket, security=security, comments=comments or [],
-        harness_exit=harness_exit, harness_printed=harness_printed, links=set(links),
+        harness_exit=harness_exit, harness_printed=harness_printed, links=set(links), link_targets=set(link_targets),
     )
 
 
@@ -238,6 +269,33 @@ class SymlinkTest(PanelTest):
         result = plan(["docs/x.md", "src/a.rs"], links=["docs/x.md"])
         self.assertEqual(result["classes"], ["code", "rules"])
         self.assertIn("gate_weakening", seats(result))
+
+    def test_config_case_variant_with_check_command(self):
+        cfg = config(paths={"harness_check_command": "check {base} {head}"})
+        result = plan([".Claude/Keel.toml", "src/a.rs"], cfg=cfg, harness_exit=0, harness_printed=[])
+        self.assertEqual(result["classes"], ["code", "rules"])
+
+    def test_submodule_is_classed_as_harness(self):
+        result = plan(["vendor/x", "src/a.rs"], links=["vendor/x"])
+        self.assertEqual(result["classes"], ["code", "rules"])
+
+    def test_target_of_a_harness_link_is_harness(self):
+        result = plan(["AGENTS.md", "src/a.rs"], link_targets=[("CLAUDE.md", "AGENTS.md")])
+        self.assertEqual(result["classes"], ["code", "rules"])
+        result = plan(["ci/workflows/x.yml"], link_targets=[(".github", "ci")])
+        self.assertEqual(result["classes"], ["rules"])
+
+    def test_target_of_a_plain_link_keeps_its_class(self):
+        result = plan(["README.md"], link_targets=[("docs/x.md", "README.md")])
+        self.assertEqual(result["classes"], ["docs"])
+
+    def test_target_of_a_printed_link_is_harness(self):
+        cfg = config(paths={"harness_check_command": "check {base} {head}"})
+        result = plan(
+            ["tools/gate.py"], cfg=cfg, harness_exit=0, harness_printed=["bin/gate"],
+            link_targets=[("bin/gate", "tools/gate.py")],
+        )
+        self.assertEqual(result["classes"], ["rules"])
 
     def test_symlink_is_harness_with_check_command(self):
         cfg = config(paths={"harness_check_command": "check {base} {head}"})
@@ -517,6 +575,7 @@ class MainTest(PanelTest):
             (tmp / "keel.toml").write_text(toml, encoding="utf-8")
             (tmp / "paths").write_text(raw(paths, links), encoding="utf-8")
             argv = ["--config", str(tmp / "keel.toml"), "--paths-file", str(tmp / "paths"),
+                    "--repo-dir", str(EMPTY_REPO), "--base", "HEAD", "--head", "HEAD",
                     "--security", security]
             if harness_output is not None:
                 (tmp / "harness").write_text(harness_output, encoding="utf-8")
@@ -628,6 +687,43 @@ tests_and_simplicity = "sonnet"
         code, out, err = self.run_main(self.HARNESS_TOML, ["docs/x.md"], harness_output="", harness_exit=0, links=["docs/x.md"])
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["classes"], ["rules"])
+
+    def test_target_of_a_harness_link_is_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, tmp = Path(tmp) / "repo", Path(tmp)
+            git(tmp, "init", "-q", "-b", "main", "--template=", str(repo))
+            (repo / "AGENTS.md").write_text("a\n", encoding="utf-8")
+            (repo / "CLAUDE.md").symlink_to("AGENTS.md")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "base")
+            base = git(repo, "rev-parse", "HEAD")
+            (repo / "AGENTS.md").write_text("b\n", encoding="utf-8")
+            (repo / "src").mkdir()
+            (repo / "src" / "a.rs").write_text("x\n", encoding="utf-8")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "head")
+            head = git(repo, "rev-parse", "HEAD")
+            (tmp / "keel.toml").write_text(self.TOML.replace("[paths]\n", '[paths]\nharness = ["CLAUDE.md"]\n'), encoding="utf-8")
+            (tmp / "paths").write_text(git(repo, "diff", "-z", "--raw", "--no-renames", f"{base}...{head}"), encoding="utf-8")
+            argv = ["--config", str(tmp / "keel.toml"), "--paths-file", str(tmp / "paths"), "--security", "no",
+                    "--repo-dir", str(repo), "--base", base, "--head", head]
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = review_panel.main(argv)
+        self.assertEqual((code, err.getvalue()), (2, "no model configured for seat 'gate_weakening'\n"))
+
+    def test_unknown_revision_exits_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "keel.toml").write_text(self.TOML, encoding="utf-8")
+            (tmp / "paths").write_text(raw(["README.md"]), encoding="utf-8")
+            argv = ["--config", str(tmp / "keel.toml"), "--paths-file", str(tmp / "paths"), "--security", "no",
+                    "--repo-dir", str(EMPTY_REPO), "--base", "HEAD", "--head", "no-such-rev"]
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = review_panel.main(argv)
+        self.assertEqual((code, out.getvalue()), (2, ""))
+        self.assertIn("no-such-rev", err.getvalue())
 
     def test_removed_symlink_is_classed_as_harness(self):
         with tempfile.TemporaryDirectory() as tmp:
