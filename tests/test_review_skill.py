@@ -162,6 +162,8 @@ class SkillTest(unittest.TestCase):
         self.assertIn("start it again once, fresh, with the same model. If it fails again, stop the round", text)
         self.assertIn("Never count a failed seat as a seat with no claims.", text)
         self.assertIn("The security agent must answer like every planned seat", step(text, 6))
+        self.assertIn("start it again once with `model: opus`; if it fails again, stop the round", step(text, 6))
+        self.assertIn("A test-only commit, a merge, or a default-branch commit fixes no claim", step(text, 3))
         self.assertIn("the security agent whenever the plan holds `security_review`", text)
         self.assertIn("`agents` has one entry for every agent started this round", text)
 
@@ -176,7 +178,7 @@ class SkillTest(unittest.TestCase):
             "no ticket, and a claim whose fix has result `fail`",
             "Take them only from the round comment that `review_panel.py` counted",
             "`Decision <id>:` or `Ticket <id>: #<number>`",
-            "the fix commits listed in step 3",
+            "a claim whose fix has result `fail`, carried with that failed fix commit",
             "a comment by `<author>` whose first line is `Contest <id>:`",
             "Only the first contest of each claim id counts",
         ):
@@ -187,7 +189,11 @@ class SkillTest(unittest.TestCase):
     def test_lead_never_judges_a_claim(self):
         record = step(body(), 8)
         self.assertIn("its `claims` must hold every id you sent in `{claims}`, once each", record)
-        self.assertIn("its `fixes` must hold an entry for each fix commit listed in step 3", record)
+        self.assertIn(
+            "every carried claim with `owned_by_pr` true that it refutes at the head must have a `fixes` entry naming that claim",
+            record,
+        )
+        self.assertIn("has `model_id` `requested: <model>`, the model you started it with", record)
         self.assertIn("If something is still missing, stop the round and tell the owner.", record)
         self.assertIn("check its answer as in the first paragraph of this step, then use it whole", record)
         self.assertIn("Never edit a verdict, a refutation, a contest, or a fix", record)

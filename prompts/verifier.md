@@ -55,7 +55,7 @@ The author may contest a defect once. You judge a contest only on a test that pa
 
 ## Fixes
 
-In rounds 2 and 3, check every fix commit the lead lists, and give each one an entry in `"fixes"`. Every carried owned defect that you refute at the head needs the entry of the fix that cured it.
+In rounds 2 and 3, the lead lists the commits since the last round. Give an entry in `"fixes"` to each commit that fixes a claim; a test-only commit, a merge, or a default-branch commit gets none. Every carried owned defect that you refute at the head needs the entry of the fix that cured it. A claim carried with a failed fix keeps that fix's entry until a newer fix passes.
 
 - For a behavior fix, find the test commit that holds its reproduction, run its reproduction on the commit before the fix and require a test failure. A compile failure does not count. Then run it at the head and require a pass.
 - A fix of a flaky test is exempt and passes the loaded rerun instead.
