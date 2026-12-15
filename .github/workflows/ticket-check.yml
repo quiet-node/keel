@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           number=$(jq -r '.issue.number' "$GITHUB_EVENT_PATH")
           jq -r '.add[]' "$RUNNER_TEMP/decision.json" | while IFS= read -r label; do
-            gh label create "$label" --force --repo "$GITHUB_REPOSITORY"
+            gh label create "$label" --force --color fbca04 --repo "$GITHUB_REPOSITORY"
             gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --add-label "$label"
           done
           jq -r '.remove[]' "$RUNNER_TEMP/decision.json" | while IFS= read -r label; do
