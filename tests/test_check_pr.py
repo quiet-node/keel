@@ -769,11 +769,25 @@ class RulesBypassTest(TempDirCase):
         repo, base = self.linked_repo("docs/skills", "../tools")
         self.assertEqual(self.rules_line(repo, base, self.edit_beside_code(repo)), "PASS rules-alone")
 
-    def test_target_leaving_the_repository_is_ignored(self):
-        for target in ("../../tools", "/etc/tools"):
+    def test_link_whose_reading_depends_on_the_checkout_stops_the_check(self):
+        climbs = "climbs above the repository"
+        outside = "reaches a symbolic link target that is absolute or holds a NUL byte"
+        cases = (("../../tools", climbs), ("../repo1/tools/x.md", climbs), ("/etc/tools", outside), ("tools\0junk", outside))
+        for number, (target, reason) in enumerate(cases):
             with self.subTest(target=target):
-                repo, base = self.linked_repo(f".claude/out{len(target)}", target)
-                self.assertEqual(self.rules_line(repo, base, self.edit_beside_code(repo)), "PASS rules-alone")
+                repo, _ = base_repo(self.tmp / f"repo{number}", config_toml(rules=["CLAUDE.md"]), {"tools/x.md": "x\n", "src/a.rs": "a\n"})
+                repo.link("CLAUDE.md", target)
+                base = repo.commit("link")
+                code, out, err = self.check(repo, base, self.edit_beside_code(repo))
+                self.assertEqual((code, out), (2, ""))
+                self.assertEqual(err, f"input error: CLAUDE.md {reason}, so what it reads cannot be judged\n")
+
+    def test_link_in_the_head_whose_reading_depends_on_the_checkout_stops_the_check(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["rules/**"]), {"src/x.md": "x\n", "src/a.rs": "a\n"})
+        repo.link("rules", "../repo/src")
+        code, out, err = self.check(repo, base, repo.commit("link alone"))
+        self.assertEqual((code, out), (2, ""))
+        self.assertRegex(err, r"^input error: rules climbs above the repository")
 
     def test_link_that_is_the_rules_folder_makes_its_target_rules(self):
         for rule in ("docs/decisions/", "docs/decisions/**"):

@@ -313,9 +313,12 @@ def follow(path, links):
     links is {casefolded link path: [targets]}, as fold_links gives. Each folder of the name is
     read both as a plain folder and through every link whose path equals it ignoring case: git and
     a Linux checkout read the exact path, a checkout that ignores case may read any of them, and
-    every place reached counts, so no landing is lost. A way that leaves the repository, is
-    absolute, or passes more than MAX_HOPS links reads nothing and adds no place. Raise ChangeError
-    past MAX_NAMES places, MAX_SEGMENTS segments in one step, or MAX_HOPS x MAX_NAMES steps.
+    every place reached counts, so no landing is lost. A way that passes more than MAX_HOPS links
+    reads nothing and adds no place. Raise ChangeError when any way meets a target that is absolute
+    or holds a NUL byte, or climbs with .. above the repository, even to come back in: what such a
+    way reads depends on where the checkout lies (git checks out a target only up to its NUL), so
+    no landing can be proven. Raise ChangeError also past MAX_NAMES places, MAX_SEGMENTS segments
+    in one step, or MAX_HOPS x MAX_NAMES steps.
     O(MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) time and space.
     """
     places, seen, todo = set(), set(), [((), tuple(path.split("/")), 0)]
@@ -339,13 +342,16 @@ def follow(path, links):
             todo.append((done, rest, hops))
             continue
         if part == "..":
-            if done:
-                todo.append((done[:-1], rest, hops))
+            if not done:
+                raise ChangeError(f"{path} climbs above the repository, so what it reads cannot be judged")
+            todo.append((done[:-1], rest, hops))
             continue
         todo.append(((*done, part), rest, hops))
         if hops < MAX_HOPS:
             for target in links.get("/".join([*done, part]).casefold(), ()):
-                if target and not target.startswith("/"):
+                if target.startswith("/") or "\0" in target:
+                    raise ChangeError(f"{path} reaches a symbolic link target that is absolute or holds a NUL byte, so what it reads cannot be judged")
+                if target:
                     todo.append((done, tuple(target.split("/")) + rest, hops + 1))
     return places
 
@@ -393,8 +399,8 @@ def rules_globs(config):
 def landings(repo_dir, tree):
     """Return [(link path, a place it lands)] for each place follow gives for each link of tree.
 
-    A link with no place inside the repository is left out; one with several places gives a pair
-    for each. Raise ChangeError when follow does.
+    A link with several places gives a pair for each. Raise ChangeError when follow does, as on a
+    link whose reading depends on where the checkout lies.
     """
     links = tree_links(repo_dir, tree)
     folded = fold_links(links)
@@ -434,9 +440,10 @@ def rules_paths(repo_dir, base, head, config):
     folder of the name is read as a plain folder and through every link equal to it ignoring case,
     so a name that differs only by case never hides a landing. So a
     rules file's content never changes beside code, whether the link is the file, its folder, a
-    folder above it, or a chain. A link that is absolute, leaves the repository, or passes more
-    than MAX_HOPS links reads nothing here and is ignored. Raises ChangeError on an unsafe
-    revision, a conflict, unrelated histories, a git failure, or a path read under more than
+    folder above it, or a chain. A link that passes more than MAX_HOPS links reads nothing here
+    and is ignored. Raises ChangeError on an unsafe revision, a conflict, unrelated histories, a
+    git failure, a link on any of the three trees whose target is absolute or holds a NUL byte or
+    that climbs above the repository, as what it reads depends on the checkout, or a path read under more than
     MAX_NAMES names, as a link to its own folder gives, or a link that lands in more than MAX_NAMES
     places, holds more than MAX_SEGMENTS segments while it is resolved, or takes more than
     MAX_HOPS x MAX_NAMES steps to resolve.
