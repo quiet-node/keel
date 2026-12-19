@@ -184,8 +184,9 @@ class TempDirCase(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def write(self, name, text):
-        """Write text to name in the temp dir and return the path as a string."""
-        path = self.tmp / "inputs" / name
+        """Write text to a new file called name in the temp dir and return its path as a string."""
+        self.files = getattr(self, "files", 0) + 1
+        path = self.tmp / "inputs" / str(self.files) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return str(path)

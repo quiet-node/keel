@@ -21,7 +21,7 @@ class WorkflowTest(unittest.TestCase):
     def test_trigger_takes_no_inputs(self):
         on = wt.top_block(self.text, "on")
         self.assertEqual(wt.child_keys(on, 2), ["workflow_call"])
-        self.assertEqual(wt.block_under(on, "workflow_call:"), [])
+        self.assertEqual([line for line in wt.block_under(on, "workflow_call:") if line.strip()], [])
         self.assertNotIn("inputs", self.text)
 
     def test_header_comment_says_the_config_comes_from_the_base_commit(self):

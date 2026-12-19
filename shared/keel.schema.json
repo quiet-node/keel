@@ -72,7 +72,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "harness": { "$ref": "#/$defs/paths" },
+        "rules": { "$ref": "#/$defs/paths", "description": "Rules paths: a pull request that changes one changes nothing else. .claude/keel.toml, .gitmodules, every symbolic link, and every submodule always count. Matched ignoring case." },
         "tests": { "$ref": "#/$defs/paths" },
         "docs": { "$ref": "#/$defs/paths" },
         "test_first": { "$ref": "#/$defs/pathGroups" },

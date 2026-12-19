@@ -1,37 +1,33 @@
 #!/usr/bin/env python3
 """Check a pull request against the Keel rules: ticket, branch, title, size, and rules paths.
 
-    check_pr.py INPUTS --base REV --head REV [--ticket-file F]
-                [--config PATH] [--config-ref REF] [--repo-dir DIR]
+    check_pr.py INPUTS --base REV --head REV [--ticket-file F] [--repo-dir DIR]
     check_pr.py --ticket-number (--event-path E | --body-file F)
 
 INPUTS is either --event-path E, a GitHub `pull_request` event file, or the three files
 --title-file, --body-file, and --branch-file. Pull request text is read from files only, so a
 caller never puts it in a command line. --ticket-file holds the referenced issue as the GitHub
 REST API returns it (`gh api repos/<repo>/issues/<n>`). --base and --head are git revisions in
---repo-dir (default `.`); the pull request is the change from their merge base to head.
+--repo-dir (default `.`). The pull request is judged on the tree a squash merge of head into base
+lands, as `git merge-tree --write-tree` builds it.
+
+The config is always `.claude/keel.toml` at the base commit, never the working tree or the head,
+so a pull request cannot change the rules it is judged by.
 
 Each check prints one line, `PASS <id>` or `FAIL <id>: <reason>`, or `SKIP <id>` when it does not
 apply. All checks run after a failure. Checks: ticket-ref (exactly one ticket, an issue written by
-an owner), branch, title, size, harness-alone.
-
-The config is `--config` (default `.claude/keel.toml`) under --repo-dir. With --config-ref REF it
-is read with `git show REF:<config>`, so a pull request cannot change the rules it is judged by;
-CI passes the base commit. The config file named by --config is always a harness path.
+an owner), branch (`<type>/<n>-<slug>`, its type the ticket's Type), title, size, rules-alone.
 
 --ticket-number prints the one ticket number the body names, so a caller can fetch the issue.
 
-Exit 0 when no line is FAIL, 1 when any is, 2 when the config or an input is unusable.
-Python 3 standard library only.
+Exit 0 when no line is FAIL, 1 when any is, 2 when the config or an input is unusable, with one
+escaped line on stderr. Python 3 standard library only.
 """
 
 import argparse
 import json
-import posixpath
 import re
-import subprocess
 import sys
-import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,35 +36,49 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))  # the s
 
 import check_commit_title  # noqa: E402
 import keel_config  # noqa: E402
+import ticket_sections  # noqa: E402
 
-TICKET_REF = re.compile(r"\b(?:closes|part of)\s+#(\d+)\b", re.IGNORECASE | re.ASCII)
+# Every phrase GitHub closes an issue with, plus Keel's `Part of`; a repository-qualified form
+# or issue URL counts too, so no reference closes a ticket the check did not read.
+TICKET_REF = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of)\s*(?::\s*)?"
+    r"(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)?#)(\d{1,9})\b",
+    re.IGNORECASE | re.ASCII,
+)
 BRANCH = re.compile(r"(?P<type>[^/]+)/(?P<number>\d+)-(?P<slug>.+)", re.ASCII)
 SLUG = re.compile(r"[a-z0-9-]+", re.ASCII)
 CONFIG_FILE = ".claude/keel.toml"
+SKIP = "skip"
+LISTED_PATHS = 20
+# Caps on inputs: GitHub's title and body limits, git's branch name limit, and room for the JSON.
+MAX_TITLE = 256
+MAX_BODY = 65536
+MAX_BRANCH_BYTES = 255
+MAX_EVENT_BYTES = 25 << 20
+MAX_TICKET_BYTES = 1 << 20
 
 
 class InputError(Exception):
     """An input, a revision, or a git command that cannot be used."""
 
 
-class Skip:
-    """The result of a check that does not apply; reason may be empty."""
-
-    def __init__(self, reason=""):
-        self.reason = reason
-
-
 @dataclass
 class Diff:
-    """What a pull request changes between base and head."""
+    """What a pull request lands: added lines per path, every changed path, and the rules paths."""
 
     added: dict
     paths: list
+    rules: list
+
+
+def ticket_refs(body):
+    """Return (repository or None, number) for each ticket reference in body, repeats included. O(n)."""
+    return [(url_repo or repo or None, int(number)) for url_repo, repo, number in TICKET_REF.findall(body)]
 
 
 def ticket_numbers(body):
-    """Return the ticket numbers a body names with `Closes #n` or `Part of #n`, repeats included."""
-    return [int(number) for number in TICKET_REF.findall(body)]
+    """Return the ticket numbers body references, repeats included."""
+    return [number for _, number in ticket_refs(body)]
 
 
 def author_of(issue, number):
@@ -80,11 +90,13 @@ def author_of(issue, number):
     return login if isinstance(login, str) and login else None
 
 
-def ticket_ref_problems(numbers, issue, owners):
-    """Return why the body does not name exactly one ticket written by an owner."""
-    if len(numbers) != 1:
-        return [f"found {len(numbers)} ticket references"]
-    number = numbers[0]
+def ticket_ref_problems(refs, issue, owners):
+    """Return why the body does not name exactly one ticket of this repository written by an owner."""
+    if len(refs) != 1:
+        return [f"found {len(refs)} ticket references"]
+    repository, number = refs[0]
+    if repository is not None:
+        return [f"#{number} names the repository '{repository}': write #{number} for a ticket of this repository"]
     login = author_of(issue, number)
     if login is None:
         return [f"issue #{number} could not be read"]
@@ -95,17 +107,33 @@ def ticket_ref_problems(numbers, issue, owners):
     return []
 
 
-def branch_problems(branch, ticket_number, config):
+def is_grandfathered(branch, config):
+    """Tell whether branch was open at adoption and keeps its old name."""
+    return branch in config.get("branches", {}).get("grandfathered", [])
+
+
+def ticket_type(issue, number):
+    """Return the type the ticket's Type section names, or None when the ticket is not readable."""
+    if author_of(issue, number) is None:
+        return None
+    body = issue.get("body")
+    return ticket_sections.parse_type(ticket_sections.parse(body if isinstance(body, str) else "").get("type", ""))
+
+
+def branch_problems(branch, ticket_number, issue, config):
     """Return why branch is not <type>/<n>-<slug> for the ticket; a grandfathered branch is exempt."""
-    if branch in config.get("branches", {}).get("grandfathered", []):
+    if is_grandfathered(branch, config):
         return []
     match = BRANCH.fullmatch(branch)
     if not match:
         return [f"branch '{branch}' is not <type>/<n>-<slug>"]
     kind, number, slug = match.group("type", "number", "slug")
     problems = []
-    if kind not in config["commits"]["types"]:
+    wanted = ticket_type(issue, ticket_number)
+    if kind not in check_commit_title.TYPES:
         problems.append(f"branch type '{kind}' is not a commit type")
+    elif wanted is not None and wanted != kind:
+        problems.append(f"branch type '{kind}' differs from ticket type '{wanted}'")
     if not SLUG.fullmatch(slug):
         problems.append(f"branch slug '{slug}' is not lowercase letters, digits, and hyphens")
     if ticket_number is not None and number != str(ticket_number):
@@ -122,12 +150,9 @@ def title_type(title):
 
 def title_problems(title, branch, config):
     """Return why title is not a valid commit title whose type is the branch prefix."""
-    commits = config["commits"]
-    errors = check_commit_title.check_title(title, commits["types"], commits.get("scopes", []), False)
-    if errors:
+    errors = check_commit_title.check_title(title, config.get("commits", {}).get("scopes", []), False)
+    if errors or is_grandfathered(branch, config):
         return errors
-    if branch in config.get("branches", {}).get("grandfathered", []):
-        return []
     match = BRANCH.fullmatch(branch)
     if match and title_type(title) != match.group("type"):
         return [f"title type '{title_type(title)}' differs from branch prefix '{match.group('type')}'"]
@@ -151,10 +176,10 @@ def ticket_labels(issue):
 
 
 def size_problems(change, config, issue):
-    """Return why the pull request has more product lines than the limit; Skip when none is set."""
+    """Return why the pull request has more product lines than the limit; SKIP when none is set."""
     size = config.get("pull_requests", {}).get("size")
     if size is None:
-        return Skip()
+        return SKIP
     exclude = size.get("exclude", [])
     product = sum(
         count
@@ -166,14 +191,18 @@ def size_problems(change, config, issue):
     return []
 
 
-def harness_problems(change, config, config_path=CONFIG_FILE):
-    """Return why the pull request mixes harness paths with other paths; config_path is always harness."""
-    patterns = config.get("paths", {}).get("harness", [])
-    config_file = posixpath.normpath(config_path)
-    harness = [path for path in change.paths if path == config_file or keel_config.matches(path, patterns)]
-    other = [path for path in change.paths if path not in harness]
-    if harness and other:
-        return [f"changed harness paths [{', '.join(harness)}] together with other paths [{', '.join(other)}]"]
+def listing(paths):
+    """Return paths joined by commas, cut at LISTED_PATHS with a count of the rest."""
+    shown = ", ".join(paths[:LISTED_PATHS])
+    return f"{shown} (+{len(paths) - LISTED_PATHS} more)" if len(paths) > LISTED_PATHS else shown
+
+
+def rules_problems(change):
+    """Return why the pull request changes rules paths together with other paths. O(P) for P paths."""
+    rules = set(change.rules)
+    other = [path for path in change.paths if path not in rules]
+    if change.rules and other:
+        return [f"changed rules paths [{listing(change.rules)}] together with other paths [{listing(other)}]"]
     return []
 
 
@@ -189,108 +218,95 @@ def escape(text):
 
 def format_line(name, result):
     """Return the PASS, FAIL, or SKIP line of one check; pull request text in it is escaped."""
-    if isinstance(result, Skip):
-        return f"SKIP {name}: {escape(result.reason)}" if result.reason else f"SKIP {name}"
+    if result is SKIP:
+        return f"SKIP {name}"
     return f"FAIL {name}: {escape('; '.join(result))}" if result else f"PASS {name}"
 
 
-def run_checks(title, body, branch, issue, config, change=None, config_path=CONFIG_FILE):
+def run_checks(title, body, branch, issue, config, change=None):
     """Run every check; return one line each. Without change, the checks that need git are left out."""
-    numbers = ticket_numbers(body)
+    refs = ticket_refs(body)
+    number = refs[0][1] if len(refs) == 1 else None
     results = [
-        ("ticket-ref", ticket_ref_problems(numbers, issue, config["project"]["owners"])),
-        ("branch", branch_problems(branch, numbers[0] if len(numbers) == 1 else None, config)),
+        ("ticket-ref", ticket_ref_problems(refs, issue, config["project"]["owners"])),
+        ("branch", branch_problems(branch, number, issue, config)),
         ("title", title_problems(title, branch, config)),
     ]
     if change is not None:
-        results += [
-            ("size", size_problems(change, config, issue)),
-            ("harness-alone", harness_problems(change, config, config_path)),
-        ]
+        results += [("size", size_problems(change, config, issue)), ("rules-alone", rules_problems(change))]
     return [format_line(name, result) for name, result in results]
 
 
-def read_config(repo_dir, path, ref):
-    """Return the validated config at path in the working tree, or at path in commit ref."""
-    if ref is None:
-        config = keel_config.load_file(Path(repo_dir) / path)
-    else:
-        config = load_from_ref(repo_dir, path, ref)
-    if not config.get("commits", {}).get("types"):
-        raise keel_config.ConfigError("commits.types: missing; the pull request check needs it")
-    return config
+def read_capped(path, cap, name):
+    """Return the bytes of the file at path; raise InputError when it holds more than cap bytes."""
+    with open(path, "rb") as file:
+        data = file.read(cap + 1)
+    if len(data) > cap:
+        raise InputError(f"{name} is larger than {cap} bytes")
+    return data
 
 
-def load_from_ref(repo_dir, path, ref):
-    """Read path from commit ref with git show and validate it."""
-    if ref.startswith("-"):
-        raise keel_config.ConfigError(f"{ref}: not a git revision")
-    shown = subprocess.run(
-        ["git", "-C", repo_dir, "show", f"{ref}:{path}"],
-        capture_output=True, text=True, encoding="utf-8", check=False,
-    )  # fmt: skip
-    if shown.returncode != 0:
-        raise keel_config.ConfigError(f"{ref}:{path}: cannot read: {shown.stderr.strip()}")
-    with tempfile.TemporaryDirectory() as tmp:
-        copy = Path(tmp) / "keel.toml"
-        copy.write_text(shown.stdout, encoding="utf-8")
-        try:
-            return keel_config.load_file(copy)
-        except keel_config.ConfigError as error:
-            raise keel_config.ConfigError(str(error).replace(str(copy), f"{ref}:{path}")) from error
+def checked_fields(title, body, branch):
+    """Return (title, body, branch) after checking each is text within its cap; None stays None."""
+    for name, value in (("title", title), ("body", body), ("branch", branch)):
+        if value is not None and not isinstance(value, str):
+            raise InputError(f"{name} is not text")
+    if title is not None and len(title) > MAX_TITLE:
+        raise InputError(f"title is longer than {MAX_TITLE} characters")
+    if body is not None and len(body) > MAX_BODY:
+        raise InputError(f"body is longer than {MAX_BODY} characters")
+    if branch is not None and len(branch.encode("utf-8", "surrogatepass")) > MAX_BRANCH_BYTES:
+        raise InputError(f"branch is longer than {MAX_BRANCH_BYTES} bytes")
+    return title, body, branch
 
 
-def read_text(path):
-    """Return the text of a file."""
-    return Path(path).read_text(encoding="utf-8")
-
-
-def read_optional(path):
-    """Return the text of a file, or None when no path is given."""
-    return None if path is None else read_text(path)
-
-
-def read_line(path):
-    """Return the one-line text of a file without its line end, or None when no path is given."""
-    return None if path is None else read_text(path).rstrip("\r\n")
+def read_file_text(path, name):
+    """Return the text of an input file, or None when no path is given."""
+    return None if path is None else read_capped(path, MAX_EVENT_BYTES, name).decode("utf-8")
 
 
 def pull_request_fields(args):
     """Return (title, body, branch) from the event file or the three files; a missing one is None."""
     if args.event_path:
-        pull_request = json.loads(read_text(args.event_path))["pull_request"]
-        return pull_request["title"], pull_request.get("body") or "", pull_request["head"]["ref"]
-    return read_line(args.title_file), read_optional(args.body_file), read_line(args.branch_file)
+        pull_request = json.loads(read_capped(args.event_path, MAX_EVENT_BYTES, "event file"))["pull_request"]
+        fields = pull_request["title"], pull_request.get("body") or "", pull_request["head"]["ref"]
+    else:
+        title, branch = (read_file_text(path, name) for path, name in ((args.title_file, "title"), (args.branch_file, "branch")))
+        fields = (
+            None if title is None else title.rstrip("\r\n"),
+            read_file_text(args.body_file, "body"),
+            None if branch is None else branch.rstrip("\r\n"),
+        )
+    return checked_fields(*fields)
 
 
 def read_ticket(path):
     """Return the ticket JSON, or None when no file was given or it holds no JSON."""
     if path is None:
         return None
+    data = read_capped(path, MAX_TICKET_BYTES, "ticket file")
     try:
-        return json.loads(read_text(path))
-    except (OSError, ValueError):
+        return json.loads(data)
+    except ValueError:
         return None
 
 
-def git_output(repo_dir, *args):
-    """Run git in repo_dir and return its standard output."""
-    result = subprocess.run(["git", "-C", repo_dir, *args], capture_output=True, check=False)
-    if result.returncode != 0:
-        raise InputError(f"git command failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    return result.stdout.decode("utf-8", "replace")
+def read_config(repo_dir, base):
+    """Return the validated config at CONFIG_FILE in commit base, the full hash of the base."""
+    label = f"{base}:{CONFIG_FILE}"
+    try:
+        text = keel_config.git(repo_dir, "show", label)
+    except keel_config.ChangeError as error:
+        raise keel_config.ConfigError(f"{label}: cannot read: {error}") from error
+    return keel_config.loads(text, label)
 
 
-def read_diff(repo_dir, base, head):
-    """Read from git what the pull request changes: base...head, renames not followed."""
-    for rev in (base, head):
-        if rev.startswith("-"):
-            raise InputError(f"{rev}: not a git revision")
-    span = f"{base}...{head}"
-    options = ["--no-renames", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
-    added = parse_numstat(git_output(repo_dir, "diff", *options, "--numstat", "-z", span))
-    names = git_output(repo_dir, "diff", *options, "--name-only", "-z", span)
-    return Diff(added, [path for path in names.split("\0") if path])
+def read_change(repo_dir, base, head, config):
+    """Read from git what a squash of head into base lands; base and head are full hashes."""
+    tree = keel_config.squash_tree(repo_dir, base, head)
+    paths = [record.path for record in keel_config.parse_raw(keel_config.diff(repo_dir, base, tree, "--raw"))]
+    added = parse_numstat(keel_config.diff(repo_dir, base, tree, "--numstat"))
+    return Diff(added, paths, keel_config.rules_paths(repo_dir, base, head, config))
 
 
 def parse_args(argv):
@@ -301,10 +317,8 @@ def parse_args(argv):
     parser.add_argument("--body-file", help="file holding the pull request body")
     parser.add_argument("--branch-file", help="file holding the head branch name")
     parser.add_argument("--ticket-file", help="the referenced issue as GitHub REST JSON")
-    parser.add_argument("--base", help="git revision the pull request is based on")
+    parser.add_argument("--base", help="git revision the pull request merges into")
     parser.add_argument("--head", help="git revision of the pull request head")
-    parser.add_argument("--config", default=CONFIG_FILE, help="config path under the repository")
-    parser.add_argument("--config-ref", help="read the config from this git revision")
     parser.add_argument("--repo-dir", default=".", help="the repository, default the current directory")
     parser.add_argument("--ticket-number", action="store_true", help="print the one ticket number and exit")
     args = parser.parse_args(argv)
@@ -333,20 +347,22 @@ def main(argv=None):
                 return 1
             print(numbers[0])
             return 0
-        config = read_config(args.repo_dir, args.config, args.config_ref)
-        issue = read_ticket(args.ticket_file)
         require(title=title, body=body, branch=branch)
-        change = read_diff(args.repo_dir, args.base, args.head)
+        base = keel_config.commit_hash(args.repo_dir, args.base)
+        head = keel_config.commit_hash(args.repo_dir, args.head)
+        config = read_config(args.repo_dir, base)
+        issue = read_ticket(args.ticket_file)
+        change = read_change(args.repo_dir, base, head, config)
     except keel_config.ConfigError as error:
-        print(f"config error: {error}", file=sys.stderr)
+        print(f"config error: {escape(str(error))}", file=sys.stderr)
         return 2
-    except InputError as error:
-        print(f"input error: {error}", file=sys.stderr)
+    except (InputError, keel_config.ChangeError) as error:
+        print(f"input error: {escape(str(error))}", file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"input error: {error!r}", file=sys.stderr)
+        print(f"input error: {escape(repr(error))}", file=sys.stderr)
         return 2
-    lines = run_checks(title, body, branch, issue, config, change, args.config)
+    lines = run_checks(title, body, branch, issue, config, change)
     print("\n".join(lines))
     return 1 if any(line.startswith("FAIL") for line in lines) else 0
 

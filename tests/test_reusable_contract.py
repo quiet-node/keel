@@ -34,7 +34,8 @@ class ContractTest(unittest.TestCase):
     def test_takes_no_inputs_so_a_caller_cannot_move_the_config(self):
         for name, text in self.workflows():
             with self.subTest(workflow=name):
-                self.assertEqual(wt.block_under(wt.top_block(text, "on"), "workflow_call:"), [])
+                nested = wt.block_under(wt.top_block(text, "on"), "workflow_call:")
+                self.assertEqual([line for line in nested if line.strip()], [])
 
     def test_checks_out_keel_at_the_workflow_commit_never_a_branch(self):
         for name, text in self.workflows():
