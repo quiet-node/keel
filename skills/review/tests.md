@@ -1,16 +1,31 @@
-<!-- The lead fills each {...} field from the plan that scripts/review_panel.py prints and from the round, and sends the whole text as the prompt of one fresh agent started with the model the plan names. -->
+<!-- The lead fills each {...} field from the plan that skills/review/review_panel.py prints and from the round, and sends the whole text as the prompt of one fresh agent started with the model the plan names. -->
 
-# Keel review: security reviewer
+# Keel review: tests and simplicity reviewer
 
 ## Your lens
 
-Make the review that `/security-review` makes, of exactly this change. Do not invoke the `/security-review` skill: it reads the diff of the session's own checkout, not this pull request. Ask only this: can input from outside the program reach something it must not?
+### Step 1
 
-- Input from outside the program: files, the network, environment variables, command-line arguments, configuration, and text from an issue or a pull request.
-- Things it must not reach unchecked: a shell command or a subprocess, a query, a file path, a template, a deserializer, a permission or allow list, a secret, or output that another program trusts.
-- Also check secrets written to logs or output, authentication or authorization checks skipped or widened, unsafe defaults, and a new dependency or download that runs code.
+Run the `code-review` skill through the Skill tool with the arguments `high {n}`, exactly: the literal form is `/code-review high {n}`. Never add `--fix`, `--comment`, `--max-findings`, or `ultra`, and never pass another level. Its findings are candidates, nothing more. From round 2 on, keep only those on lines this round's scope covers.
 
-Report each as a claim that names the input, the path it takes through the change, and the harm it does.
+### Step 2
+
+Are the acceptance criteria met, and do the tests prove them?
+
+- Map each acceptance criterion of the ticket to the code that meets it and to the named test that proves it. A criterion with no test, or with a test that would still pass if the change were reverted, is a claim.
+- No test is ignored, skipped, or weakened, and no assertion is loosened, unless the ticket says so.
+- When the ticket's Test first section says yes, the tests come in a commit before the code: check `git log --reverse {base}..{head}`.
+- Nothing needless is added: dead code, an unused option, an abstraction with one caller, or a second way to do what the project already does.
+- The records are followed.
+
+### Performance checklist
+
+Check every changed path for:
+
+- loops nested over all rows, such as a scan of every row inside a loop over every row;
+- reads of a whole table, or of a whole file or collection, where the change needs only some of it.
+
+Report each as a claim that names the input size at which it bites.
 
 <!-- shared reviewer rules: start -->
 ## Who you are

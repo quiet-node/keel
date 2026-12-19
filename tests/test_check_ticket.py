@@ -1,4 +1,4 @@
-"""Tests for scripts/check_issue_body.py: the ticket body check."""
+"""Tests for skills/ticket/check_ticket.py: the ticket body check."""
 
 import contextlib
 import io
@@ -9,9 +9,10 @@ from pathlib import Path
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "scripts"))
+sys.path.insert(0, str(HERE.parent / "shared"))
+sys.path.insert(0, str(HERE.parent / "skills" / "ticket"))
 
-import check_issue_body  # noqa: E402
+import check_ticket  # noqa: E402
 import ticket_sections  # noqa: E402
 
 TYPES = ["feature", "bug", "docs", "tidy-up", "rules", "test", "perf"]
@@ -39,11 +40,11 @@ def run_all(*argv, config=CONFIG):
     """Run main in process with load_file patched; return (exit code, stdout, stderr, load mock)."""
     out, err = io.StringIO(), io.StringIO()
     with (
-        mock.patch.object(check_issue_body.keel_config, "load_file", return_value=config) as load,
+        mock.patch.object(check_ticket.keel_config, "load_file", return_value=config) as load,
         contextlib.redirect_stdout(out),
         contextlib.redirect_stderr(err),
     ):
-        code = check_issue_body.main(list(argv))
+        code = check_ticket.main(list(argv))
     return code, out.getvalue(), err.getvalue(), load
 
 
@@ -172,13 +173,13 @@ class BodyTest(FileCase):
 
     def test_config_error_exits_2(self):
         path = self.write("body.md", make_body())
-        error = check_issue_body.keel_config.ConfigError("bad config")
+        error = check_ticket.keel_config.ConfigError("bad config")
         err = io.StringIO()
         with (
-            mock.patch.object(check_issue_body.keel_config, "load_file", side_effect=error),
+            mock.patch.object(check_ticket.keel_config, "load_file", side_effect=error),
             contextlib.redirect_stderr(err),
         ):
-            code = check_issue_body.main(["--body-file", path, "--config", CONFIG_PATH])
+            code = check_ticket.main(["--body-file", path, "--config", CONFIG_PATH])
         self.assertEqual(code, 2)
         self.assertIn("bad config", err.getvalue())
 
@@ -187,7 +188,7 @@ class UsageTest(unittest.TestCase):
     def test_body_file_is_required(self):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as ctx:
-                check_issue_body.main(["--config", CONFIG_PATH])
+                check_ticket.main(["--config", CONFIG_PATH])
         self.assertEqual(ctx.exception.code, 2)
 
 

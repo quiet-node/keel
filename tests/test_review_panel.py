@@ -1,4 +1,4 @@
-"""Tests for scripts/review_panel.py.
+"""Tests for skills/review/review_panel.py.
 
 The config loader and glob matcher of #5 and the ticket section parser of #7
 are used as they are.
@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "skills" / "review"))
 
 import review_panel  # noqa: E402
 
@@ -310,7 +310,7 @@ class PlanOutputTest(PanelTest):
         self.assertEqual(set(result), {"round", "scope", "classes", "seats"})
         self.assertEqual(result["classes"], ["code", "test-first"])
         for item in result["seats"]:
-            self.assertEqual(item["prompt"], f"prompts/{item['seat']}.md")
+            self.assertEqual(item["prompt"], f"skills/review/{review_panel.PROMPT_FILES.get(item['seat'], item['seat'])}.md")
             self.assertIsInstance(item["model"], str)
             self.assertIsInstance(item["inputs"], list)
         self.assertIn("claims", seat(result, "verifier")["inputs"])

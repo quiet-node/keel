@@ -1,4 +1,4 @@
-"""Tests for the scripts/keel_config.py API that Keel's skills and checks import."""
+"""Tests for the shared/keel_config.py API that Keel's skills and checks import."""
 
 import sys
 import tempfile
@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "shared"))
 
 import keel_config  # noqa: E402
 

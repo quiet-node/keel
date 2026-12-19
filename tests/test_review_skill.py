@@ -14,8 +14,9 @@ from .frontmatter import split
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "review" / "SKILL.md"
-PROMPTS = ROOT / "prompts"
-sys.path.insert(0, str(ROOT / "scripts"))
+PROMPTS = ROOT / "skills" / "review"
+PROMPT_FILES = sorted(path for path in PROMPTS.glob("*.md") if path.name != "SKILL.md")
+sys.path.insert(0, str(ROOT / "skills" / "review"))
 
 import review_panel  # noqa: E402
 import round_comment  # noqa: E402
@@ -26,7 +27,7 @@ STEPS_IN_ORDER = (
     "`model` set explicitly to that seat's `model` in the plan, never a fork and never an inherited model",
     "When the plan holds `security_review`",
     "`subagent_type: general-purpose`, `model: opus`, never a fork",
-    "with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/prompts/verifier.md`, never a fork",
+    "with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/skills/review/verifier.md`, never a fork",
     'round_comment.py" finish',
     "Post the comment.",
     'round_comment.py" render',
@@ -122,7 +123,7 @@ class SkillTest(unittest.TestCase):
         self.assertNotIn("Exit 3", text)
         self.assertNotIn("round cap is reached", text)
         self.assertIn("from round 2 on", step(text, 3))
-        for path in [SKILL, *sorted(PROMPTS.glob("*.md"))]:
+        for path in [SKILL, *PROMPT_FILES]:
             with self.subTest(path=path.name):
                 self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?i)rounds 2 and 3")
 
@@ -143,11 +144,11 @@ class SkillTest(unittest.TestCase):
         self.assertIn("git show <head>:<path>", text)
         self.assertIn("git diff --output=", text)
         self.assertIn("It never invokes the `/security-review` skill itself", text)
-        self.assertIn("Its prompt is `${CLAUDE_PLUGIN_ROOT}/prompts/security.md`", step(text, 6))
+        self.assertIn("Its prompt is `${CLAUDE_PLUGIN_ROOT}/skills/review/security.md`", step(text, 6))
 
     def test_security_step_uses_its_prompt_file(self):
         security = step(body(), 6)
-        self.assertIn("Its prompt is `${CLAUDE_PLUGIN_ROOT}/prompts/security.md`", security)
+        self.assertIn("Its prompt is `${CLAUDE_PLUGIN_ROOT}/skills/review/security.md`", security)
         self.assertIn("It never invokes the `/security-review` skill itself", security)
         self.assertIn("`model: opus`, never a fork", security)
         shared = re.compile(r"<!-- shared reviewer rules: start -->.*?<!-- shared reviewer rules: end -->", re.S)
@@ -206,7 +207,7 @@ class SkillTest(unittest.TestCase):
     def test_every_prompt_field_has_its_fill(self):
         text = body()
         fields = set()
-        for prompt in PROMPTS.glob("*.md"):
+        for prompt in PROMPT_FILES:
             fields |= set(re.findall(r"\{([a-z_]+)\}", prompt.read_text(encoding="utf-8")))
         self.assertTrue(fields)
         for field in sorted(fields):

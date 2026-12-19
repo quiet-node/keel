@@ -10,10 +10,10 @@ SKILL = Path(__file__).resolve().parents[1] / "skills" / "ticket" / "SKILL.md"
 
 STEPS_IN_ORDER = (
     "ticket_sections.py",
-    "check_issue_body.py",
+    "check_ticket.py",
     "--body-file",
-    "keel:ticket-checker",
     "model: sonnet",
+    "skills/ticket/checker.md",
     "gh issue create",
 )
 
@@ -34,7 +34,7 @@ class SkillTest(unittest.TestCase):
         fields, _ = split(SKILL)
         self.assertEqual(
             fields["allowed-tools"],
-            "Bash(python3 *check_issue_body.py* *), Bash(diff -u *), Bash(gh issue create *), Read, Write, Agent",
+            "Bash(python3 *check_ticket.py* *), Bash(diff -u *), Bash(gh issue create *), Read, Write, Agent",
         )
 
     def test_at_most_three_passes(self):

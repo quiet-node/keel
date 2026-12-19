@@ -1,10 +1,10 @@
-"""Tests for scripts/ticket_sections.py: the one table of ticket sections and the body parser."""
+"""Tests for shared/ticket_sections.py: the one table of ticket sections and the body parser."""
 
 import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
 import ticket_sections  # noqa: E402
 

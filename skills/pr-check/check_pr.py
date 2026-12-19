@@ -36,8 +36,10 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-import check_commit_title
-import keel_config
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))  # the shared modules live in shared/, beside skills/
+
+import check_commit_title  # noqa: E402
+import keel_config  # noqa: E402
 
 TICKET_REF = re.compile(r"\b(?:closes|part of)\s+#(\d+)\b", re.IGNORECASE | re.ASCII)
 BRANCH = re.compile(r"(?P<type>[^/]+)/(?P<number>\d+)-(?P<slug>.+)", re.ASCII)

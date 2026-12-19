@@ -23,7 +23,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. The l
 3. **Plan the round.** Run this.
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_panel.py" --config <tmp>/keel.toml --paths-file <tmp>/paths.txt --ticket-file <ticket file> --security <yes|no|unknown> --comments-file <tmp>/comments.json
+   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review_panel.py" --config <tmp>/keel.toml --paths-file <tmp>/paths.txt --ticket-file <ticket file> --security <yes|no|unknown> --comments-file <tmp>/comments.json
    ```
 
    Exit 0 prints the plan as JSON: `round`, `scope`, `since` from round 2 on, `classes`, `seats`, and `security_review` when planned. Exit 2: show the message to the owner and stop.
@@ -54,9 +54,9 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. The l
 
 5. **Never load what is under review.** Never let a reviewer or the verifier load a skill, agent, or prompt under review. The session runs from a checkout of the default branch, never from `<dir>`, so the change under review never sets the rules of its own review. Every agent reads the change from the diff file and from `git show <head>:<path>`, and uses `<dir>` only to run commands.
 
-6. **Run the security step.** When the plan holds `security_review`, start one more fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. Its prompt is `${CLAUDE_PLUGIN_ROOT}/prompts/security.md` with its fields filled as in step 4 and `{seat}` set to `security`: the review that `/security-review` makes, of exactly the change in the diff file, under the shared reviewer rules. It never invokes the `/security-review` skill itself: that skill reads the diff of the session's own checkout, which is the default branch, so it would review nothing. The security agent must answer like every planned seat: on an error or any other answer, start it again once with `model: opus`; if it fails again, stop the round and tell the owner. Each finding becomes a claim for the verifier, with seat `security`.
+6. **Run the security step.** When the plan holds `security_review`, start one more fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. Its prompt is `${CLAUDE_PLUGIN_ROOT}/skills/review/security.md` with its fields filled as in step 4 and `{seat}` set to `security`: the review that `/security-review` makes, of exactly the change in the diff file, under the shared reviewer rules. It never invokes the `/security-review` skill itself: that skill reads the diff of the session's own checkout, which is the default branch, so it would review nothing. The security agent must answer like every planned seat: on an error or any other answer, start it again once with `model: opus`; if it fails again, stop the round and tell the owner. Each finding becomes a claim for the verifier, with seat `security`.
 
-7. **Start the verifier.** Start one more fresh agent: Agent tool, `subagent_type: general-purpose`, with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/prompts/verifier.md`, never a fork, its fields filled as in step 4. Its Model ID line comes after the JSON answer. `{claims}` holds:
+7. **Start the verifier.** Start one more fresh agent: Agent tool, `subagent_type: general-purpose`, with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/skills/review/verifier.md`, never a fork, its fields filled as in step 4. Its Model ID line comes after the JSON answer. `{claims}` holds:
    - every claim of every reviewer and of the security step, whatever grade, copied whole and numbered R<round>-C1, R<round>-C2, and so on across all reviewers, such as `R2-C1` in round 2, each with its seat. Ids are unique across the pull request, so a contest, a decision, or a ticket names one claim in any round;
    - from round 2 on, every claim the last round left unsettled, with its old id: an owned defect still confirmed, a claim graded open, a claim waiting on an owner choice, a confirmed defect that predates the pull request with no ticket, and a claim whose fix has result `fail`, carried with that failed fix commit. Take them only from the round comment that `review_panel.py` counted: the last comment by a listed owner whose first line is the round marker with head `since`;
    - with each carried claim, the owner's decision or its ticket number when one was given: a comment by a listed owner whose first line is `Decision <id>:` or `Ticket <id>: #<number>`;
@@ -68,7 +68,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. The l
    Write a draft to `<tmp>/draft.json`: the verifier's four lists (`claims`, `refutations`, `contests`, `fixes`) as it returned them, without its Model ID line, plus `round` from the plan, `round_cap` (`review.round_cap` from `<tmp>/keel.toml`, or 3 when absent), `head` as the full lowercase `<head>`, `classes` from the plan, and `agents`. `agents` has one entry for every agent started this round: each planned seat, the security agent whenever the plan holds `security_review`, every verifier, and every agent started again after a failure. Each entry holds its `seat`, its `model_id` from its Model ID line, and its `tokens`, the total tokens the Agent result reports for it. An agent that failed before a Model ID line has `model_id` `requested: <model>`, the model you started it with, and `tokens` as reported, or 0 when none is. Then check the draft with round_comment.py finish:
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/round_comment.py" finish <tmp>/draft.json --out <record>
+   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/round_comment.py" finish <tmp>/draft.json --out <record>
    ```
 
    `<record>` is `<tmp>/record.json`. Exit 0 writes the record with its `result`. Exit 1 names the field. The lead fixes only the fields the lead wrote: `round`, `round_cap`, `head`, `classes`, and `agents`. When the field is in the verifier's lists, start a fresh verifier with the same claims and the error, check its answer as in the first paragraph of this step, then use it whole. Never edit a verdict, a refutation, a contest, or a fix, and never drop a field or a claim to make it pass.
@@ -76,7 +76,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. The l
 9. **Post the comment.** Render the record with round_comment.py render:
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/round_comment.py" render <tmp>/record.json > <tmp>/round.md
+   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/round_comment.py" render <tmp>/record.json > <tmp>/round.md
    ```
 
    Check that the head has not moved: `gh pr view <n> --repo <repo> --json headRefOid --jq .headRefOid` still prints `<head>`. If it moved, post nothing, run `git worktree remove --force <dir>`, and start the round again. Post with `gh pr comment <n> --repo <repo> --body-file <tmp>/round.md`; never pass the comment as inline text, and never use `--edit-last` or `--delete-last`. Then run `git worktree remove --force <dir>`.

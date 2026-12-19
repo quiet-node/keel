@@ -1,34 +1,26 @@
-"""Structural tests for agents/ticket-checker.md: the checker's frontmatter and rules."""
+"""Structural tests for skills/ticket/checker.md: the checker's rules."""
 
 import sys
 import unittest
 from pathlib import Path
 
-from .frontmatter import split
-
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "shared"))
 
 import keel_config  # noqa: E402
 import ticket_sections  # noqa: E402
 
-AGENT = ROOT / "agents" / "ticket-checker.md"
-READ_ONLY = {"Read", "Grep", "Glob"}
+CHECKER = ROOT / "skills" / "ticket" / "checker.md"
 FIXTURES = ROOT / "tests" / "fixtures" / "tickets"
 
 
-class AgentTest(unittest.TestCase):
+class CheckerTest(unittest.TestCase):
     def setUp(self):
-        self.fields, self.body = split(AGENT)
+        self.body = CHECKER.read_text(encoding="utf-8")
 
-    def test_frontmatter_and_rules(self):
-        self.assertEqual(self.fields["name"], "ticket-checker")
-        self.assertTrue(self.fields["description"])
-        self.assertEqual(self.fields["model"], "sonnet")
-        tools = {tool.strip() for tool in self.fields["tools"].split(",")}
-        self.assertTrue(tools and tools <= READ_ONLY, tools)
+    def test_rules(self):
         for needle in (
-            "ticket_sections.py",
+            "shared/ticket_sections.py",
             "order",
             "records",
             "invariants",

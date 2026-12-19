@@ -1,7 +1,7 @@
 """Load and validate a project's .claude/keel.toml, and match paths against its globs.
 
 This is the API Keel's skills and checks import: load(), matches(), ConfigError.
-The schema keywords used by schema/keel.schema.json are interpreted here with
+The schema keywords used by shared/keel.schema.json are interpreted here with
 the standard library only. Python 3.13 or later (PurePosixPath.full_match).
 """
 
@@ -11,7 +11,7 @@ import re
 import tomllib
 from pathlib import Path, PurePosixPath
 
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema" / "keel.schema.json"
+SCHEMA_PATH = Path(__file__).resolve().parent / "keel.schema.json"
 
 
 def type_name(value):

@@ -1,6 +1,6 @@
-<!-- The lead fills each {...} field from the plan that scripts/review_panel.py prints and from the round, and sends the whole text as the prompt of one fresh agent started with the model the plan names. -->
+<!-- The lead fills each {...} field from the plan that skills/review/review_panel.py prints and from the round, and sends the whole text as the prompt of one fresh agent started with the model the plan names. -->
 
-# Keel review: tests and simplicity reviewer
+# Keel review: gate weakening reviewer
 
 ## Your lens
 
@@ -10,13 +10,19 @@ Run the `code-review` skill through the Skill tool with the arguments `high {n}`
 
 ### Step 2
 
-Are the acceptance criteria met, and do the tests prove them?
+Does the change weaken a gate? Ask only this.
 
-- Map each acceptance criterion of the ticket to the code that meets it and to the named test that proves it. A criterion with no test, or with a test that would still pass if the change were reverted, is a claim.
-- No test is ignored, skipped, or weakened, and no assertion is loosened, unless the ticket says so.
-- When the ticket's Test first section says yes, the tests come in a commit before the code: check `git log --reverse {base}..{head}`.
-- Nothing needless is added: dead code, an unused option, an abstraction with one caller, or a second way to do what the project already does.
-- The records are followed.
+A gate is any check that can stop a merge or a release: a CI job or required check; a command, threshold, or list in the project's Keel config (harness, risky, and test-first paths, review models, and round cap); a lint or formatter setting; a workflow trigger, permission, or pinned hash; and the review rules themselves.
+
+A change weakens a gate when it:
+
+- removes, skips, or makes advisory a check, or lets it pass on failure;
+- lowers a threshold, raises a limit, or narrows a path list;
+- lets the pull request choose or change the check that judges it, such as reading the config or a check script from the head instead of the base;
+- widens a permission, or replaces a pinned hash with a branch or tag;
+- moves a model to a weaker one, drops a seat, or lets an agent inherit its model.
+
+Quote the line before and after for each claim.
 
 ### Performance checklist
 

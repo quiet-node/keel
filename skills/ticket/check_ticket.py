@@ -1,6 +1,6 @@
 """Check a ticket body against the section table.
 
-check_issue_body.py --body-file F --config C
+check_ticket.py --body-file F --config C
     Prints one "missing: <Section>" line per required section that is absent or blank, or
     "unknown type '<x>'; valid types: ..." when the Type is not configured. Exit 1 on any
     problem, 0 on a complete body.
@@ -15,8 +15,10 @@ import argparse
 import sys
 from pathlib import Path
 
-import keel_config
-import ticket_sections
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))  # the shared modules live in shared/, beside skills/
+
+import keel_config  # noqa: E402
+import ticket_sections  # noqa: E402
 
 
 def require(config, *keys):
