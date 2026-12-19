@@ -1071,6 +1071,15 @@ class Finish(unittest.TestCase):
                 self.assertEqual((comment, reply["body"], mutation),
                                  ("9001", STILL_OPEN_REPLY if again else FIXED_REPLY, action))
 
+    def test_a_prior_problem_proven_again_blocks_even_when_marked_not_owned(self):
+        self.write(number=2, prior=[prior("R1-C1", thread_id="PRRT_a", comment="9001")], claims=(),
+                   reviews=[review_of(1, "c" * 40, id_=101)],
+                   threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a")],
+                   verdicts=[proven("R1-C1", owned=False)])
+        shown, posted_review, _ = self.finish()
+        self.assertEqual(shown, {"result": "not_clean", "pre_existing": []})
+        self.assertEqual(posted_review["body"].split("\n")[1], f"## Keel review - round 2 of 4: {FAILED}")
+
     def test_a_thread_gone_since_plan_gets_no_reply_and_stays_open(self):
         self.write(number=2, prior=[prior("R1-C1", thread_id="PRRT_a", comment="9001")], claims=(),
                    reviews=[review_of(1, "c" * 40, id_=101)], verdicts=[proven("R1-C1")])
