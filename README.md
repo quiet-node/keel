@@ -244,7 +244,7 @@ A new push after a clean round starts a new series at round 1.
 
 **Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is not posted and does not block a clean result. `finish` prints it for the owner, who can open a ticket for it.
 
-**The round review.** Each round is one GitHub pull request review on the head commit, of type "Comment" (GitHub refuses an approval from the pull request's author). Each new proven problem is a comment on its lines of the file, on the head side of the diff. A reviewer names one line, `path:N`, or a range, `path:N-M`; a range whose lines the pull request all adds gets one comment on the range, and otherwise the comment goes on line `N` alone. The comment follows Conventional Comments:
+**The round review.** Each round is one GitHub pull request review on the head commit, of type "Comment" (GitHub refuses an approval from the pull request's author). Each new proven problem is a comment on its lines of the file, on the head side of the diff. A reviewer names a line the pull request changes, one line, `path:N`, or a range, `path:N-M`. GitHub accepts a line comment on any line of the diff, an added line or an unchanged line shown around a change; a range that one part of the diff shows whole gets one comment on the range, and otherwise the comment goes on line `N` alone. The comment follows Conventional Comments:
 
 ````
 **issue (blocking): A tag with a comma splits in two**
@@ -279,21 +279,21 @@ The summary, written so a reader with no context can follow it, has this form (s
 
 | # | Problem | Status |
 |---|---|---|
-| 1 | A tag with a comma splits in two. | ❌ Still open |
-| 2 | A note with no title is dropped. | ✅ Fixed |
+| 1 | A tag with a comma splits in two | ❌ Still open |
+| 2 | A note with no title is dropped | ✅ Fixed |
 
 ### Problems Found
 
 | # | Kind | Where | Problem |
 |---|---|---|---|
-| 3 | Test | [`src/export.rs:40`](<link to its line comment>) | No test covers the empty export. |
+| 3 | Test | [`src/export.rs:40`](<link to its line comment>) | No test covers the empty export |
 
 Commit reviewed: <full hash of the head>
 ```
 
-The title says `✅ passed` for a clean round and `❌ failed` otherwise. A section with nothing in it is left out: round 1 has no table of the previous round's problems, and a round with no new problem has no Problems Found. Where links to the problem's line comment: Keel posts the review, then sets the links once GitHub has given each comment its id. A problem on a line the pull request does not add (GitHub accepts a line comment only on a line of the diff) gets no line comment; its Where is plain, and its Problem cell holds the whole text: the problem, why it matters, the fix, and the proof. Each row also carries the problem's id, `R<round>-C<claim>`, in a hidden tag, so the next round reads it back.
+The title says `✅ passed` for a clean round and `❌ failed` otherwise. A section with nothing in it is left out: round 1 has no table of the previous round's problems, and a round with no new problem has no Problems Found. Where links to the problem's line comment: Keel posts the review, then sets the links once GitHub has given each comment its id. The Problem cell is the problem's subject, one line; its line comment says the rest. A problem on a line outside the diff gets no line comment; its Where is plain, and its Problem cell folds why it matters, the fix, and the proof under Details. Each row also carries the problem's id, `R<round>-C<claim>`, in a hidden tag, so the next round reads it back.
 
-The first line is a marker: the round, the head, the merge base (`base=`), and the result (`clean`, `not_clean`, or `stopped`). Only reviews submitted by listed owners count toward the round number, so a planted marker changes nothing; a round posted as an issue comment, before Keel posted reviews, still counts toward the round number, but its problems are not carried forward, so the round after it reviews the whole pull request. A clean result counts only for its head and the merge base of that head with the base branch, so a new push or a new base starts a new series at round 1. The `#` of a problem runs 1, 2, 3 across the whole pull request, on across rounds and series; a line comment carries no number. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped. Outside code spans, problem text never forms a mention, an issue reference, a link, or strikethrough.
+The first line is a marker: the round, the head, the merge base (`base=`), and the result (`clean`, `not_clean`, or `stopped`). Only reviews submitted by listed owners count toward the round number, so a planted marker changes nothing; a round posted as an issue comment, before Keel posted reviews, still counts toward the round number, but its problems are not carried forward, so the round after it reviews the whole pull request. A clean result counts only for its head and the merge base of that head with the base branch, so a new push or a new base starts a new series at round 1. The `#` of a problem runs 1, 2, 3 across the whole pull request, on across rounds and series; a line comment carries no number. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped. Outside code spans, problem text never forms a mention, an issue reference (`#12`, `GH-12`), a commit link, a link, or strikethrough.
 
 From round 2 on, the table of the previous round's problems lists every problem still open after that round, `✅ Fixed` when the checker could not prove it again and `❌ Still open` when it did. A problem stays open, round after round, until a round marks it fixed. Round 1 has no such table. A problem read back from a line comment counts only when the comment starts its thread, is by a listed owner, sits in a counted round's review, and has exactly Keel's form. A summary row Keel cannot read back, or a line comment with no row, stops the next round, and the owner decides.
 

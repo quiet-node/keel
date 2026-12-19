@@ -69,7 +69,8 @@ CELL = r"((?:\\\||[^|\n])*?)"  # one table cell: cell() puts a backslash before 
 STATUS_ROW = re.compile(rf"\| (\d+) \| {CELL} \| ({FIXED}|{STILL_OPEN}) \|")
 FOUND_ROW = re.compile(rf"\| (\d+) \| ({KINDS}) \| {CELL} \| {CELL} {TAG} \|")
 FOUND_HEADER = ["| # | Kind | Where | Problem |", "|---|---|---|---|"]
-FULL_TEXT = re.compile(r"(.*?) \*\*Why:\*\* .*? \*\*Fix:\*\* .*? \*\*Proof:\*\* (.*)")  # a problem with no line comment
+FULL_TEXT = re.compile(  # a problem with no line comment, folded or, before the fold, as one run of text
+    r"(.*?) (?:<details><summary>Details</summary>)?\*\*Why:\*\* .*? \*\*Fix:\*\* .*? \*\*Proof:\*\* (.*?)(?:</details>)?")
 LINE_COMMENT = re.compile(
     r"\*\*issue \(blocking\): [^\n]*\*\*\n\n[^\n]*\n\n\*\*Fix:\*\* [^\n]*\n\n"
     rf"\| Kind \| Found by \| Proven by \|\n\|:---\|:---\|:---\|\n\| ({KINDS}) \| [^\n]* \|\n\n"
@@ -312,13 +313,14 @@ def write_diff(repo_dir, plan, paths, out):
     (Path(out) / "diff.patch").write_bytes(data)
 
 
-def added_lines(repo_dir, merge_base, head):
-    """Return {path: [[first, last], ...]}, the head-side lines that merge_base..head adds.
+def diff_lines(repo_dir, merge_base, head):
+    """Return {path: [[first, last], ...]}, the head-side lines of each hunk of merge_base..head.
 
-    This is the pull request's diff as GitHub shows it, with renames found, so a
-    line comment goes only on a line it accepts. A path git quotes is left out.
+    This is the pull request's diff as GitHub shows it, renames found and 3 lines of context, so a line comment
+    goes only on a line it accepts: one the pull request adds, or an unchanged line in a hunk. A path git quotes is
+    left out.
     """
-    raw = git(repo_dir, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-M", "-U0",
+    raw = git(repo_dir, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-M", "-U3",
               "--src-prefix=a/", "--dst-prefix=b/", merge_base, head).stdout.decode("utf-8", "surrogateescape")
     found, path, header = {}, None, False
     for line in raw.split("\n"):
@@ -388,7 +390,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         "base": base, "merge_base": merge_base, "n": pr["number"], "repo": repo, "ticket": ticket, "owners": owners,
         "seats": [{"seat": seat, "model": MODELS[seat]} for seat in [*seats, "verifier"]],
         "prior_defects": open_defects(series, threads, owners), "markers": len(markers),
-        "next_number": last_number(markers) + 1, "anchors": added_lines(repo_dir, merge_base, head),
+        "next_number": last_number(markers) + 1, "anchors": diff_lines(repo_dir, merge_base, head),
     }
     write_diff(repo_dir, plan, paths, out)
     values = prompt_values(plan, out)
@@ -558,7 +560,9 @@ def inline(value):
 
     A code span, a run of backticks closed by a run of the same length, is kept as it is: GitHub forms no mention,
     reference, or link inside one. Elsewhere Markdown punctuation, ~ included, is escaped, and a zero-width space
-    goes after every @ and #, after the colon of ://, and after www. A pipe is left for cell() to escape.
+    goes after every @ and #, after the colon of ://, after www, after the GH of GH-<digits>, and after the first
+    character of a run of 7 to 40 hex digits, which GitHub would read as a commit. A pipe is left for cell() to
+    escape.
     """
     parts = re.split(r"((?<!`)(`+)(?!`).*?(?<!`)\2(?!`))", one_line(value))
     kept = []
@@ -570,6 +574,8 @@ def inline(value):
             continue
         text = re.sub(r"([\\`*_\[\]<>~])", r"\\\1", part)
         text = re.sub(r"(www)(?=\.)", "\\1\u200b", text.replace("@", "@\u200b").replace("#", "#\u200b"), flags=re.I)
+        text = re.sub(r"(?<![0-9A-Za-z])(GH)(?=-\d)", "\\1\u200b", text, flags=re.I)
+        text = re.sub(r"(?<![0-9A-Za-z])([0-9a-f])(?=[0-9a-f]{6,39}(?![0-9A-Za-z]))", "\\1\u200b", text, flags=re.I)
         kept.append(text.replace("://", ":\u200b//"))
     return "".join(kept)
 
@@ -626,8 +632,9 @@ def proof_block(proof):
 def place(item, claim, anchors):
     """Return the first and last line of a new problem's line comment, or None when it can be no line comment.
 
-    The first line is the verdict's, and must be one the pull request adds. The last is the end of the range the
-    reviewer named from that same line, when every line up to it is added too; otherwise the first line again.
+    The first line is the verdict's, and must be in a hunk of the pull request's diff. The last is the end of the
+    range the reviewer named from that same line, when that hunk holds every line up to it; otherwise the first line
+    again.
     """
     if "file" not in item:
         return None
@@ -664,13 +671,14 @@ def line_comment(item, claim, spot, seats):
 def found_row(number, item, claim, spot):
     """Return the summary row of one new problem, with its hidden tag.
 
-    A problem with a line comment shows its text; one without shows why it matters, the fix, and the proof too.
+    The problem is its subject, one line; its line comment says the rest. One with no line comment folds why it
+    matters, the fix, and the proof under Details.
     """
     where = cell(code(f"{item['file']}:{item['line']}")) if "file" in item else "none"
-    text = inline(sentence(item["text"]))
+    text = inline(claim["subject"])
     if not spot:
-        text += (f" **Why:** {inline(sentence(claim['why']))} **Fix:** {inline(sentence(claim['fix']))}"
-                 f" **Proof:** {proof_text(item['proof'])}")
+        text += (f" <details><summary>Details</summary>**Why:** {inline(sentence(claim['why']))} "
+                 f"**Fix:** {inline(sentence(claim['fix']))} **Proof:** {proof_text(item['proof'])}</details>")
     return f"| {number} | {KIND[claim['seat']]} | {where} | {cell(text)} <!-- keel-defect id={item['id']} --> |"
 
 
@@ -679,7 +687,7 @@ def render(plan, result, proven, expected, threads):
 
     A prior problem is still open when the verifier proved it again, otherwise fixed; the summary lists each with
     its status. A new owned problem is a numbered row of the summary, numbers going on from plan's next_number, and
-    a line comment too when its line is one the pull request adds. A defect that predates the pull request is not
+    a line comment too when its line is in a hunk of the pull request's diff. A defect that predates the pull request is not
     posted. expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
     """
     open_now = {item["id"]: item for item in proven}

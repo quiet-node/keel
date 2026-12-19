@@ -93,9 +93,9 @@ def pull_request(head, comments=(), body="Closes #7", cross=False):
             "isCrossRepository": cross, "comments": list(comments)}
 
 
-def claim_block(seat, number=1, where="`src/acme.py:2`"):
+def claim_block(seat, number=1, where="`src/acme.py:2`", subject=SUBJECT):
     """Return one claim block in the reviewer answer format."""
-    return (f"### C{number}\n- Seat: {seat}\n- Where: {where}\n- Subject: {SUBJECT}\n"
+    return (f"### C{number}\n- Seat: {seat}\n- Where: {where}\n- Subject: {subject}\n"
             f"- Claim: empty list returns 1, not 0.\n- Why: {WHY}\n- Fix: {FIX}\n- Reproduce: python3 t.py")
 
 
@@ -353,6 +353,27 @@ class PlanReviews(ReviewCase):
         ])
         self.assertEqual(plan["next_number"], 3)
 
+    def test_a_folded_summary_only_row_reads_back(self):
+        first = self.head
+        self.new_head("a = 3\n")
+        text = "A B <details><summary>Details</summary>**Why:** W. **Fix:** F. **Proof:** `x` fails at head.</details>"
+        plan = self.plan(reviews=[review_of(1, first, rest=found_table(found_row(1, "R1-C1", where="none", text=text)),
+                                            id_=101)])
+        self.assertEqual([(item["text"], item["proof"]) for item in plan["prior_defects"]],
+                         [("A B", "`x` fails at head.")])
+
+    def test_the_posted_round_1_of_keel_pull_request_50_reads_back(self):
+        fixtures = ROOT / "tests" / "fixtures" / "review"
+        body = (fixtures / "review-round1-summary.md").read_text(encoding="utf-8")
+        comment = (fixtures / "review-round1-comment.md").read_text(encoding="utf-8").rstrip("\n")
+        threads = [{"thread": "PRRT_x", "resolved": False, "comment": "4988704552", "review": "6424752843",
+                    "login": "quiet-node", "body": comment, "path": "skills/review/review.py"}]
+        found = review.open_defects([{"review": "6424752843", "body": body, "round": 1}], threads, ["Quiet-Node"])
+        self.assertEqual([(item["id"], item["number"], item["seat"], item["where"], item["thread"], bool(item["proof"]))
+                          for item in found],
+                         [("R1-C1", 1, "security", "skills/review/review.py:556", None, True),
+                          ("R1-C3", 2, "tests", "skills/review/review.py:709", "PRRT_x", True)])
+
     def test_a_row_whose_line_comment_is_gone_stays_open_until_fixed(self):
         first, second = self.head, self.new_head("a = 3\n")
         one = review_of(1, first, rest=found_table(found_row(1, "R1-C1")), id_=101)
@@ -417,11 +438,18 @@ class PlanReviews(ReviewCase):
 
 
 class PlanAnchors(ReviewCase):
-    """The head-side lines the pull request adds, where a problem can be a line comment."""
+    """The head-side lines of the pull request's diff, with GitHub's 3 lines of context, where a line comment can go."""
 
-    def test_only_added_lines_of_the_whole_pull_request(self):
+    def test_the_lines_of_the_whole_pull_request(self):
         self.head = self.repo.commit({"src/acme.py": "a = 2\nb = 1\nc = 1\n", "src/new.py": "x\ny\n"})
         self.assertEqual(self.plan()["anchors"], {"src/acme.py": [[1, 3]], "src/new.py": [[1, 2]]})
+
+    def test_unchanged_lines_near_a_change_are_anchors(self):
+        self.repo.git("checkout", "-q", "main")
+        self.base = self.repo.commit({"big.py": "".join(f"line {k}\n" for k in range(1, 21))}, "big")
+        self.repo.git("checkout", "-q", "-b", "context")
+        self.head = self.repo.commit({"big.py": "".join(f"line {k}\n" if k != 10 else "ten\n" for k in range(1, 21))})
+        self.assertEqual(self.plan()["anchors"], {"big.py": [[7, 13]]})
 
     def test_a_renamed_file_anchors_only_its_changed_lines(self):
         self.repo.git("checkout", "-q", "main")
@@ -429,13 +457,13 @@ class PlanAnchors(ReviewCase):
         self.repo.git("checkout", "-q", "-b", "renamed")
         self.repo.git("mv", "big.py", "moved.py")
         self.head = self.repo.commit({"moved.py": "".join(f"line {k}\n" for k in range(19)) + "changed\n"})
-        self.assertEqual(self.plan()["anchors"], {"moved.py": [[20, 20]]})
+        self.assertEqual(self.plan()["anchors"], {"moved.py": [[17, 20]]})
 
     def test_round_3_anchors_on_the_whole_pull_request(self):
         first, second = self.head, self.new_head("a = 3\nz = 1\n")
         self.new_head("a = 1\nz = 2\n")  # line 1 goes back to the base text
         plan = self.plan(reviews=[review_of(1, first, id_=1), review_of(2, second, id_=2)])
-        self.assertEqual((plan["scope"], plan["anchors"]), ("since", {"src/acme.py": [[2, 2]]}))
+        self.assertEqual((plan["scope"], plan["anchors"]), ("since", {"src/acme.py": [[1, 2]]}))
 
 
 class PlanRefusals(ReviewCase):
@@ -807,6 +835,14 @@ class Finish(unittest.TestCase):
         self.assertEqual(review.inline("~~struck~~ see #5, acme/app#9, https://x.y and WWW.x.y"),
                          f"\\~\\~struck\\~\\~ see #{zwsp}5, acme/app#{zwsp}9, https:{zwsp}//x.y and WWW{zwsp}.x.y")
 
+    def test_inline_breaks_gh_references_and_commit_hashes(self):
+        zwsp, sha = "\u200b", "a5c3785ed8d6a35868bc169f07e40e889087fd2e"
+        self.assertEqual(review.inline(f"see GH-12, gh-3, {sha} and A5C3785, but `GH-1 {sha}` stays"),
+                         f"see GH{zwsp}-12, gh{zwsp}-3, a{zwsp}{sha[1:]} and A{zwsp}5C3785, but `GH-1 {sha}` stays")
+
+    def test_inline_leaves_short_hex_and_longer_words(self):
+        self.assertEqual(review.inline("a decade, 123456, x1234567, and BIGH-1"), "a decade, 123456, x1234567, and BIGH-1")
+
     def test_inline_keeps_code_spans(self):
         self.assertEqual(review.inline("run `a_b <c>` and ``x ` y`` then `#5 or @me` but ` alone *"),
                          "run `a_b <c>` and ``x ` y`` then `#5 or @me` but \\` alone \\*")
@@ -834,7 +870,8 @@ class Finish(unittest.TestCase):
                 where = review.cell(review.code(f"{extra.get('file', 'src/acme.py')}:{extra.get('line', 2)}"))
                 self.assertEqual(posted_review["comments"], [])
                 self.assertIn(found_row(1, "R1-C1", where=where, text=(
-                    f"empty list returns 1, not 0. **Why:** {WHY} **Fix:** {FIX} **Proof:** `python3 t.py` fails at head."
+                    f"{SUBJECT} <details><summary>Details</summary>**Why:** {WHY} **Fix:** {FIX} "
+                    "**Proof:** `python3 t.py` fails at head.</details>"
                 )) + "\n", posted_review["body"])
 
     def test_a_range_of_added_lines_is_one_comment_on_them(self):
@@ -892,10 +929,9 @@ class Finish(unittest.TestCase):
                 "\n"
                 "| # | Kind | Where | Problem |\n"
                 "|---|---|---|---|\n"
-                "| 1 | Security | `src/acme.py:2` | Text like `GH-12` or a 40-character commit hash passes through "
-                "`inline()` unchanged, so GitHub turns it into a link. <!-- keel-defect id=R1-C1 --> |\n"
-                f"| 2 | Correctness | none | the key is logged. **Why:** {WHY} **Fix:** {FIX} "
-                "**Proof:** `README.md:3` reads `key = 1`. <!-- keel-defect id=R1-C2 --> |\n"
+                f"| 1 | Security | `src/acme.py:2` | {GOLDEN_SUBJECT} <!-- keel-defect id=R1-C1 --> |\n"
+                f"| 2 | Correctness | none | {SUBJECT} <details><summary>Details</summary>**Why:** {WHY} "
+                f"**Fix:** {FIX} **Proof:** `README.md:3` reads `key = 1`.</details> <!-- keel-defect id=R1-C2 --> |\n"
                 "\n"
                 f"Commit reviewed: {self.head}\n"),
             "comments": [{"path": "src/acme.py", "line": 2, "side": "RIGHT", "body": GOLDEN_COMMENT}],
@@ -952,7 +988,7 @@ class Finish(unittest.TestCase):
                 "\n"
                 "| # | Kind | Where | Problem |\n"
                 "|---|---|---|---|\n"
-                "| 4 | Correctness | `src/acme.py:1` | header row is missing. <!-- keel-defect id=R2-C1 --> |\n"
+                f"| 4 | Correctness | `src/acme.py:1` | {SUBJECT} <!-- keel-defect id=R2-C1 --> |\n"
                 "\n"
                 f"Commit reviewed: {self.head}\n"),
             "comments": [{"path": "src/acme.py", "line": 1, "side": "RIGHT", "body": line_comment("R2-C1")}],
@@ -1019,7 +1055,7 @@ class Finish(unittest.TestCase):
 class SummaryRoundTrip(ReviewCase):
     def test_a_backslash_before_a_pipe_reads_back(self):
         self.plan()
-        for seat, text in (("correctness", claim_block("correctness", where="`a\\|b.py:99`")), ("security", "No claims."),
+        for seat, text in (("correctness", claim_block("correctness", where="`a\\|b.py:99`", subject="a \\| b | c")), ("security", "No claims."),
                            ("tests", "No claims.")):
             (self.out / f"answer-{seat}.md").write_text(text, encoding="utf-8")
         review.verify_prompt(self.out, self.repo.root)
@@ -1033,7 +1069,7 @@ class SummaryRoundTrip(ReviewCase):
         self.new_head("a = 3\n")
         (prior,) = self.plan(reviews=[rest], threads=threads)["prior_defects"]
         self.assertEqual((prior["id"], prior["number"], prior["where"], prior["text"], prior["proof"]),
-                         ("R1-C1", 1, "a\\|b.py:99", "a \\\\\\| b \\| c.", "`grep 'a\\\\|b' f\\\\|g` fails at head."))
+                         ("R1-C1", 1, "a\\|b.py:99", "a \\\\\\| b \\| c", "`grep 'a\\\\|b' f\\\\|g` fails at head."))
 
 
 class Rounds(ReviewCase):
