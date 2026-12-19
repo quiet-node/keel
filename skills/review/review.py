@@ -175,8 +175,7 @@ def threads_of(pages):
                     and isinstance(first.get("body"), str) and isinstance(first.get("path"), str)
                     and isinstance(line, int) and isinstance(node.get("isResolved"), bool)):
                 found.append({"thread": node["id"], "resolved": node["isResolved"], "comment": comment,
-                              "review": review_id, "login": login, "body": first["body"], "path": first["path"],
-                              "line": line})
+                              "review": review_id, "login": login, "body": first["body"]})
     return found
 
 
