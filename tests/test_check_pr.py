@@ -811,6 +811,57 @@ class RulesBypassTest(TempDirCase):
         head = self.edit_beside_code(repo, "cfg/keel.toml")
         self.assertEqual(keel_config.rules_paths(repo.path, base, head, {}), ["cfg/keel.toml"])
 
+    def test_link_differing_from_a_real_folder_only_by_case_never_hides_a_landing(self):
+        repo = GitRepo(self.tmp / "repo")
+        repo.put(".claude/keel.toml", config_toml())
+        repo.link(".claude/settings.json", "../cfg/settings.json")
+        repo.link(".CLAUDE", "other")
+        repo.put("cfg/settings.json", "{}\n")
+        repo.put("other/settings.json", "{}\n")
+        repo.put("src/a.rs", "a\n")
+        base = repo.commit("base")
+        head = self.edit_beside_code(repo, "cfg/settings.json")
+        self.assertEqual(keel_config.rules_paths(repo.path, base, head, {"paths": {"rules": [".claude/**"]}}), ["cfg/settings.json"])
+
+    def test_links_differing_only_by_case_are_both_followed(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["docs/**"]), {"one/x.md": "x\n", "two/x.md": "x\n", "src/a.rs": "a\n"})
+        repo.link("Docs", "one")
+        repo.link("docs", "two")
+        base = repo.commit("links")
+        for path in ("one/x.md", "two/x.md"):
+            with self.subTest(path=path):
+                repo.start(base)
+                self.assertEqual(
+                    self.rules_line(repo, base, self.edit_beside_code(repo, path)),
+                    f"FAIL rules-alone: changed rules paths [{path}] together with other paths [src/a.rs]",
+                )
+
+    def test_real_folder_differing_from_a_link_only_by_case_is_a_landing(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["docs/**"]), {"foo/x.md": "x\n", "other/y.md": "y\n", "src/a.rs": "a\n"})
+        repo.link("docs/rules", "../FOO")
+        repo.link("FOO", "other")
+        base = repo.commit("links")
+        self.assertEqual(
+            self.rules_line(repo, base, self.edit_beside_code(repo, "foo/x.md")),
+            "FAIL rules-alone: changed rules paths [foo/x.md] together with other paths [src/a.rs]",
+        )
+
+    def test_name_with_too_many_steps_fails_closed(self):
+        repo, base = self.linked_repo(".claude/deep", "x/../" * 6000 + "tools")
+        code, out, err = self.check(repo, base, self.edit_beside_code(repo))
+        self.assertEqual((code, out), (2, ""))
+        self.assertRegex(err, r"^input error: more than 10240 steps ")
+
+    def test_case_variant_links_past_the_name_limit_fail_closed(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["docs/**"]))
+        for number in range(257):
+            name = "".join(c.upper() if number >> i & 1 else c for i, c in enumerate("linkfolder"))
+            repo.link(name, f"t{number}")
+        base = repo.commit("links")
+        code, out, err = self.check(repo, base, self.edit_beside_code(repo))
+        self.assertEqual((code, out), (2, ""))
+        self.assertRegex(err, r"^input error: more than 256 ")
+
     def test_cycle_of_links_is_safe(self):
         repo, base = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md", "docs/**"]), {"tools/x.md": "x\n", "src/a.rs": "a\n"})
         repo.link("CLAUDE.md", "b")
