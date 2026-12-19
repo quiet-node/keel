@@ -1,5 +1,6 @@
 """Structural tests for the adoption steps of README.md."""
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -63,6 +64,71 @@ class AdoptionDocsTest(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, adoption)
+
+    def test_readme_names_the_pull_request_target_policy_step(self):
+        adoption = section(README, "## Install", deepest=3)
+        for needle in (
+            "In a public repository, allow `pull_request_target` for `.github/workflows/keel-pr-check.yml` only",
+            "Settings, Actions, Policies",
+            "POST repos/<owner>/<repo>/actions/policies",
+            '"allowed_events": ["pull_request_target"]',
+            '"Administration" set to write',
+            "A private or internal repository needs nothing",
+            "runs no pull request code",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, adoption)
+        caller = (ROOT / "skills" / "pr-check" / "keel-pr-check.yml").read_text(encoding="utf-8")
+        self.assertIn("allow pull_request_target for this file only", caller)
+
+    def test_readme_has_no_unsettled_markers(self):
+        self.assertNotIn("CHECK", README)
+        self.assertNotIn("TODO", README)
+        self.assertNotRegex(README, "[\u2013\u2014]")
+
+    def test_no_tracked_file_names_another_project(self):
+        import subprocess
+
+        other = "bag" + "ang"
+        found = subprocess.run(["git", "grep", "-l", "-i", other], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(found.stdout, "")
+        self.assertEqual(found.returncode, 1, found.stderr)
+
+    def test_readme_review_rules_state_the_fixed_policy(self):
+        review = section(README, "## Review rules")
+        for needle in (
+            "Correctness",
+            "Security",
+            "Tests",
+            "Rules-weakening",
+            "The verifier and Security run on Opus. The other reviewers run on Sonnet.",
+            "Only a provably wrong finding counts",
+            "Rounds 1 and 2 review the whole pull request.",
+            "Rounds 3 and 4 review only the fixes since the previous round.",
+            "The loop stops at the first clean round.",
+            "After a fourth round that is not clean, Keel stops and tells the owner.",
+            "A proven defect gets a failing test before its fix",
+            "A note does not block a clean result.",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, review)
+
+    def test_readme_settings_names_every_schema_key(self):
+        settings = section(README, "## Settings")
+        schema = json.loads((ROOT / "shared" / "keel.schema.json").read_text(encoding="utf-8"))
+
+        def keys(node, prefix=""):
+            for name, child in node.get("properties", {}).items():
+                if "properties" in child:
+                    yield from keys(child, f"{prefix}{name}.")
+                else:
+                    yield prefix + name
+
+        found = list(keys(schema))
+        self.assertTrue(found)
+        for key in found:
+            with self.subTest(key=key):
+                self.assertIn(f"`{key}`", settings)
 
 
 if __name__ == "__main__":

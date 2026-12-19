@@ -31,7 +31,7 @@ STEPS_IN_ORDER = (
     "git worktree remove --force <tmp>/head",
 )
 
-BANNED = re.compile(r"[\u2013\u2014]|record-only|--record|round_comment|review_panel|bagang|ADR-", re.I)
+BANNED = re.compile(r"[\u2013\u2014]|record-only|--record|round_comment|review_panel|ADR-", re.I)
 
 
 def body():

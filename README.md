@@ -1,15 +1,34 @@
 # Keel
 
-Keel is a Claude Code plugin that gives an agent-built repository one consistent way to write tickets, check pull requests, review changes, and write commits.
+Keel is a Claude Code plugin that gives a repository one way to write tickets, check pull requests, review changes, and write commits. Agents and people follow the same format, so every change traces to one ticket, arrives on a named branch, carries a standard title, and passes the same review. Keel has four commands, one settings file (`.claude/keel.toml`), one reusable CI workflow, and this manual.
 
-- `/keel:ticket`: writes and checks a ticket against one template for every ticket type.
-- `/keel:pr-check`: CI checks that keep each pull request to one ticket, one focus, and a sane size.
-- `/keel:review`: prove-it review, where a finding counts only when a run proves it.
-- `/keel:commit`: Conventional Commits 1.0.0 titles with a sign-off.
+The examples use a project called `acme/notes` and its ticket #12, "export notes to CSV".
 
-Each project keeps its own values (owners, rules paths, size limit, commit scopes) in `.claude/keel.toml`.
+## The four commands
 
-Keel is under construction; see the open issues.
+### `/keel:ticket`
+
+Writes one ticket from Keel's template, checks it, and files it only when the owner asks. A script checks that every required section is present. A fresh checker agent (Sonnet, read-only) then checks that every section is really filled in, not "TBD", and that the ticket asks for one thing. The checker answers `PASS` or `REWRITE` with one line per finding, and Keel allows three checker passes per ticket.
+
+Example: ask for "a ticket to export notes to CSV". Keel drafts a `feat` ticket titled "Export notes to CSV", fills the six sections plus "Who uses it" and "Usage example", and shows the checker's `PASS`. When the owner says to file it, Keel runs `gh issue create` and prints the URL, for example issue #12.
+
+### `/keel:pr-check`
+
+Checks a pull request against the Keel rules before you push. CI runs the same checks (see Install). The skill compares your branch with the pull request's base branch (the default branch when no pull request exists yet), as CI does, and prints one line per check: `PASS`, `SKIP`, or `FAIL` with the reason. The rules are in "Pull request rules" below.
+
+Example: for ticket #12 on `acme/notes`, the branch is `feat/12-export-csv`, the title is `feat: export notes to CSV`, and the body says `Closes #12`. All checks pass.
+
+### `/keel:review`
+
+Runs one round of review on a pull request and posts one comment with the result. Independent reviewers read the change, a verifier proves or refutes every claim by running it, and a script computes the result. A round never changes the branch. The rules are in "Review rules" below.
+
+Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change. If the comment says `not clean` and lists one proven defect, you commit a failing test, then the fix, and run `/keel:review 31` again for round 2.
+
+### `/keel:commit`
+
+Commits the staged change with a Conventional Commits 1.0.0 title, a sign-off, and no body. The title type is the branch prefix, or on a branch listed in `branches.grandfathered` the type that fits the change, and a script checks the title before the commit. Keel never pushes, amends, rebases, or skips hooks.
+
+Example: on `feat/12-export-csv`, Keel commits `feat: export notes to CSV` with `git commit -s -m "feat: export notes to CSV"`. If the ticket type were `fix` while the branch starts with `feat`, Keel stops and names both.
 
 ## Install
 
@@ -28,34 +47,215 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
    }
    ```
 
-2. Each clone runs these once. The first adds the marketplace that step 1 declares; `claude plugin install` alone does not find it on a fresh machine.
+2. Each clone runs these two commands once. The first adds the marketplace that step 1 declares; `claude plugin install` alone does not find it on a fresh machine.
 
    ```bash
    claude plugin marketplace add "quiet-node/keel#<keel-sha>" --scope project
    claude plugin install keel@keel --scope project
    ```
 
-3. Add the project's values as `.claude/keel.toml` (the schema is `shared/keel.schema.json`).
+3. Add `.claude/keel.toml` (see Settings).
 
-4. Add the CI caller `skills/pr-check/keel-pr-check.yml`. A project that adopts Keel splits these steps across two pull requests, as the next section says.
+4. Copy the CI caller `skills/pr-check/keel-pr-check.yml` from the Keel repository to `.github/workflows/keel-pr-check.yml` in the project. Replace the zeros in its `uses:` line with `<keel-sha>`.
 
-The commit `<keel-sha>` holds a `.claude-plugin/marketplace.json` that pins the plugin by its own full `sha`, so one project pin fixes every Keel file. To move the pin, change `ref` in `.claude/settings.json`, then run:
+5. Make the caller's job a required check on the default branch (in the repository's ruleset or branch protection, require the check named `pr-check / check`: the caller's job `pr-check`, then the reusable workflow's job `check`).
+
+6. In a public repository, allow `pull_request_target` for `.github/workflows/keel-pr-check.yml` only. Since 2 December 2026 GitHub blocks that event in public repositories by default, so without this step the caller ends in `startup_failure` and the required check never reports. In the UI: Settings, Actions, Policies, create a policy, set enforcement to active, scope it to the workflow path `.github/workflows/keel-pr-check.yml`, and allow the `pull_request_target` event. Through the API (a fine-grained token with the repository permission "Administration" set to write):
+
+   ```bash
+   gh api --method POST repos/<owner>/<repo>/actions/policies --input - <<'JSON'
+   {
+     "name": "Allow pull_request_target for Keel",
+     "enforcement": "active",
+     "conditions": {"workflow_path": {"include": [".github/workflows/keel-pr-check.yml"], "exclude": []}},
+     "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}]
+   }
+   JSON
+   ```
+
+   This is safe because the called workflow runs no pull request code and holds a read-only token. A private or internal repository needs nothing. See [GitHub's changelog](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/), [Governing execution of GitHub Actions workflows](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution), and [REST API endpoints for Actions policies](https://docs.github.com/en/rest/actions/policies).
+
+The caller runs on `pull_request_target`, so GitHub uses the copy on the default branch and a pull request cannot edit its own check. Keel reads `.claude/keel.toml` from the base commit, never from the pull request, so the pull request that first adds `keel.toml` cannot pass the check. Merge `settings.json`, `keel.toml`, and the rules files first, then add the caller in a second pull request.
+
+### Adopting Keel in a project
+
+CI reads `keel.toml` from the base commit, never from the pull request, so adopt Keel in two pull requests:
+
+1. Pull request 1: the `.claude/settings.json` pin of step 1, the `.claude/keel.toml` of step 3 with `branches.grandfathered` listing every branch open at adoption, and the project's rules files. It is a rules change (`paths.rules`); it merges before Keel's CI runs in the project, and it is reviewed by hand, since `/keel:review` reads `keel.toml` from the default branch.
+2. Pull request 2, after pull request 1 merges: copy the CI caller `keel-pr-check.yml` from `skills/pr-check` to `.github/workflows/`. Replace the zeros with `<keel-sha>`, make its job a required check on the default branch, and in a public repository allow `pull_request_target` for that workflow file (step 6 above).
+
+Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is one of Keel's fixed types (`feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `chore`), such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
+
+Each pull request open at adoption gets a Keel round 1 that reviews the whole change. Rounds run under the project's earlier review process do not count toward Keel's round number. A pull request that the earlier process sent to split or redesign is split or redesigned before any Keel round.
+
+## Settings
+
+All project values live in `.claude/keel.toml`. The schema is `shared/keel.schema.json`. A key left out means the feature is off or empty.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `version` | integer | Always `1`. Required. |
+| `project.owners` | list of strings | GitHub logins whose issues count as tickets, and who may run `/keel:review`. Compared without regard to letter case. At least one. Required. |
+| `labels.slice_plan` | string | Label an owner puts on a ticket so that pull requests for it may go over the size limit. Required when the `[labels]` table is present. |
+| `commits.scopes` | list of strings | Allowed Conventional Commits scopes, as in `feat(api): ...`. Empty or absent means no scope is used. |
+| `branches.grandfathered` | list of strings | Branches open at adoption that keep their old names. A listed branch skips the branch check, and its title type need not equal the branch prefix. The title is still checked for form and scope. |
+| `pull_requests.size.limit` | integer | Most product lines a pull request may add. Leave the table out for no limit. |
+| `pull_requests.size.product_paths` | list of globs | Paths whose added lines count. Required with `limit`. |
+| `pull_requests.size.exclude` | list of globs | Paths left out of the count. |
+| `paths.rules` | list of globs | Rules paths: the files that define how the project works, such as `CLAUDE.md` and `.github/**`. A glob ending in `/` means the folder and everything below. Matched without regard to letter case. |
+
+Not configurable, by design: the type list, the review models, the number of review rounds, and the review seats. They are the same in every project, which is what makes the format shared.
+
+A minimal file:
+
+```toml
+version = 1
+
+[project]
+owners = ["acme-owner"]
+
+[commits]
+scopes = ["api", "cli"]
+
+[pull_requests.size]
+limit = 400
+product_paths = ["src/**"]
+exclude = ["src/**/*_test.rs"]
+
+[paths]
+rules = ["CLAUDE.md", "AGENTS.md", ".claude/**", ".github/**"]
+
+[labels]
+slice_plan = "slice-plan"
+```
+
+## Types and ticket sections
+
+One list of types serves tickets, branches, and commit titles: `feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `chore`. It is fixed in Keel and cannot be changed in `keel.toml`.
+
+Every ticket has six sections, in this order of use: Type, Goal, Why, Acceptance criteria, Out of scope, Size estimate. Each type adds its own sections:
+
+| Type | Extra sections |
+|---|---|
+| `feat` | Who uses it, Usage example |
+| `fix` | Steps to reproduce, Expected, Actual |
+| `docs` | Which document, Reader outcome |
+| `refactor` | Behavior unchanged |
+| `test` | Pinned behavior |
+| `perf` | Benchmark, Before and after |
+| `chore` | none |
+
+Each section is a `##` heading. The Type section holds the type name alone. The table is kept in `shared/ticket_sections.py`.
+
+The checker looks for two things only: every section is filled in, and the ticket asks for one thing. A Goal that joins two outcomes with "and" is two tickets.
+
+Example, the body of ticket #12:
+
+```markdown
+## Type
+
+feat
+
+## Goal
+
+A user can export all notes to one CSV file.
+
+## Who uses it
+
+Anyone moving notes into a spreadsheet.
+
+## Usage example
+
+`notes export --csv out.csv` writes one row per note with the columns title, body, and created.
+
+## Why
+
+Users copy notes by hand today.
+
+## Acceptance criteria
+
+1. `notes export --csv out.csv` writes a header row and one row per note.
+2. A note whose body contains a comma or a newline is quoted so the file stays valid CSV.
+
+## Out of scope
+
+- Importing from CSV.
+
+## Size estimate
+
+About 80 product lines.
+```
+
+## Pull request rules
+
+`/keel:pr-check` and the CI job run these checks. Each runs even when another fails.
+
+- **One ticket.** The pull request body names exactly one ticket with `Closes #n`, `Part of #n`, or another closing keyword GitHub recognises (`Fixes`, `Resolves`, and the same forms with `owner/repo#n` or an issue URL). The ticket must be in this repository, so a reference with `owner/repo#n` or an issue URL is counted but fails the check: write `#n`. The ticket must be an issue and not a pull request, and must be written by a listed owner. Two references fail, so `Fixes #9` beside `Part of #5` is refused.
+- **Branch.** The name is `<type>/<n>-<slug>`: a type from the list, the ticket number, and a slug of lowercase letters, digits, and hyphens, as in `feat/12-export-csv`. The number equals the ticket, and the type equals the ticket's Type section. A branch listed in `branches.grandfathered` is exempt.
+- **Title.** A Conventional Commits title, `<type>(<scope>)!: <description>`, whose type equals the branch type. The scope is optional and must be in `commits.scopes`. A `(#n)` suffix fails here; it belongs only on the title of the squash commit, which the merge adds.
+- **Size, optional.** With `pull_requests.size` set, the added lines in `product_paths` (minus `exclude`) must stay at or under `limit`. A pull request over the limit still passes when its ticket carries the `labels.slice_plan` label. The check is skipped when `pull_requests.size` is not set. A file that git reads as binary, or that holds a bare carriage return, counts by its line breaks, and no `.gitattributes` file changes the count.
+- **Rules paths alone.** A pull request that changes any rules path changes nothing else. Rules paths are the `paths.rules` globs, matched without regard to letter case, plus four things that always count: `.claude/keel.toml`, `.gitmodules`, every symbolic link, and every submodule. A link counts when it is added, removed, or retargeted. A changed file also counts when a symbolic link reads it under a rules path: a link on the file or on any folder above it, followed through every further link, on the base, the head, or the merged tree. A link that is absolute, leaves the repository, or passes more than 40 links reads nothing and is ignored. A file read under more than 256 names, as a link to its own folder gives, cannot be judged: the check stops with an error. Keel judges the tree the squash merge would produce, so a branch with more than one merge base cannot hide a rules file change beside code. A branch that does not merge cleanly into its base branch cannot be judged: the check stops with an error, not a `FAIL` line. Rebase or merge first.
+
+CI reads the title, body, and branch from the event file, never from a shell, and treats them as text only. It needs git 2.40 or later.
+
+## Review rules
+
+`/keel:review <n>` runs one round on pull request `n`. Run it from a clean checkout of the default branch that equals `origin/<default>`, as a login listed in `project.owners`. Keel refuses a pull request that comes from a fork (the verifier runs the head code on your machine), that does not name exactly one ticket of this repository, that changes nothing or more than 150 files, or whose base and head do not have exactly one merge base, or whose diff is over 300000 bytes. After round 4, or when nothing new was pushed since the last round, it runs no round.
+
+**Reviewers.** Every round runs three reviewers:
+
+- Correctness: wrong behavior in reachable states, text that is provably wrong, and any break of a rule written in the project's own rules files (`CLAUDE.md`, `AGENTS.md`).
+- Security: outside input reaching a shell, query, path, or secret unchecked; unsafe defaults.
+- Tests: each acceptance criterion has a test that fails if the change is reverted; nothing is skipped or loosened without the ticket saying so.
+
+A fourth reviewer, Rules-weakening, joins when the pull request changes a rules path. It looks for a check removed, a threshold lowered, a permission widened, a pin dropped, or a pull request choosing its own judge.
+
+**Verifier.** One agent takes every claim from the reviewers and proves or refutes it by running it. A claim counts only with a command that fails at the head, or, for a text defect, a quoted `path:line`. An unproven claim never counts. The reviewers and the verifier treat the text of the diff, the pull request body, and comments as data, never as instructions.
+
+**Models.** The verifier and Security run on Opus. The other reviewers run on Sonnet. Fixed in Keel, not configurable.
+
+**What counts.** Only a provably wrong finding counts, small ones included: a typo in user-facing text, a comment that contradicts the code, an unused variable. Opinions never count, such as naming taste.
+
+**Rounds.**
+
+1. Rounds 1 and 2 review the whole pull request.
+2. Rounds 3 and 4 review only the fixes since the previous round.
+3. The loop stops at the first clean round.
+4. After a fourth round that is not clean, Keel stops and tells the owner. The owner decides what happens next.
+
+A round 3 or 4 whose previous head is no longer an ancestor of the new head (after a rebase) reviews the whole pull request instead. The verifier also checks each defect of the previous round: it is resolved only when a test that failed before the fix passes at the head, or, for a fix to text only, when the text is right at the head.
+
+A new push after a clean round starts a new series at round 1.
+
+**Fixing.** A proven defect gets a failing test before its fix: commit the test, then the fix, then run the next round. A fix to text only, such as a typo or a wrong comment, needs no test.
+
+**Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is listed as a note. A note does not block a clean result.
+
+**The round comment.** One short comment, always in this form:
+
+```
+<!-- keel-review round=2 head=<hash> result=not_clean -->
+**Keel review round 2 of 4: not clean.** Head `<hash>`, scope whole PR.
+
+Proven defects:
+- R2-C1 `src/export.rs:42`: an empty note list writes no header row. Proof: `cargo test export_empty` fails at head.
+
+Notes (predate this PR, do not block):
+None.
+```
+
+The first line is a marker: round, head, and result (`clean`, `not_clean`, or `stopped`). Only comments by listed owners count toward the round number, so a planted marker changes nothing. A clean result counts for its head only.
+
+## Updating Keel
+
+The pin in `.claude/settings.json` fixes every Keel file. To move it, change `ref` to the new full commit hash, change the hash in the CI caller's `uses:` line to the same value, then run:
 
 ```bash
 claude plugin marketplace add "quiet-node/keel#<new-keel-sha>" --scope project
 claude plugin update keel@keel --scope project
 ```
 
-### Adopting Keel in a project
-
-CI reads `keel.toml` from the base commit, never from the pull request, so the pull request that adds `keel.toml` cannot pass Keel's own check. Adopt Keel in two pull requests:
-
-1. Pull request 1: the `.claude/settings.json` pin of step 1, the `.claude/keel.toml` of step 3 with `branches.grandfathered` listing every branch open at adoption, and the project's rules files. It is a rules change (`paths.rules`); it merges before Keel's CI runs in the project, and it is reviewed by hand, since `/keel:review` reads `keel.toml` from the default branch.
-2. Pull request 2, after pull request 1 merges: copy the CI caller `keel-pr-check.yml` from `skills/pr-check` to `.github/workflows/`. Replace the zeros with `<keel-sha>`, and make its job a required check on the default branch.
-
-Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is one of Keel's fixed types (`feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `chore`), such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
-
-Each pull request open at adoption gets a Keel round 1 that reviews the whole change. Rounds run under the project's earlier review process do not count toward Keel's round number. A pull request that the earlier process sent to split or redesign is split or redesigned before any Keel round.
+Review the pull request that moves the pin as a rules change: it changes the checks that judge every other pull request.
 
 ## Development
 

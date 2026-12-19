@@ -3,6 +3,7 @@
 # pull_request_target runs this file from the default branch, so a pull request cannot edit its own check.
 # It is safe here because the called workflow runs no pull request code, so no secret reaches pull
 # request code: the one token it holds only fetches the ticket.
+# In a public repository, allow pull_request_target for this file only (Settings, Actions, Policies), or the run ends in startup_failure: see the README.
 name: Keel pull request check
 
 on:
