@@ -10,7 +10,6 @@ later (--attr-source).
 """
 
 import json
-import math
 import re
 import subprocess
 import tomllib
@@ -43,8 +42,7 @@ def type_name(value):
 
 def has_type(value, name):
     """Tell whether value is of the JSON Schema type name."""
-    actual = type_name(value)
-    return actual == name or (name == "number" and actual == "integer")
+    return type_name(value) == name
 
 
 def resolve(schema, root):
@@ -110,14 +108,12 @@ def validate_array(value, schema, root, path):
 
 
 def validate_scalar(value, schema, label):
-    """Check the length of a string and the bounds of a number."""
+    """Check the length of a string and the bounds of an integer."""
     errors = []
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{label}: expected at least {schema['minLength']} character(s)")
-    elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        if isinstance(value, float) and not math.isfinite(value):
-            return [f"{label}: expected a finite number, got {value}"]
+    elif isinstance(value, int):
         if "minimum" in schema and value < schema["minimum"]:
             errors.append(f"{label}: expected at least {schema['minimum']}, got {value}")
     return errors

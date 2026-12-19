@@ -189,6 +189,16 @@ class Load(unittest.TestCase):
             keel_config.loads(VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n', "x")
         self.assertEqual(str(caught.exception), "paths.harness: unknown key")
 
+    def test_a_float_is_refused_by_its_type(self):
+        size = '\n[pull_requests.size]\nlimit = {}\nproduct_paths = ["a"]\n'
+        for value in ("inf", "nan", "1.5"):
+            with self.subTest(value=value), self.assertRaises(keel_config.ConfigError) as caught:
+                keel_config.loads(VALID + size.format(value), "x")
+            self.assertEqual(str(caught.exception), "pull_requests.size.limit: expected integer, got number")
+        with self.assertRaises(keel_config.ConfigError) as caught:
+            keel_config.loads(VALID + size.format(0), "x")
+        self.assertEqual(str(caught.exception), "pull_requests.size.limit: expected at least 1, got 0")
+
     def test_config_error_is_an_exception_carrying_a_string(self):
         with self.assertRaises(Exception) as caught:
             keel_config.loads(VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n', "x")
