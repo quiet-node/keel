@@ -17,7 +17,7 @@ Public API (Python 3 standard library only; no config is read):
         * Text before the first heading is dropped.
         * A heading inside a fenced code block is content, not a heading. A closing fence has at
           most 3 spaces of indent, as in CommonMark.
-        * A heading inside an HTML comment block is content, as GitHub never renders it. The
+        * A heading inside an HTML comment block is not a heading, as GitHub never renders it. The
           block opens on a line that starts with <!-- after at most 3 spaces, outside a fence,
           and ends on the first line, that one included, holding -->.
         * HTML comments are removed from the text, as GitHub never renders them, except in code:

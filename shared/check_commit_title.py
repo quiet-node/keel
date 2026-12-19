@@ -28,7 +28,7 @@ def check_title(title, scopes, squash):
 
     A control character or a Unicode line or paragraph separator is refused: git, a terminal, or
     GitHub may break the line there or act on it, so the title would not be the one line it seems.
-    The error names each such character by code point, never as the raw character.
+    That error names each such character by code point, never as the raw character.
     """
     if "\n" in title or "\r" in title:
         return ["title error: the title must be one line"]
