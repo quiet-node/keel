@@ -27,7 +27,7 @@ HEAD_C = "c" * 40
 def config(**overrides):
     """Return a config with every review model set, updated by overrides."""
     base = {
-        "project": {"repo": "acme/app", "default_branch": "main", "owners": ["owner"]},
+        "project": {"owners": ["owner"]},
         "paths": {
             "harness": [".github/**", "CLAUDE.md"],
             "tests": ["tests/**"],
@@ -35,18 +35,12 @@ def config(**overrides):
             "test_first": {"money": ["src/money.rs", "src/money/**"]},
             "risky": {"keys": ["src/keys.rs"]},
         },
-        "commands": {},
         "review": {
             "round_cap": 3,
-            "invariants_lens_text": "Can the change lose a record?",
             "models": {
-                "reader": {"risky_or_test_first": "opus", "otherwise": "sonnet"},
-                "breaker": {"risky_or_test_first": "opus", "otherwise": "sonnet"},
                 "gate_weakening": "opus",
                 "correctness": {"harness_or_test_first": "opus", "otherwise": "sonnet"},
                 "tests_and_simplicity": "sonnet",
-                "records": "sonnet",
-                "invariants_lens": "opus",
             },
         },
     }
@@ -55,12 +49,9 @@ def config(**overrides):
     return base
 
 
-def plan(paths, cfg=None, ticket=None, security="no", comments=None, harness_exit=None, harness_printed=None):
+def plan(paths, cfg=None, ticket=None, security="no", comments=None):
     """Build a plan with the default config."""
-    return review_panel.build_plan(
-        cfg or config(), paths, ticket=ticket, security=security, comments=comments or [],
-        harness_exit=harness_exit, harness_printed=harness_printed,
-    )
+    return review_panel.build_plan(cfg or config(), paths, ticket=ticket, security=security, comments=comments or [])
 
 
 def seats(result):
@@ -132,60 +123,6 @@ class ClassTest(PanelTest):
         ticket = "## Test first\n\nNo: a rename. Yes would be wrong.\n"
         self.assertEqual(review_panel.classes_of(config(), ["src/a.rs"], ticket), {"code"})
 
-    def harness_cfg(self):
-        return config(paths={"harness_check_command": "python3 .github/scripts/harness_paths.py {base} {head}"})
-
-    def test_harness_check_that_printed_a_path_adds_rules(self):
-        for code in (0, 1):
-            result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=code, harness_printed=True)
-            self.assertEqual(result["classes"], ["code", "rules"])
-            self.assertIn("gate_weakening", seats(result))
-            self.assertNotIn("rules_reason", result)
-
-    def test_harness_check_that_could_not_run_adds_rules_with_reason(self):
-        for printed in (None, False, True):
-            result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=2, harness_printed=printed)
-            self.assertEqual(result["classes"], ["code", "rules"])
-            self.assertIn("gate_weakening", seats(result))
-            self.assertEqual(
-                result["rules_reason"],
-                "the harness check exited 2 (could not run), so the change is treated as touching a harness path",
-            )
-
-    def test_mixed_harness_check_with_no_paths_adds_rules_with_reason(self):
-        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=1, harness_printed=False)
-        self.assertEqual(result["classes"], ["code", "rules"])
-        self.assertEqual(
-            result["rules_reason"],
-            "the harness check exited 1 (mixed) but printed no harness path, so the change is treated as touching one",
-        )
-
-    def test_harness_check_with_no_harness_paths_adds_no_rules(self):
-        result = plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=0, harness_printed=False)
-        self.assertEqual(result["classes"], ["code"])
-        self.assertNotIn("gate_weakening", seats(result))
-        self.assertNotIn("rules_reason", result)
-
-    def test_harness_check_needs_its_exit_code(self):
-        self.assert_error(
-            2,
-            "paths.harness_check_command: set, so its exit code is required",
-            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_printed=False),
-        )
-        self.assert_error(
-            2,
-            "harness check exit code: expected 0, 1, or 2, got 3",
-            lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=3, harness_printed=False),
-        )
-
-    def test_harness_check_that_ran_needs_its_output(self):
-        for code in (0, 1):
-            self.assert_error(
-                2,
-                f"paths.harness_check_command: exited {code}, so the paths it printed are required",
-                lambda: plan(["src/a.rs"], cfg=self.harness_cfg(), harness_exit=code),
-            )
-
     def test_mixed_paths_give_every_class(self):
         self.assertEqual(
             review_panel.classes_of(config(), ["README.md", "src/a.rs", "CLAUDE.md"], None),
@@ -193,9 +130,9 @@ class ClassTest(PanelTest):
         )
 
 
-class InterimPanelTest(PanelTest):
+class SeatsTest(PanelTest):
     def test_docs(self):
-        self.assertEqual(seats(plan(["README.md"])), ["records", "verifier"])
+        self.assertEqual(seats(plan(["README.md"])), ["correctness", "verifier"])
 
     def test_code(self):
         self.assertEqual(
@@ -209,8 +146,7 @@ class InterimPanelTest(PanelTest):
 
     def test_code_test_first(self):
         self.assertEqual(
-            seats(plan(["src/money.rs"])),
-            ["correctness", "tests_and_simplicity", "invariants_lens", "breaker", "verifier"],
+            seats(plan(["src/money.rs"])), ["correctness", "tests_and_simplicity", "verifier"]
         )
 
     def test_code_and_rules_union_has_correctness_once(self):
@@ -220,59 +156,9 @@ class InterimPanelTest(PanelTest):
         )
 
 
-class CandidatePanelTest(PanelTest):
-    def candidate(self):
-        return config(review={**config()["review"], "panel": "candidate"})
-
-    def test_code(self):
-        self.assertEqual(seats(plan(["src/a.rs"], self.candidate())), ["reader", "breaker", "verifier"])
-
-    def test_code_test_first_folds_invariants_into_breaker(self):
-        self.assertEqual(
-            seats(plan(["src/money.rs"], self.candidate())), ["reader", "breaker", "verifier"]
-        )
-
-    def test_docs_unchanged(self):
-        self.assertEqual(seats(plan(["README.md"], self.candidate())), ["records", "verifier"])
-
-    def test_rules_unchanged(self):
-        self.assertEqual(
-            seats(plan(["CLAUDE.md"], self.candidate())), ["gate_weakening", "correctness", "verifier"]
-        )
-
-
-class PanelSelectTest(PanelTest):
-    def test_default_interim(self):
-        result = plan(["src/a.rs"])
-        self.assertEqual(result["panel"], "interim")
-        self.assertNotIn("reader", seats(result))
-
-    def test_candidate_selected(self):
-        cfg = config(review={**config()["review"], "panel": "candidate"})
-        self.assertEqual(plan(["src/a.rs"], cfg)["panel"], "candidate")
-
-    def test_unknown_value_rejected(self):
-        cfg = config(review={**config()["review"], "panel": "both"})
-        self.assert_error(
-            2,
-            "review.panel: expected 'interim' or 'candidate', got 'both'",
-            lambda: plan(["src/a.rs"], cfg),
-        )
-
-
 class ModelTest(PanelTest):
     def test_verifier_always_opus(self):
-        models = {**config()["review"]["models"], "verifier": "sonnet"}
-        cfg = config(review={**config()["review"], "models": models})
-        self.assertEqual(seat(plan(["README.md"], cfg), "verifier")["model"], "opus")
-
-    def test_reader_model_by_risk(self):
-        cfg = config(review={**config()["review"], "panel": "candidate"})
-        self.assertEqual(seat(plan(["src/a.rs"], cfg), "reader")["model"], "sonnet")
-        self.assertEqual(seat(plan(["src/keys.rs"], cfg), "reader")["model"], "opus")
-        self.assertEqual(seat(plan(["src/money.rs"], cfg), "reader")["model"], "opus")
-        self.assertEqual(seat(plan(["src/keys.rs"], cfg), "breaker")["model"], "opus")
-        self.assertEqual(seat(plan(["src/a.rs", "src/keys.rs"], cfg), "reader")["model"], "opus")
+        self.assertEqual(seat(plan(["README.md"]), "verifier")["model"], "opus")
 
     def test_correctness_model_by_class(self):
         self.assertEqual(seat(plan(["src/a.rs"]), "correctness")["model"], "sonnet")
@@ -282,22 +168,21 @@ class ModelTest(PanelTest):
     def test_plain_seats_take_their_entry(self):
         result = plan(["src/money.rs", "CLAUDE.md"])
         self.assertEqual(seat(result, "tests_and_simplicity")["model"], "sonnet")
-        self.assertEqual(seat(result, "invariants_lens")["model"], "opus")
         self.assertEqual(seat(result, "gate_weakening")["model"], "opus")
 
     def test_missing_model_is_an_error(self):
         models = dict(config()["review"]["models"])
-        del models["records"]
+        del models["tests_and_simplicity"]
         cfg = config(review={**config()["review"], "models": models})
         self.assert_error(
-            2, "no model configured for seat 'records'", lambda: plan(["README.md"], cfg)
+            2, "no model configured for seat 'tests_and_simplicity'", lambda: plan(["src/a.rs"], cfg)
         )
 
     def test_empty_model_is_an_error(self):
-        models = {**config()["review"]["models"], "records": ""}
+        models = {**config()["review"]["models"], "tests_and_simplicity": ""}
         cfg = config(review={**config()["review"], "models": models})
         self.assert_error(
-            2, "no model configured for seat 'records'", lambda: plan(["README.md"], cfg)
+            2, "no model configured for seat 'tests_and_simplicity'", lambda: plan(["src/a.rs"], cfg)
         )
 
     def test_missing_conditional_model_is_an_error(self):
@@ -335,21 +220,6 @@ class SecurityTest(PanelTest):
             "security: expected 'yes', 'no', or 'unknown', got 'maybe'",
             lambda: plan(["src/a.rs"], security="maybe"),
         )
-
-
-class MutationTest(PanelTest):
-    def test_breaker_gets_survivors_when_configured(self):
-        cfg = config(commands={"mutation": "cargo mutants --in-diff {diff_file}"})
-        self.assertIn("mutation_survivors", seat(plan(["src/money.rs"], cfg), "breaker")["inputs"])
-
-    def test_breaker_without_mutation_command(self):
-        self.assertNotIn("mutation_survivors", seat(plan(["src/money.rs"]), "breaker")["inputs"])
-
-    def test_no_other_seat_gets_survivors(self):
-        cfg = config(commands={"mutation": "cargo mutants"})
-        for item in plan(["src/money.rs"], cfg)["seats"]:
-            if item["seat"] != "breaker":
-                self.assertNotIn("mutation_survivors", item["inputs"])
 
 
 class RoundTest(PanelTest):
@@ -437,49 +307,28 @@ class RoundTest(PanelTest):
 class PlanOutputTest(PanelTest):
     def test_json_shape(self):
         result = json.loads(json.dumps(plan(["src/money.rs"], security="no")))
-        self.assertEqual(
-            set(result), {"round", "scope", "classes", "panel", "seats"}
-        )
+        self.assertEqual(set(result), {"round", "scope", "classes", "seats"})
         self.assertEqual(result["classes"], ["code", "test-first"])
         for item in result["seats"]:
             self.assertEqual(item["prompt"], f"prompts/{item['seat']}.md")
             self.assertIsInstance(item["model"], str)
             self.assertIsInstance(item["inputs"], list)
-        self.assertEqual(
-            seat(result, "invariants_lens")["lens_text"], "Can the change lose a record?"
-        )
-        self.assertNotIn("lens_text", seat(result, "correctness"))
         self.assertIn("claims", seat(result, "verifier")["inputs"])
-        self.assertIn("invariants", seat(result, "invariants_lens")["inputs"])
         for item in result["seats"]:
             self.assertIn("single_source_rules", item["inputs"])
-
-    def test_invariants_seat_needs_lens_text(self):
-        cfg = config()
-        del cfg["review"]["invariants_lens_text"]
-        self.assert_error(
-            2,
-            "review.invariants_lens_text: required for seat 'invariants_lens'",
-            lambda: plan(["src/money.rs"], cfg),
-        )
 
     def test_no_changed_paths_is_an_error(self):
         self.assert_error(2, "no changed paths", lambda: plan([]))
 
 
 class MainTest(PanelTest):
-    def run_main(self, toml, paths, ticket=None, comments=None, security="no", harness_output=None, harness_exit=None):
+    def run_main(self, toml, paths, ticket=None, comments=None, security="no"):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "keel.toml").write_text(toml, encoding="utf-8")
             (tmp / "paths").write_text("\0".join(paths) + "\0", encoding="utf-8")
             argv = ["--config", str(tmp / "keel.toml"), "--paths-file", str(tmp / "paths"),
                     "--security", security]
-            if harness_output is not None:
-                (tmp / "harness").write_text(harness_output, encoding="utf-8")
-                argv += ["--harness-paths-file", str(tmp / "harness")]
-            if harness_exit is not None:
-                argv += ["--harness-exit", str(harness_exit)]
             if ticket is not None:
                 (tmp / "ticket.md").write_text(ticket, encoding="utf-8")
                 argv += ["--ticket-file", str(tmp / "ticket.md")]
@@ -495,59 +344,15 @@ class MainTest(PanelTest):
 version = 1
 
 [project]
-repo = "acme/app"
-default_branch = "main"
 owners = ["owner"]
 
 [paths]
 docs = ["**/*.md"]
 
 [review.models]
-records = "sonnet"
 correctness = { otherwise = "sonnet" }
 tests_and_simplicity = "sonnet"
 """
-
-    HARNESS_TOML = TOML.replace(
-        "[paths]\n", '[paths]\nharness_check_command = "check {base} {head}"\n'
-    ).replace(
-        'correctness = { otherwise = "sonnet" }\n',
-        'correctness = { harness_or_test_first = "opus", otherwise = "sonnet" }\ngate_weakening = "opus"\n',
-    )
-
-    def harness_plan(self, paths, harness_output, harness_exit):
-        code, out, err = self.run_main(self.HARNESS_TOML, paths, harness_output=harness_output, harness_exit=harness_exit)
-        self.assertEqual((code, err), (0, ""), out)
-        return json.loads(out)
-
-    def test_harness_exit_2_ignores_what_it_printed(self):
-        result = self.harness_plan(["src/a.rs"], "::error::x\n", 2)
-        self.assertEqual(result["classes"], ["code", "rules"])
-        self.assertIn("exited 2 (could not run)", result["rules_reason"])
-
-    def test_harness_exit_2_needs_no_output_file(self):
-        result = self.harness_plan(["src/a.rs"], None, 2)
-        self.assertEqual(result["classes"], ["code", "rules"])
-        self.assertIn("exited 2 (could not run)", result["rules_reason"])
-
-    def test_renamed_harness_path_is_rules(self):
-        result = self.harness_plan(["src/notes.txt"], "CLAUDE.md\0", 1)
-        self.assertEqual(result["classes"], ["code", "rules"])
-        self.assertNotIn("rules_reason", result)
-
-    def test_lone_printed_path_without_nul_is_rules(self):
-        result = self.harness_plan(["CLAUDE.md"], "CLAUDE.md", 0)
-        self.assertEqual(result["classes"], ["docs", "rules"])
-        self.assertNotIn("rules_reason", result)
-
-    def test_empty_harness_output_with_exit_0_adds_no_rules(self):
-        result = self.harness_plan(["src/a.rs"], "", 0)
-        self.assertEqual(result["classes"], ["code"])
-        self.assertNotIn("rules_reason", result)
-
-    def test_harness_exit_0_or_1_needs_the_output_file(self):
-        code, out, err = self.run_main(self.HARNESS_TOML, ["src/a.rs"], harness_exit=1)
-        self.assertEqual((code, err), (2, "paths.harness_check_command: exited 1, so the paths it printed are required\n"))
 
     def test_paths_file_help_asks_for_no_renames(self):
         out = io.StringIO()
@@ -580,7 +385,7 @@ tests_and_simplicity = "sonnet"
     def test_prints_the_plan(self):
         code, out, err = self.run_main(self.TOML, ["README.md", ""])
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(seats(json.loads(out)), ["records", "verifier"])
+        self.assertEqual(seats(json.loads(out)), ["correctness", "verifier"])
 
     def test_reads_the_ticket(self):
         code, out, err = self.run_main(self.TOML, ["src/a.rs"], ticket="## Test first\n\nYes.\n")
@@ -595,10 +400,10 @@ tests_and_simplicity = "sonnet"
         self.assertEqual(json.loads(out)["since"], HEAD_A)
 
     def test_config_error_exits_2(self):
-        toml = self.TOML.replace("[review.models]", '[review]\npanel = "both"\n\n[review.models]')
+        toml = self.TOML.replace("[review.models]", "[review]\nround_cap = 0\n\n[review.models]")
         code, out, err = self.run_main(toml, ["src/a.rs"])
         self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, "review.panel: expected 'interim' or 'candidate', got 'both'\n")
+        self.assertEqual(err, "review.round_cap: expected at least 1, got 0\n")
 
     def test_round_after_cap_exits_0(self):
         comments = [marker_comment(n, HEAD_A) for n in (1, 2, 3)]

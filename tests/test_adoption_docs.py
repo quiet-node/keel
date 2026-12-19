@@ -1,4 +1,4 @@
-"""Structural tests for the adoption steps of README.md and the SPEC lines adopters follow."""
+"""Structural tests for the adoption steps of README.md."""
 
 import re
 import unittest
@@ -6,7 +6,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
-SPEC = (ROOT / "SPEC.md").read_text(encoding="utf-8")
 
 
 def section(text, heading, deepest=None):
@@ -35,7 +34,6 @@ class AdoptionDocsTest(unittest.TestCase):
     def test_readme_install_points_at_callers(self):
         adoption = section(README, "### Adopting Keel in a project")
         self.assertIn("examples/callers", adoption)
-        self.assertIn("SPEC section 9", adoption)
         self.assertIn("examples/callers", section(README, "## Install", deepest=3))
 
     def test_readme_adoption_is_two_pull_requests(self):
@@ -44,7 +42,7 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertLess(first, second)
         for needle in (".claude/settings.json", ".claude/keel.toml", "`branches.grandfathered`", "rules files", "reviewed by hand"):
             self.assertIn(needle, adoption[first:second])
-        for needle in ("examples/callers", "make the jobs of `keel-pr-check.yml` required checks", "`keel-ticket-check.yml` runs on issues"):
+        for needle in ("examples/callers", "`keel-pr-check.yml`", "a required check"):
             self.assertIn(needle, adoption[second:])
         self.assertIn("reads `keel.toml` from the base", adoption)
 
@@ -64,16 +62,6 @@ class AdoptionDocsTest(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, adoption)
-
-    def test_spec_adopts_keel_in_two_pull_requests(self):
-        self.assertNotIn("one rules pull request", SPEC)
-        self.assertNotIn("the adoption pull request", SPEC.replace("the first adoption pull request", ""))
-        self.assertIn("adopts Keel in two pull requests", section(SPEC, "## 10. Bootstrap: reviewing Keel's own pull requests"))
-
-    def test_spec_risky_list_update_lands_first(self):
-        security = section(SPEC, "**Security check** [T3 5/5; Owner 2026-12-15]")
-        self.assertNotIn("in the same pull request", security)
-        self.assertIn("own harness pull request, merged before the code pull request", security)
 
 
 if __name__ == "__main__":

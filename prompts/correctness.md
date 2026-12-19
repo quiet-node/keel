@@ -6,7 +6,7 @@
 
 ### Step 1
 
-Run the `code-review` skill through the Skill tool with the arguments `high {n}`, exactly: the literal form is `/code-review high {n}`. Never add `--fix`, `--comment`, `--max-findings`, or `ultra`, and never pass another level. Its findings are candidates, nothing more. From round 2 on, keep only those on lines this round's scope covers. When `{n}` is `none`, no pull request exists: skip this step.
+Run the `code-review` skill through the Skill tool with the arguments `high {n}`, exactly: the literal form is `/code-review high {n}`. Never add `--fix`, `--comment`, `--max-findings`, or `ultra`, and never pass another level. Its findings are candidates, nothing more. From round 2 on, keep only those on lines this round's scope covers.
 
 ### Step 2
 
@@ -65,7 +65,7 @@ Report every behavior claim you have, each with the grade you think fits. Do not
 
 - Style that the formatter and the lints check is not reported at all.
 - A failure that needs someone to plant files on the owner's machine, misuse on purpose, missing hardening, or wording that changes no behavior is a suggestion at most.
-- A performance claim is a defect only when it shows on a big input, such as the input of the project's benchmark. Name the input size in the claim.
+- A performance claim is a defect only when it shows on a big input. Name the input size in the claim.
 
 ## Answer
 

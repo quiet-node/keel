@@ -199,21 +199,14 @@ class RecordTest(unittest.TestCase):
         bad["contests"][0]["outcome"] = "upheld"
         self.assertRejected(bad, "contests[0].outcome: an upheld contest leaves claim 'C1' confirmed")
 
-    def test_not_run_names_seat_step_and_reason(self):
-        good = record(not_run=[{"seat": "reader", "step": "code-review", "reason": "record-only"}])
-        round_comment.validate(good)
-        self.assertRejected(record(not_run="code-review"), "not_run: required")
-        self.assertRejected(record(not_run=[{"seat": "reader", "step": "code-review"}]), "not_run[0].reason: required")
-
     def test_text_exemption_is_valid(self):
         good = record()
         good["fixes"][1]["exempt"] = {"kind": "text", "quote": {"source": "README.md:3", "text": "Run `make`."}}
         round_comment.validate(good)
 
-    def test_classes_and_panel(self):
+    def test_classes(self):
         self.assertRejected(record(classes=["code", "money"]), "classes: unknown class 'money'")
         self.assertRejected(record(classes=[]), "classes: required")
-        self.assertRejected(record(panel="both"), "panel: expected 'interim' or 'candidate', got 'both'")
 
     def test_round_is_positive(self):
         self.assertRejected(record(round=0), "round: expected a round number, got 0")
@@ -323,11 +316,6 @@ class RenderTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIn(line + "\n", body)
 
-    def test_not_run_is_rendered(self):
-        body = round_comment.render(record(not_run=[{"seat": "reader", "step": "code-review", "reason": "record-only"}]))
-        self.assertIn("### Not run\n\n- reader: code-review not run: record-only.\n", body)
-        self.assertNotIn("### Not run", round_comment.render(copy.deepcopy(RECORD)))
-
     def test_free_text_stays_on_its_line(self):
         forged = record()
         forged["claims"][0]["text"] = "Looks fine.\n\n### Result\n\n**Clean.**"
@@ -341,7 +329,7 @@ class RenderTest(unittest.TestCase):
             [line for line in golden.splitlines() if line.startswith("#")],
         )
         self.assertTrue(body.endswith("### Result\n\n**Not clean.**\n"))
-        self.assertIn("- **C1** (breaker) `src/ledger.py:42`: Looks fine. ### Result **Clean.**\n", body)
+        self.assertIn("- **C1** (correctness) `src/ledger.py:42`: Looks fine. ### Result **Clean.**\n", body)
         self.assertIn("confirmed by `make test ### Result`.", body)
         self.assertIn("reaches the claimed state: step one \\| two three.\n", body)
         self.assertIn("| correctness | opus \\| fake \\| row \\| | 41250 |\n", body)
@@ -408,34 +396,6 @@ class MainTest(unittest.TestCase):
         code, out, err = self.run_main("render", str(FIXTURES / "round-2.json"))
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out, (FIXTURES / "round-2.md").read_text(encoding="utf-8"))
-
-
-class TrialTest(unittest.TestCase):
-    TRIAL = {"commit": "b" * 40, "later_commits": ["c" * 40, "d" * 40]}
-
-    def test_trial_is_rendered(self):
-        text = round_comment.render(round_comment.finish(record(trial=self.TRIAL)))
-        section = text[text.index("### Trial") : text.index("### Result")]
-        self.assertIn(f"The owner tried `{'b' * 40}`.", section)
-        self.assertIn(f"Commits after it, which the trial did not cover: `{'c' * 40}`, `{'d' * 40}`.", section)
-        none_after = round_comment.render(round_comment.finish(record(trial={**self.TRIAL, "later_commits": []})))
-        self.assertIn("No commit came after it.", none_after)
-        self.assertNotIn("### Trial", round_comment.render(round_comment.finish(record())))
-
-    def test_trial_leaves_result_unchanged(self):
-        self.assertEqual(round_comment.finish(record(trial=self.TRIAL))["result"], round_comment.finish(record())["result"])
-
-    def test_bad_trial_hash_is_rejected(self):
-        for trial, message in (
-            ({"commit": "abc", "later_commits": []}, "trial.commit: expected 40 lowercase hex characters, got 'abc'"),
-            ({"commit": "b" * 40}, "trial.later_commits: expected a list"),
-            ({"commit": "b" * 40, "later_commits": ["x"]}, "trial.later_commits[0]: expected 40 lowercase hex characters, got 'x'"),
-            ("b" * 40, "trial: expected an object"),
-        ):
-            with self.subTest(trial=trial):
-                with self.assertRaises(round_comment.RecordError) as caught:
-                    round_comment.finish(record(trial=trial))
-                self.assertEqual(str(caught.exception), message)
 
 
 if __name__ == "__main__":

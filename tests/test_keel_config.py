@@ -14,8 +14,6 @@ VALID = """\
 version = 1
 
 [project]
-repo = "acme/app"
-default_branch = "main"
 owners = ["acme"]
 """
 
@@ -74,14 +72,14 @@ class Load(unittest.TestCase):
     def test_returns_the_parsed_config(self):
         with project_with(VALID) as project:
             config = keel_config.load(project)
-        self.assertEqual(config["project"]["repo"], "acme/app")
+        self.assertEqual(config["project"]["owners"], ["acme"])
 
     def test_invalid_config_raises_naming_the_key_and_problem(self):
-        text = VALID.replace('default_branch = "main"\n', "")
+        text = VALID.replace('owners = ["acme"]\n', "")
         with project_with(text) as project:
             with self.assertRaises(keel_config.ConfigError) as caught:
                 keel_config.load(project)
-        self.assertEqual(str(caught.exception), "project.default_branch: missing required key")
+        self.assertEqual(str(caught.exception), "project.owners: missing required key")
 
     def test_missing_file_raises(self):
         with tempfile.TemporaryDirectory() as project:

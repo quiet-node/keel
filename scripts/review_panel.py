@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Plan one round of Keel review (SPEC section 6) for a pull request.
+"""Plan one round of Keel review for a pull request.
 
 Reads the project's keel.toml, the changed paths, the ticket, and the prior
 round comments, and prints the plan as JSON: the round and its scope, the
-classes, the panel, and for each seat its prompt, model, and inputs.
+classes, and for each seat its prompt, model, and inputs.
 
 Exit 0 with the plan on stdout. Exit 2 on a config or input problem, with one
 line on stderr. Rounds have no cap here: a round past review.round_cap is
-planned, and the round record decides split or redesign (SPEC 6.1).
+planned, and the round record decides split or redesign.
 Standard library only.
 """
 
@@ -16,45 +16,33 @@ import json
 import re
 import sys
 
-PANELS = ("interim", "candidate")
 SECURITY_INPUTS = ("yes", "no", "unknown")
 
-# Seats always print in this order, so a union of panels names each seat once.
+# Seats always print in this order, so a union of classes names each seat once.
 SEAT_ORDER = (
     "gate_weakening",
-    "records",
-    "reader",
     "correctness",
     "tests_and_simplicity",
-    "invariants_lens",
-    "breaker",
     "verifier",
 )
 
-INTERIM_SEATS = {
-    "docs": {"records"},
+SEATS = {
+    "docs": {"correctness"},
     "code": {"correctness", "tests_and_simplicity"},
-    "test-first": {"correctness", "tests_and_simplicity", "invariants_lens", "breaker"},
+    "test-first": {"correctness", "tests_and_simplicity"},
     "rules": {"gate_weakening", "correctness"},
-}
-
-# The candidate panel replaces the code and test-first seats only (SPEC 6.4).
-CANDIDATE_SEATS = {
-    **INTERIM_SEATS,
-    "code": {"reader", "breaker"},
-    "test-first": {"reader", "breaker"},
 }
 
 CLASS_ORDER = ("docs", "code", "test-first", "rules")
 
-# SPEC 6.2 fixes these models for every project.
+# These models are fixed for every project.
 VERIFIER_MODEL = "opus"
 SECURITY_MODEL = "opus"
 
 REVIEWER_INPUTS = ["diff", "ticket", "records", "single_source_rules"]
 VERIFIER_INPUTS = ["diff", "ticket", "records", "single_source_rules", "invariants", "claims"]
 
-# SPEC 4.2: the project's Keel config is a harness path whatever paths.harness lists.
+# The project's Keel config is a harness path whatever paths.harness lists.
 ALWAYS_HARNESS = [".claude/keel.toml"]
 
 MARKER = re.compile(r"<!-- keel-review-round: (\d+) head: ([0-9a-f]{40}) -->")
@@ -128,14 +116,6 @@ def classes_of(config, paths, ticket):
     return found
 
 
-def panel_of(review):
-    """Return review.panel, which is interim when absent."""
-    panel = review.get("panel", "interim")
-    if panel not in PANELS:
-        raise PanelError(2, f"review.panel: expected 'interim' or 'candidate', got {panel!r}")
-    return panel
-
-
 def seat_model(seat, models, condition):
     """Return the configured model of a seat; never pick a default.
 
@@ -187,36 +167,19 @@ def round_of(comments, owners):
     return len(heads) + 1, heads[-1] if heads else None
 
 
-def build_plan(config, paths, ticket, security, comments, harness_exit=None, harness_printed=None):
-    """Return the plan of one review round as a JSON-ready dict.
-
-    harness_exit is the exit code of paths.harness_check_command, and
-    harness_printed whether it printed anything; when that command is set its
-    verdict, not path matching, decides whether the change touches a harness
-    path, so a rename or a path the globs miss never passes as code.
-    """
-    harness_rules, rules_reason = False, None
-    if config.get("paths", {}).get("harness_check_command"):
-        harness_rules, rules_reason = harness_verdict(harness_exit, harness_printed)
+def build_plan(config, paths, ticket, security, comments):
+    """Return the plan of one review round as a JSON-ready dict."""
     paths = [path for path in paths if path]
     if not paths:
         raise PanelError(2, "no changed paths")
     if security not in SECURITY_INPUTS:
         raise PanelError(2, f"security: expected 'yes', 'no', or 'unknown', got {security!r}")
     review = config.get("review", {})
-    panel = panel_of(review)
     number, since = round_of(comments, config.get("project", {}).get("owners", []))
     classes = classes_of(config, paths, ticket)
-    if harness_rules:
-        classes.add("rules")
     risky = any(matches(path, flatten(config.get("paths", {}).get("risky", {}))) for path in paths)
-    table = CANDIDATE_SEATS if panel == "candidate" else INTERIM_SEATS
-    names = set().union(*(table[name] for name in classes))
-    conditions = {
-        "reader": "risky_or_test_first" if risky or "test-first" in classes else None,
-        "breaker": "risky_or_test_first" if risky or "test-first" in classes else None,
-        "correctness": "harness_or_test_first" if classes & {"rules", "test-first"} else None,
-    }
+    names = set().union(*(SEATS[name] for name in classes))
+    conditions = {"correctness": "harness_or_test_first" if classes & {"rules", "test-first"} else None}
     seats = []
     for name in SEAT_ORDER:
         if name == "verifier":
@@ -225,73 +188,23 @@ def build_plan(config, paths, ticket, security, comments, harness_exit=None, har
         if name not in names:
             continue
         model = seat_model(name, review.get("models", {}), conditions.get(name))
-        item = seat_entry(name, model, reviewer_inputs(name, config))
-        if name == "invariants_lens":
-            item["lens_text"] = invariants_lens_text(review)
-        seats.append(item)
+        seats.append(seat_entry(name, model, REVIEWER_INPUTS))
     result = {
         "round": number,
         "scope": "fix_commits" if since else "whole_pr",
         "classes": [name for name in CLASS_ORDER if name in classes],
-        "panel": panel,
         "seats": seats,
     }
     if since:
         result["since"] = since
-    if rules_reason:
-        result["rules_reason"] = rules_reason
     if risky or security != "no":
         result["security_review"] = {"model": SECURITY_MODEL}
     return result
 
 
-def harness_verdict(harness_exit, harness_printed):
-    """Return whether the harness check adds the rules panel, and why when it fails closed.
-
-    The check exits 0 (harness paths only, or none), 1 (mixed), or 2 (could
-    not run), and prints every changed harness path. A printed path means the
-    change touches the harness. A run that failed, or a mixed change with no
-    path printed, may hide a harness path, so the round fails closed and
-    reviews it as one; what a failed run printed is never read.
-    """
-    if harness_exit is None:
-        raise PanelError(2, "paths.harness_check_command: set, so its exit code is required")
-    if harness_exit not in (0, 1, 2):
-        raise PanelError(2, f"harness check exit code: expected 0, 1, or 2, got {harness_exit!r}")
-    if harness_exit == 2:
-        return True, "the harness check exited 2 (could not run), so the change is treated as touching a harness path"
-    if harness_printed is None:
-        raise PanelError(2, f"paths.harness_check_command: exited {harness_exit}, so the paths it printed are required")
-    if harness_printed:
-        return True, None
-    if harness_exit == 1:
-        return True, "the harness check exited 1 (mixed) but printed no harness path, so the change is treated as touching one"
-    return False, None
-
-
 def seat_entry(name, model, inputs):
     """Return one seat of the plan."""
-    return {"seat": name, "prompt": f"prompts/{name}.md", "model": model, "inputs": inputs}
-
-
-def reviewer_inputs(name, config):
-    """Return what a reviewer seat is given besides its prompt."""
-    inputs = list(REVIEWER_INPUTS)
-    if name == "invariants_lens":
-        inputs.append("invariants")
-    if name == "breaker":
-        inputs.append("breaker_invariants")
-        if config.get("commands", {}).get("mutation"):
-            inputs.append("mutation_survivors")
-    return inputs
-
-
-def invariants_lens_text(review):
-    """Return review.invariants_lens_text, which the invariants seat needs."""
-    text = review.get("invariants_lens_text")
-    if not isinstance(text, str) or not text:
-        raise PanelError(2, "review.invariants_lens_text: required for seat 'invariants_lens'")
-    return text
+    return {"seat": name, "prompt": f"prompts/{name}.md", "model": model, "inputs": list(inputs)}
 
 
 def read_text(path, newline=None):
@@ -322,15 +235,6 @@ def main(argv=None):
     parser.add_argument(
         "--paths-file", required=True, help="changed paths, NUL-separated, as `git diff -z --no-renames --name-only` prints them"
     )
-    parser.add_argument(
-        "--harness-paths-file",
-        help="what paths.harness_check_command printed; required when it is set and exits 0 or 1, never read when it exits 2",
-    )
-    parser.add_argument(
-        "--harness-exit",
-        type=int,
-        help="the exit code of paths.harness_check_command: 0, 1, or 2; required when it is set",
-    )
     parser.add_argument("--ticket-file", help="the ticket body, as Markdown")
     parser.add_argument(
         "--security",
@@ -345,9 +249,6 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         paths = read_paths(args.paths_file)
-        harness_printed = None
-        if args.harness_paths_file and args.harness_exit != 2:
-            harness_printed = bool(read_text(args.harness_paths_file, newline=""))
         ticket = read_text(args.ticket_file) if args.ticket_file else None
         comments = []
         if args.comments_file:
@@ -355,7 +256,7 @@ def main(argv=None):
                 comments = json.loads(read_text(args.comments_file))["comments"]
             except (ValueError, KeyError, TypeError) as error:
                 raise PanelError(2, f"{args.comments_file}: expected {{\"comments\": [...]}}") from error
-        plan = build_plan(config, paths, ticket, args.security, comments, args.harness_exit, harness_printed)
+        plan = build_plan(config, paths, ticket, args.security, comments)
     except PanelError as error:
         print(error, file=sys.stderr)
         return error.code

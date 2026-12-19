@@ -29,7 +29,7 @@ You receive every claim from every reviewer, whatever grade the reviewer gave it
 - You confirm a claim only with a scratch test or command that fails at the head. Write the scratch test outside the repository and run it against `{dir}`.
 - A timing or ordering claim needs a test that forces the order of steps, or a loaded rerun of the test under induced load, as the project's flaky-test gate runs it.
 - A claim a test cannot show, such as pull request body or hint text, you confirm by quoting the line.
-- A performance claim is a defect only when you show it on a big input, such as the input of the project's benchmark. Name the input size.
+- A performance claim is a defect only when you show it on a big input. Name the input size.
 - Every verdict names the command or the quoted line it rests on.
 
 ## Who owns a defect
@@ -64,7 +64,7 @@ From round 2 on, the lead lists the commits since the last round. Give an entry 
 
 ## Answer
 
-Answer in the round record format, as one JSON object with exactly these four lists, and nothing else. The lead adds the round, the head, the classes, the panel, the agents, and the result.
+Answer in the round record format, as one JSON object with exactly these four lists, and nothing else. The lead adds the round, the head, the classes, the agents, and the result.
 
 ```json
 {

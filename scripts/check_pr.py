@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Check a pull request against the rules of SPEC section 4.2.
+"""Check a pull request against the Keel rules: ticket, branch, title, size, and rules paths.
 
-    check_pr.py INPUTS --base REV --head REV [--ticket-file F] [--base-tests F --head-tests F]
+    check_pr.py INPUTS --base REV --head REV [--ticket-file F]
                 [--config PATH] [--config-ref REF] [--repo-dir DIR]
     check_pr.py --ticket-number (--event-path E | --body-file F)
-    check_pr.py --is-tidy-up (--event-path E | --branch-file F) --ticket-file F [--config-ref REF]
 
 INPUTS is either --event-path E, a GitHub `pull_request` event file, or the three files
 --title-file, --body-file, and --branch-file. Pull request text is read from files only, so a
@@ -14,17 +13,13 @@ REST API returns it (`gh api repos/<repo>/issues/<n>`). --base and --head are gi
 
 Each check prints one line, `PASS <id>` or `FAIL <id>: <reason>`, or `SKIP <id>` when it does not
 apply. All checks run after a failure. Checks: ticket-ref (exactly one ticket, an issue written by
-an owner), branch, title, size, harness-alone, tidy-up. The tidy-up check applies to a tidy-up
-pull request and needs --base-tests and --head-tests, the output of `commands.test_list` at base
-and at head; without them it is skipped.
+an owner), branch, title, size, harness-alone.
 
 The config is `--config` (default `.claude/keel.toml`) under --repo-dir. With --config-ref REF it
 is read with `git show REF:<config>`, so a pull request cannot change the rules it is judged by;
 CI passes the base commit. The config file named by --config is always a harness path.
 
 --ticket-number prints the one ticket number the body names, so a caller can fetch the issue.
---is-tidy-up prints `true` or `false`: the ticket Type is tidy-up, or the branch prefix is the
-commit type that tickets.types maps tidy-up to.
 
 Exit 0 when no line is FAIL, 1 when any is, 2 when the config or an input is unusable.
 Python 3 standard library only.
@@ -34,7 +29,6 @@ import argparse
 import json
 import posixpath
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -44,12 +38,10 @@ from pathlib import Path
 
 import check_commit_title
 import keel_config
-import ticket_sections
 
 TICKET_REF = re.compile(r"\b(?:closes|part of)\s+#(\d+)\b", re.IGNORECASE | re.ASCII)
 BRANCH = re.compile(r"(?P<type>[^/]+)/(?P<number>\d+)-(?P<slug>.+)", re.ASCII)
 SLUG = re.compile(r"[a-z0-9-]+", re.ASCII)
-DIFF_HEADER = re.compile(r"diff --git a/(.+) b/\1")
 CONFIG_FILE = ".claude/keel.toml"
 
 
@@ -66,16 +58,10 @@ class Skip:
 
 @dataclass
 class Diff:
-    """What a pull request changes between base and head, and the test lists at both."""
+    """What a pull request changes between base and head."""
 
-    repo_dir: str
-    base: str
-    head: str
     added: dict
     paths: list
-    text: str
-    base_tests: str | None = None
-    head_tests: str | None = None
 
 
 def ticket_numbers(body):
@@ -178,101 +164,15 @@ def size_problems(change, config, issue):
     return []
 
 
-def run_harness_command(change, command):
-    """Run the project's harness check command with {base} and {head} filled in; return its problems.
-
-    On a non-zero exit the problem lists the harness paths the command printed on stdout, separated by
-    NUL, and keeps the lines of its stderr.
-    """
-    try:
-        argv = [
-            word.replace("{base}", change.base).replace("{head}", change.head)
-            for word in shlex.split(command)
-        ]
-        result = subprocess.run(argv, cwd=change.repo_dir, capture_output=True, check=False)
-    except (OSError, ValueError) as error:
-        return [f"harness check command could not run: {getattr(error, 'strerror', None) or error}"]
-    if result.returncode == 0:
-        return []
-    paths = [path for path in result.stdout.decode("utf-8", "replace").split("\0") if path]
-    notes = [line.strip() for line in result.stderr.decode("utf-8", "replace").split("\n") if line.strip()]
-    parts = ([f"harness paths [{', '.join(paths)}]"] if paths else []) + notes
-    return [f"harness check command exited {result.returncode}" + (f": {' | '.join(parts)}" if parts else "")]
-
-
 def harness_problems(change, config, config_path=CONFIG_FILE):
     """Return why the pull request mixes harness paths with other paths; config_path is always harness."""
-    settings = config.get("paths", {})
-    command = settings.get("harness_check_command")
-    patterns = [] if command else settings.get("harness", [])
+    patterns = config.get("paths", {}).get("harness", [])
     config_file = posixpath.normpath(config_path)
     harness = [path for path in change.paths if path == config_file or keel_config.matches(path, patterns)]
     other = [path for path in change.paths if path not in harness]
-    problems = run_harness_command(change, command) if command else []
     if harness and other:
-        problems.append(
-            f"changed harness paths [{', '.join(harness)}] together with other paths [{', '.join(other)}]"
-        )
-    return problems
-
-
-def is_tidy_up(issue, branch, config):
-    """Tell whether the ticket Type is tidy-up or the branch prefix maps to tidy-up."""
-    mapped = config.get("tickets", {}).get("types", {}).get("tidy-up")
-    match = BRANCH.fullmatch(branch)
-    if mapped and match and match.group("type") == mapped:
-        return True
-    body = issue.get("body") if isinstance(issue, dict) else None
-    text = ticket_sections.parse(body).get("type", "") if isinstance(body, str) else ""
-    return not ticket_sections.is_blank(text) and ticket_sections.parse_type(text).casefold() == "tidy-up"
-
-
-def names_in(text, regex):
-    """Return the set of test names in a test list: the stripped lines the regex selects."""
-    stripped = (line.strip() for line in text.splitlines())
-    return {line for line in stripped if line and (regex is None or re.search(regex, line))}
-
-
-def changed_lines(text):
-    """Yield (file, line) for each added or removed line of a zero-context unified diff."""
-    path, in_hunk = None, False
-    for line in text.split("\n"):
-        header = DIFF_HEADER.fullmatch(line)
-        if header:
-            path, in_hunk = header.group(1), False
-        elif line.startswith("@@"):
-            in_hunk = True
-        elif in_hunk and line.startswith(("+", "-")):
-            yield path, line.rstrip(" \t\r")
-
-
-def tidy_up_problems(change, config):
-    """Return why a tidy-up pull request changed a test name or an assertion line."""
-    settings = config.get("tests", {})
-    regex = settings.get("test_name_regex")
-    base, head = names_in(change.base_tests, regex), names_in(change.head_tests, regex)
-    problems = []
-    if base != head:
-        problems.append(
-            f"test names differ: removed [{', '.join(sorted(base - head))}], "
-            f"added [{', '.join(sorted(head - base))}]"
-        )
-    tokens = settings.get("assertions", [])
-    problems += [
-        f"changed assertion line: {path}: {line}"
-        for path, line in changed_lines(change.text)
-        if any(token in line for token in tokens)
-    ]
-    return problems
-
-
-def tidy_up_result(change, issue, branch, config):
-    """Return the tidy-up check result: Skip, or the list of problems."""
-    if not is_tidy_up(issue, branch, config):
-        return Skip()
-    if change.base_tests is None or change.head_tests is None:
-        return Skip("--base-tests and --head-tests not given")
-    return tidy_up_problems(change, config)
+        return [f"changed harness paths [{', '.join(harness)}] together with other paths [{', '.join(other)}]"]
+    return []
 
 
 def escape(text):
@@ -304,7 +204,6 @@ def run_checks(title, body, branch, issue, config, change=None, config_path=CONF
         results += [
             ("size", size_problems(change, config, issue)),
             ("harness-alone", harness_problems(change, config, config_path)),
-            ("tidy-up", tidy_up_result(change, issue, branch, config)),
         ]
     return [format_line(name, result) for name, result in results]
 
@@ -317,10 +216,6 @@ def read_config(repo_dir, path, ref):
         config = load_from_ref(repo_dir, path, ref)
     if not config.get("commits", {}).get("types"):
         raise keel_config.ConfigError("commits.types: missing; the pull request check needs it")
-    try:
-        re.compile(config.get("tests", {}).get("test_name_regex", ""))
-    except re.error as error:
-        raise keel_config.ConfigError(f"tests.test_name_regex: invalid regular expression: {error}") from error
     return config
 
 
@@ -384,7 +279,7 @@ def git_output(repo_dir, *args):
     return result.stdout.decode("utf-8", "replace")
 
 
-def read_diff(repo_dir, base, head, base_tests=None, head_tests=None):
+def read_diff(repo_dir, base, head):
     """Read from git what the pull request changes: base...head, renames not followed."""
     for rev in (base, head):
         if rev.startswith("-"):
@@ -393,8 +288,7 @@ def read_diff(repo_dir, base, head, base_tests=None, head_tests=None):
     options = ["--no-renames", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
     added = parse_numstat(git_output(repo_dir, "diff", *options, "--numstat", "-z", span))
     names = git_output(repo_dir, "diff", *options, "--name-only", "-z", span)
-    text = git_output(repo_dir, "-c", "core.quotepath=off", "diff", *options, "-U0", span)
-    return Diff(repo_dir, base, head, added, [path for path in names.split("\0") if path], text, base_tests, head_tests)
+    return Diff(added, [path for path in names.split("\0") if path])
 
 
 def parse_args(argv):
@@ -407,15 +301,12 @@ def parse_args(argv):
     parser.add_argument("--ticket-file", help="the referenced issue as GitHub REST JSON")
     parser.add_argument("--base", help="git revision the pull request is based on")
     parser.add_argument("--head", help="git revision of the pull request head")
-    parser.add_argument("--base-tests", help="test list at the base, for a tidy-up pull request")
-    parser.add_argument("--head-tests", help="test list at the head, for a tidy-up pull request")
     parser.add_argument("--config", default=CONFIG_FILE, help="config path under the repository")
     parser.add_argument("--config-ref", help="read the config from this git revision")
     parser.add_argument("--repo-dir", default=".", help="the repository, default the current directory")
     parser.add_argument("--ticket-number", action="store_true", help="print the one ticket number and exit")
-    parser.add_argument("--is-tidy-up", action="store_true", help="print true or false and exit")
     args = parser.parse_args(argv)
-    if not (args.ticket_number or args.is_tidy_up) and not (args.base and args.head):
+    if not args.ticket_number and not (args.base and args.head):
         parser.error("--base and --head are required")
     return args
 
@@ -442,14 +333,8 @@ def main(argv=None):
             return 0
         config = read_config(args.repo_dir, args.config, args.config_ref)
         issue = read_ticket(args.ticket_file)
-        if args.is_tidy_up:
-            require(branch=branch)
-            print("true" if is_tidy_up(issue, branch, config) else "false")
-            return 0
         require(title=title, body=body, branch=branch)
-        change = read_diff(
-            args.repo_dir, args.base, args.head, read_optional(args.base_tests), read_optional(args.head_tests)
-        )
+        change = read_diff(args.repo_dir, args.base, args.head)
     except keel_config.ConfigError as error:
         print(f"config error: {error}", file=sys.stderr)
         return 2

@@ -3,18 +3,15 @@
   "round_cap": 3,
   "head": "0123456789abcdef0123456789abcdef01234567",
   "classes": ["code", "test-first"],
-  "panel": "interim",
   "agents": [
     {"seat": "correctness", "model_id": "claude-opus-5-5", "tokens": 41250},
     {"seat": "tests_and_simplicity", "model_id": "claude-sonnet-5-5", "tokens": 22310},
-    {"seat": "invariants_lens", "model_id": "claude-opus-5-5", "tokens": 30120},
-    {"seat": "breaker", "model_id": "claude-opus-5-5", "tokens": 38900},
     {"seat": "verifier", "model_id": "claude-opus-5-5", "tokens": 52400}
   ],
   "claims": [
     {
       "id": "C1",
-      "seat": "breaker",
+      "seat": "correctness",
       "text": "A transfer of zero leaves a ledger row with no matching entry.",
       "grade": "defect",
       "file": "src/ledger.py",
@@ -53,7 +50,7 @@
     },
     {
       "id": "C4",
-      "seat": "invariants_lens",
+      "seat": "tests_and_simplicity",
       "text": "Import of an empty file writes a header row.",
       "grade": "defect",
       "file": "src/importer.py",

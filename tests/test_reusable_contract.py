@@ -1,7 +1,7 @@
-"""The contract of Keel's two reusable workflows, checked in one place.
+"""The contract of Keel's reusable workflow, checked in one place.
 
-A project calls both by full commit hash and trusts them to judge its tickets and pull requests, so
-what they may trigger on, read, and run is fixed here and not left to each workflow's own tests.
+A project calls it by full commit hash and trusts it to judge its pull requests, so what it may
+trigger on, read, and run is fixed here and not left to the workflow's own tests.
 """
 
 import re
@@ -11,7 +11,7 @@ from pathlib import Path
 from tests import workflow_text as wt
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-NAMES = ("ticket-check.yml", "pr-check.yml")
+NAMES = ("pr-check.yml",)
 PINNED_ACTION = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}(?: #.*)?$")
 EVENT_TEXT_IN_SHELL = re.compile(r"\$\{\{[^}]*github\.(?:event|head_ref)")
 
@@ -23,7 +23,7 @@ def event_text_in_run(text):
 
 class ContractTest(unittest.TestCase):
     def workflows(self):
-        """Return [(name, text)] for the reusable workflows."""
+        """Return [(name, text)] for the reusable workflow."""
         return [(name, (WORKFLOWS / name).read_text(encoding="utf-8")) for name in NAMES]
 
     def test_only_trigger_is_workflow_call(self):

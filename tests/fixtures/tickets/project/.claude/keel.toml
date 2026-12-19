@@ -3,8 +3,6 @@ version = 1
 records = ["docs/decisions.md"]
 
 [project]
-repo = "acme/ledger"
-default_branch = "main"
 owners = ["acme-owner"]
 
 [[invariants]]
@@ -26,11 +24,6 @@ test = "test"
 perf = "perf"
 
 [labels]
-needs_rewrite = "needs-rewrite"
-needs_decision = "needs-decision"
-release_blocking = "money-loss"
-bug = "bug"
-owner_trial = "owner-trial"
 slice_plan = "slice-plan"
 
 [commits]
