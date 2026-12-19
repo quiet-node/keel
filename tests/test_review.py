@@ -275,6 +275,37 @@ class PlanRefusals(ReviewCase):
         self.assertStops(2, self.plan, base="main")
         self.assertStops(2, self.plan, pull_request("--output=x"))
 
+    def test_malformed_pr_json_stops(self):
+        for key, value in (("number", "12"), ("body", None), ("headRefOid", 1), ("isCrossRepository", "no"),
+                           ("comments", {})):
+            with self.subTest(key=key):
+                pr = {**pull_request(self.head), key: value}
+                self.assertIn(f"pr.json: {key}: expected", self.assertStops(2, self.plan, pr))
+
+    def test_head_not_a_full_hash_stops(self):
+        for head in (self.head.upper(), self.head[:39], self.head + "0"):
+            with self.subTest(head=head):
+                self.assertIn("headRefOid: expected a full commit hash", self.assertStops(2, self.plan, pull_request(head)))
+
+    def test_empty_pull_request_stops(self):
+        self.repo.git("reset", "-q", "--hard", self.base)
+        self.repo.git("commit", "-q", "--allow-empty", "-m", "empty")
+        self.head = self.repo.git("rev-parse", "HEAD")
+        self.assertIn("changes nothing", self.assertStops(2, self.plan))
+
+    def test_input_over_the_size_cap_stops(self):
+        path = self.out / "big.json"
+        path.write_text(json.dumps({"body": "x" * 20}), encoding="utf-8")
+        with mock.patch.object(review, "MAX_INPUT_BYTES", 10):
+            self.assertIn("larger than 10 bytes", self.assertStops(2, review.read_json, path, 2))
+
+    def test_json_that_is_no_object_stops(self):
+        path = self.out / "list.json"
+        for text in ("[]", "null", '"pr"'):
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                self.assertIn("expected a JSON object", self.assertStops(1, review.read_json, path, 1))
+
     def test_multiple_merge_bases_stop(self):
         self.repo.git("checkout", "-q", "main")
         one = self.repo.commit({"main.txt": "1\n"})
