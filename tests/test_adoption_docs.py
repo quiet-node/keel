@@ -27,7 +27,12 @@ class AdoptionDocsTest(unittest.TestCase):
     def test_readme_names_only_existing_skills(self):
         named = set(re.findall(r"`/keel:([a-z-]+)`", README))
         self.assertTrue(named)
-        self.assertNotIn("setup", named)
+        self.assertIn("setup", named)
+        commands = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
+        self.assertEqual(named, commands)
+        self.assertIn("Keel has five commands", README)
+        self.assertIn("## The five commands", README)
+        self.assertIn("run `/keel:setup`", section(README, "## Install", deepest=3))
         for name in named:
             with self.subTest(skill=name):
                 self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file())
