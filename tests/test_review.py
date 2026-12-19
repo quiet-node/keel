@@ -446,6 +446,11 @@ class PlanReviews(ReviewCase):
                 self.assertIn("cannot read", self.assertStops(2, self.plan, threads=threads,
                                                               reviews=[review_of(1, first, rest=body, id_=101)]))
 
+    def test_a_thread_keeps_only_what_a_round_reads(self):
+        pages = thread_pages(thread("body", 101, comment_id="9001", node="PRRT_a", resolved=True))
+        self.assertEqual(review.threads_of(pages), [{"thread": "PRRT_a", "resolved": True, "comment": "9001",
+                                                     "review": "101", "login": "acme", "body": "body"}])
+
     def test_malformed_pages_stop(self):
         for reviews, threads in (({}, thread_pages()), ([{}], thread_pages()), ([[]], [{"data": None}]), ([[]], {})):
             with self.subTest(reviews=reviews, threads=threads):
