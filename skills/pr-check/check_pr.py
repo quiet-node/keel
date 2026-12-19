@@ -50,6 +50,9 @@ SLUG = re.compile(r"[a-z0-9-]+", re.ASCII)
 CONFIG_FILE = ".claude/keel.toml"
 SKIP = "skip"
 LISTED_PATHS = 20
+REGULAR_MODES = frozenset({"100644", "100755"})
+LINE_BREAK = re.compile(rb"\r\n|\r|\n")
+BARE_CR = re.compile(rb"\r(?!\n)")
 # Caps on inputs: GitHub's title and body limits, git's branch name limit, and room for the JSON.
 MAX_TITLE = 256
 MAX_BODY = 65536
@@ -160,12 +163,38 @@ def title_problems(title, branch, config):
 
 
 def parse_numstat(raw):
-    """Return {path: added lines} from `git diff --numstat -z --no-renames`; binary files add 0."""
+    """Return {path: added lines} from `git diff --numstat -z --no-renames`; a binary file maps to None."""
     counts = {}
     for record in raw.split("\0"):
         if record:
             added, _, path = record.split("\t", 2)
-            counts[path] = 0 if added == "-" else int(added)
+            counts[path] = None if added == "-" else int(added)
+    return counts
+
+
+def line_count(blob):
+    """Return the lines of blob by its own breaks, \\r\\n, \\r, or \\n; a last line without one counts. O(len(blob))."""
+    breaks = sum(1 for _ in LINE_BREAK.finditer(blob))
+    return breaks + (1 if blob and not blob.endswith((b"\n", b"\r")) else 0)
+
+
+def is_product(path, size):
+    """Tell whether path is a product path of the pull_requests.size table."""
+    return keel_config.matches(path, size["product_paths"]) and not keel_config.matches(path, size.get("exclude", []))
+
+
+def recount(added, records, blobs, size):
+    """Return added with each product file that git reads as binary, or that holds a bare CR, recounted.
+
+    Such a file is counted by line_count over its whole landed blob, which can only count more
+    than the added lines. Other binary files keep None. O(bytes of the product blobs).
+    """
+    counts = dict(added)
+    for record in records:
+        if record.new_mode in REGULAR_MODES and is_product(record.path, size):
+            blob = blobs.get(record.new_oid, b"")
+            if counts.get(record.path) is None or BARE_CR.search(blob):
+                counts[record.path] = line_count(blob)
     return counts
 
 
@@ -180,12 +209,7 @@ def size_problems(change, config, issue):
     size = config.get("pull_requests", {}).get("size")
     if size is None:
         return SKIP
-    exclude = size.get("exclude", [])
-    product = sum(
-        count
-        for path, count in change.added.items()
-        if keel_config.matches(path, size["product_paths"]) and not keel_config.matches(path, exclude)
-    )
+    product = sum(count for path, count in change.added.items() if is_product(path, size))
     if product > size["limit"] and config.get("labels", {}).get("slice_plan") not in ticket_labels(issue):
         return [f"{product} product lines, limit {size['limit']}"]
     return []
@@ -223,17 +247,17 @@ def format_line(name, result):
     return f"FAIL {name}: {escape('; '.join(result))}" if result else f"PASS {name}"
 
 
-def run_checks(title, body, branch, issue, config, change=None):
-    """Run every check; return one line each. Without change, the checks that need git are left out."""
+def run_checks(title, body, branch, issue, config, change):
+    """Run every check; return one line each."""
     refs = ticket_refs(body)
     number = refs[0][1] if len(refs) == 1 else None
     results = [
         ("ticket-ref", ticket_ref_problems(refs, issue, config["project"]["owners"])),
         ("branch", branch_problems(branch, number, issue, config)),
         ("title", title_problems(title, branch, config)),
+        ("size", size_problems(change, config, issue)),
+        ("rules-alone", rules_problems(change)),
     ]
-    if change is not None:
-        results += [("size", size_problems(change, config, issue)), ("rules-alone", rules_problems(change))]
     return [format_line(name, result) for name, result in results]
 
 
@@ -304,9 +328,14 @@ def read_config(repo_dir, base):
 def read_change(repo_dir, base, head, config):
     """Read from git what a squash of head into base lands; base and head are full hashes."""
     tree = keel_config.squash_tree(repo_dir, base, head)
-    paths = [record.path for record in keel_config.parse_raw(keel_config.diff(repo_dir, base, tree, "--raw"))]
+    records = keel_config.parse_raw(keel_config.diff(repo_dir, base, tree, "--raw", "--no-abbrev"))
     added = parse_numstat(keel_config.diff(repo_dir, base, tree, "--numstat"))
-    return Diff(added, paths, keel_config.rules_paths(repo_dir, base, head, config))
+    size = config.get("pull_requests", {}).get("size")
+    if size is not None:
+        oids = [r.new_oid for r in records if r.new_mode in REGULAR_MODES and is_product(r.path, size)]
+        added = recount(added, records, keel_config.read_blobs(repo_dir, oids), size)
+    added = {path: count or 0 for path, count in added.items()}
+    return Diff(added, [record.path for record in records], keel_config.rules_paths(repo_dir, base, head, config))
 
 
 def parse_args(argv):

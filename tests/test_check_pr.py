@@ -28,7 +28,7 @@ import keel_config  # noqa: E402
 CONFIG = {
     "project": {"owners": ["acme"]},
     "commits": {"scopes": ["ops"]},
-    "branches": {"grandfathered": ["old/ci-tidy"]},
+    "branches": {"grandfathered": ["old/ci-tidy", "fix/9-old-name"]},
 }
 FULL = {
     **CONFIG,
@@ -75,7 +75,7 @@ def diff(added=None, paths=None, rules=()):
 def lines(title="fix: count once", body="Closes #184", branch="fix/184-undo-mark", issue=None, config=CONFIG, change=None):
     """Run every check in process and return the printed lines."""
     issue = ticket() if issue is None else issue
-    return check_pr.run_checks(title, body, branch, issue, config, change)
+    return check_pr.run_checks(title, body, branch, issue, config, diff() if change is None else change)
 
 
 class GitRepo:
@@ -411,6 +411,12 @@ class TitleCheckTest(unittest.TestCase):
     def test_grandfathered_branch_skips_prefix_equality(self):
         self.assertIn("PASS title", lines(title="chore: tidy ci", branch="old/ci-tidy"))
 
+    def test_grandfathered_branch_of_the_form_skips_prefix_equality(self):
+        result = lines(title="feat: add import", branch="fix/9-old-name")
+        self.assertIn("PASS title", result)
+        self.assertIn("PASS branch", result)
+        self.assertIn("FAIL title: title type 'feat' differs from branch prefix 'fix'", lines(title="feat: add import", branch="fix/9-new-name"))
+
     def test_grandfathered_branch_still_checks_format_and_types(self):
         result = lines(title="old: tidy ci", branch="old/ci-tidy")
         self.assertTrue(any(line.startswith("FAIL title:") for line in result), result)
@@ -426,7 +432,7 @@ class TitleCheckTest(unittest.TestCase):
         tree = ast.parse((ROOT / "skills" / "pr-check" / "check_pr.py").read_text(encoding="utf-8"))
         imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         self.assertIn("check_commit_title", imported)
-        patterns = [value for value in vars(check_pr).values() if isinstance(value, re.Pattern)]
+        patterns = [v for v in vars(check_pr).values() if isinstance(v, re.Pattern) and isinstance(v.pattern, str)]
         for title in ("fix: count once", "feat(ops)!: x", "chore: y"):
             for pattern in patterns:
                 with self.subTest(title=title, pattern=pattern.pattern):
@@ -474,8 +480,13 @@ class SizeTest(unittest.TestCase):
         self.assertEqual(added, {"src/a.rs": 500})
         self.assertEqual(self.size(added), "PASS size")
 
-    def test_binary_file_counts_zero(self):
-        self.assertEqual(check_pr.parse_numstat("-\t-\tsrc/logo.rs\0"), {"src/logo.rs": 0})
+    def test_binary_file_is_marked_for_a_recount(self):
+        self.assertEqual(check_pr.parse_numstat("-\t-\tsrc/logo.rs\0"), {"src/logo.rs": None})
+
+    def test_line_count_reads_every_kind_of_line_break(self):
+        for blob, count in ((b"", 0), (b"a", 1), (b"a\n", 1), (b"a\r\nb\rc\nd", 4), (b"\r\r\n\n", 3), (b"# \0\nx\n", 2)):
+            with self.subTest(blob=blob):
+                self.assertEqual(check_pr.line_count(blob), count)
 
     def test_path_with_a_tab_or_space_is_read_whole(self):
         self.assertEqual(check_pr.parse_numstat("3\t0\tsrc/a b\tc.rs\0"), {"src/a b\tc.rs": 3})
@@ -704,8 +715,64 @@ class SizeFromGitTest(TempDirCase):
         self.assertIn("FAIL size: 50 product lines, limit 40", self.check(repo, base, head)[1])
 
 
+    def size_line(self, files, limit=10):
+        """Return the size line of a pull request that adds files ({path: text}) under a limit."""
+        repo, base = base_repo(self.tmp / "repo", config_toml(size=limit))
+        for name, text in files.items():
+            repo.put(name, text)
+        head = repo.commit("head")
+        return [line for line in self.check(repo, base, head)[1].splitlines() if " size" in line][0]
+
+    def test_a_nul_byte_never_hides_a_product_file(self):
+        self.assertEqual(self.size_line({"src/b.py": "# \0\n" + "x=1\n" * 500}), "FAIL size: 501 product lines, limit 10")
+
+    def test_bare_carriage_returns_count_as_line_breaks(self):
+        self.assertEqual(self.size_line({"src/b.py": "x=1\r" * 500}), "FAIL size: 500 product lines, limit 10")
+
+    def test_crlf_lines_count_once_each(self):
+        self.assertEqual(self.size_line({"src/b.py": "x=1\r\n" * 20}), "FAIL size: 20 product lines, limit 10")
+
+    def test_a_binary_file_outside_the_product_paths_counts_nothing(self):
+        self.assertEqual(self.size_line({"assets/logo.png": "\0\n" * 50}), "PASS size")
+
+
 class RulesBypassTest(TempDirCase):
     """Each way a rules change could ride beside code, judged end to end on a real repository."""
+
+    def linked_repo(self, link, target, rules=(".claude/",)):
+        """Return (repo, base) where base holds tools/x.md and the link at link pointing at target."""
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=rules), {"tools/x.md": "x\n", "src/a.rs": "a\n"})
+        repo.link(link, target)
+        return repo, repo.commit("link")
+
+    def edit_beside_code(self, repo, path="tools/x.md"):
+        """Commit an edit of path beside a code change; return the head."""
+        repo.put(path, "y\n")
+        repo.put("src/a.rs", "a\nb\n")
+        return repo.commit("head")
+
+    def test_target_of_a_base_link_in_a_rules_path_is_rules(self):
+        repo, base = self.linked_repo(".claude/skills", "../tools")
+        self.assertEqual(
+            self.rules_line(repo, base, self.edit_beside_code(repo)),
+            "FAIL rules-alone: changed rules paths [tools/x.md] together with other paths [src/a.rs]",
+        )
+
+    def test_file_target_covers_that_file_only(self):
+        repo, base = self.linked_repo(".claude/rules.md", "../tools/x.md")
+        self.assertTrue(self.rules_line(repo, base, self.edit_beside_code(repo)).startswith("FAIL rules-alone: changed rules paths [tools/x.md]"))
+        repo.start(base)
+        self.assertEqual(self.rules_line(repo, base, self.edit_beside_code(repo, "tools/x.md.bak")), "PASS rules-alone")
+
+    def test_target_of_a_link_outside_the_rules_paths_is_not_rules(self):
+        repo, base = self.linked_repo("docs/skills", "../tools")
+        self.assertEqual(self.rules_line(repo, base, self.edit_beside_code(repo)), "PASS rules-alone")
+
+    def test_target_leaving_the_repository_is_ignored(self):
+        for target in ("../../tools", "/etc/tools"):
+            with self.subTest(target=target):
+                repo, base = self.linked_repo(f".claude/out{len(target)}", target)
+                self.assertEqual(self.rules_line(repo, base, self.edit_beside_code(repo)), "PASS rules-alone")
 
     def test_rules_glob_ignores_case(self):
         repo, base = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md"]), {"CLAUDE.md": "x\n", "src/a.rs": "a\n"})

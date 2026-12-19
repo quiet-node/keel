@@ -112,7 +112,7 @@ class ParseRaw(unittest.TestCase):
         raw = ":100644 100755 aaa aaa M\0b\0:000000 120000 000 bbb A\0a\tb\nc\0"
         self.assertEqual(
             keel_config.parse_raw(raw),
-            [record("b", "100644", "100755"), record("a\tb\nc", "000000", "120000")],
+            [keel_config.Record("100644", "100755", "b", "aaa"), keel_config.Record("000000", "120000", "a\tb\nc", "bbb")],
         )
 
     def test_empty_output_has_no_records(self):

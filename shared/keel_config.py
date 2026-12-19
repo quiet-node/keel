@@ -2,13 +2,14 @@
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
 ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, rules_among, ChangeError). The schema keywords used by shared/keel.schema.json
+diff, parse_raw, read_blobs, link_targets, rules_among, ChangeError). The schema keywords used by shared/keel.schema.json
 are interpreted here with the standard library only. Python 3.13 or later
 (PurePosixPath.full_match with case_sensitive) and git 2.40 or later (--attr-source).
 """
 
 import json
 import math
+import posixpath
 import re
 import subprocess
 import tomllib
@@ -208,15 +209,21 @@ class Record(NamedTuple):
     old_mode: str
     new_mode: str
     path: str
+    new_oid: str = ""
 
 
-def git(repo_dir, *args, stdin=b""):
-    """Run git in repo_dir with an argv list and return stdout; raise ChangeError with its stderr."""
+def git_bytes(repo_dir, *args, stdin=b""):
+    """Run git in repo_dir with an argv list and return stdout bytes; raise ChangeError with its stderr."""
     result = subprocess.run(["git", "-C", str(repo_dir), *args], input=stdin, capture_output=True, check=False)
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", "replace").strip()
         raise ChangeError(f"git {args[0]} failed: {stderr}")
-    return result.stdout.decode("utf-8", "surrogateescape")
+    return result.stdout
+
+
+def git(repo_dir, *args, stdin=b""):
+    """Run git in repo_dir with an argv list and return stdout as text; raise ChangeError with its stderr."""
+    return git_bytes(repo_dir, *args, stdin=stdin).decode("utf-8", "surrogateescape")
 
 
 def commit_hash(repo_dir, rev):
@@ -272,22 +279,83 @@ def parse_raw(raw):
         modes = meta.removeprefix(":").split(" ")
         if not meta.startswith(":") or len(modes) < 2:
             raise ChangeError(f"unexpected git diff --raw record {meta!r}")
-        records.append(Record(modes[0], modes[1], path))
+        records.append(Record(modes[0], modes[1], path, modes[3] if len(modes) > 3 else ""))
     return records
 
 
-def rules_among(records, config):
+def read_blobs(repo_dir, oids):
+    """Return {oid: bytes} for the blobs named by full oids, in one `git cat-file --batch`.
+
+    An oid git does not hold is left out. O(total bytes) time and space.
+    """
+    wanted = sorted(set(oids))
+    if not wanted:
+        return {}
+    out = git_bytes(repo_dir, "cat-file", "--batch", stdin="".join(f"{oid}\n" for oid in wanted).encode("ascii"))
+    blobs, position = {}, 0
+    for oid in wanted:
+        end = out.index(b"\n", position)
+        header = out[position:end].split(b" ")
+        position = end + 1
+        if len(header) == 3 and header[1] == b"blob":
+            size = int(header[2])
+            blobs[oid] = out[position : position + size]
+            position += size + 1
+        elif len(header) == 3:
+            position += int(header[2]) + 1
+    return blobs
+
+
+def link_targets(repo_dir, commits, globs):
+    """Return the in-repository targets of the symbolic links in commits whose own path matches globs.
+
+    Each target is normalized relative to the link's folder; "" means the whole repository. A
+    target that is absolute or leaves the repository is left out. Chains of links are not
+    followed. O(N) time and space for N entries in the trees, plus the bytes of the link blobs.
+    """
+    links = set()
+    for commit in commits:
+        for entry in git(repo_dir, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0"):
+            meta, _, path = entry.partition("\t")
+            mode, _, oid = meta.partition(" blob ")
+            if mode == "120000" and matches(path, globs):
+                links.add((path, oid))
+    blobs = read_blobs(repo_dir, (oid for _, oid in links))
+    targets = set()
+    for path, oid in links:
+        target = blobs.get(oid, b"").decode("utf-8", "surrogateescape")
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+        if target and not target.startswith("/") and joined != ".." and not joined.startswith("../"):
+            targets.add("" if joined == "." else joined)
+    return sorted(targets)
+
+
+def is_under(path, target):
+    """Tell whether path is target or lies below it, ignoring letter case; "" covers every path."""
+    folded, under = path.casefold(), target.casefold()
+    return not under or folded == under or folded.startswith(under + "/")
+
+
+def rules_globs(config):
+    """Return the globs of every rules path: ALWAYS_RULES, then paths.rules."""
+    return [*ALWAYS_RULES, *config.get("paths", {}).get("rules", [])]
+
+
+def rules_among(records, config, targets=()):
     """Return the paths of records that are rules paths, in record order.
 
-    A path is a rules path when it matches paths.rules or ALWAYS_RULES, ignoring case, or when
-    either side of its record is a symbolic link or a submodule. O(P x G x len(path)) time for P
-    records and G globs, O(P) space.
+    A path is a rules path when it matches rules_globs(config), ignoring case, when either side of
+    its record is a symbolic link or a submodule, or when it is one of targets or lies below one.
+    O(P x (G + T) x len(path)) time for P records, G globs, and T targets, O(P) space.
     """
-    globs = [*ALWAYS_RULES, *config.get("paths", {}).get("rules", [])]
+    globs = rules_globs(config)
     return [
         record.path
         for record in records
-        if record.old_mode in LINK_MODES or record.new_mode in LINK_MODES or matches(record.path, globs)
+        if record.old_mode in LINK_MODES
+        or record.new_mode in LINK_MODES
+        or matches(record.path, globs)
+        or any(is_under(record.path, target) for target in targets)
     ]
 
 
@@ -298,12 +366,17 @@ def rules_paths(repo_dir, base, head, config):
     revisions in repo_dir; one that starts with - is refused. The change is judged on the tree
     `git merge-tree --write-tree` lands, not on base...head, so a branch with more than one merge
     base cannot hide a rules change, and a rename on the base side into a rules path counts.
-    Raises ChangeError on an unsafe revision, a conflict, unrelated histories, or a git failure.
+    A symbolic link on base or head whose own path is a rules path makes its target a rules path:
+    the target is normalized relative to the link's folder, a folder target covers everything
+    below it, and a target that is absolute or leaves the repository is ignored. Raises
+    ChangeError on an unsafe revision, a conflict, unrelated histories, or a git failure.
 
     Time: one git rev-parse per revision, one git merge-tree (proportional to the trees changed on
-    either side), and one git diff over the changed trees, then O(P x G x len(path)) for P changed
-    paths and G globs. Space: O(P) beyond git's own.
+    either side), one git ls-tree per side (O(N) for N tree entries) with one cat-file of the
+    link blobs, and one git diff over the changed trees, then O(P x (G + T) x len(path)) for P
+    changed paths, G globs, and T link targets. Space: O(N + P) beyond git's own.
     """
     base_hash, head_hash = commit_hash(repo_dir, base), commit_hash(repo_dir, head)
     tree = squash_tree(repo_dir, base_hash, head_hash)
-    return rules_among(parse_raw(diff(repo_dir, base_hash, tree, "--raw")), config)
+    targets = link_targets(repo_dir, (base_hash, head_hash), rules_globs(config))
+    return rules_among(parse_raw(diff(repo_dir, base_hash, tree, "--raw")), config, targets)
