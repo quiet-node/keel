@@ -276,7 +276,11 @@ def merge(repo, url, text):
     try:
         gh("merge", "pr", "merge", url, "--repo", name, "--squash", "--delete-branch", "--match-head-commit", head)
     except Stop:
-        raise Wait(f"TODO merge: merge {url}, then run /keel:setup again") from None
+        # gh exits non-zero both when GitHub refuses the merge and when only the branch delete fails.
+        if gh_json("merge", "pr", "view", url, "--repo", name, "--json", "state")["state"] != "MERGED":
+            raise Wait(f"TODO merge: merge {url}, then run /keel:setup again") from None
+        print(f"DONE merge: merged {url}")
+        raise Wait(f"TODO branch: GitHub did not delete {BRANCH}; delete it by hand, then run /keel:setup again") from None
     print(f"DONE merge: merged {url}")
 
 

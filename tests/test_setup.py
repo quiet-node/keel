@@ -500,19 +500,27 @@ class CallerPullRequestTest(SetupCase):
 
 
 class MergeTest(SetupCase):
-    def routes(self, files=(".github/workflows/keel-pr-check.yml",), head_text=EXPECTED_CALLER, merge=(0, "", ""), base="main"):
+    def routes(self, files=(".github/workflows/keel-pr-check.yml",), head_text=EXPECTED_CALLER, merge=(0, "", ""), base="main", merged_anyway=False):
+        """Return routes for an open caller pull request; merged_anyway: gh merge fails after GitHub merged it."""
         routes = base_routes("private", caller_on_main=False)
         routes[("pr", "list")] = ok([{"url": PR_URL, "isCrossRepository": False}])
-        routes[("pr", "view")] = ok({"headRefOid": "abc", "baseRefName": base, "files": [{"path": path} for path in files]})
-        routes[("GET", f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=abc")] = ok(contents(head_text))
         merged = []
+
+        def is_merged():
+            return bool(merged) and (merge[0] == 0 or merged_anyway)
+
+        def view(args):
+            state = "MERGED" if is_merged() else "OPEN"
+            return ok({"headRefOid": "abc", "baseRefName": base, "state": state, "files": [{"path": path} for path in files]})
 
         def do_merge(args):
             merged.append(args)
             return merge
 
+        routes[("pr", "view")] = view
+        routes[("GET", f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=abc")] = ok(contents(head_text))
         routes[("pr", "merge")] = do_merge
-        routes[("GET", CALLER_PATH)] = lambda args: ok(contents(EXPECTED_CALLER)) if merged and merge[0] == 0 else NOT_FOUND
+        routes[("GET", CALLER_PATH)] = lambda args: ok(contents(EXPECTED_CALLER)) if is_merged() else NOT_FOUND
         return routes
 
     def test_merges_then_requires_the_check(self):
@@ -536,6 +544,15 @@ class MergeTest(SetupCase):
         self.assertEqual(code, 1, out)
         self.assertIn(f"DONE merge: merged {PR_URL}", out)
         self.assertEqual(out.strip().splitlines()[-1], "TODO caller: not on main yet; run /keel:setup again")
+        self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
+
+    def test_a_merge_whose_branch_delete_fails_names_the_branch(self):
+        failed = (1, "", "failed to delete remote branch chore/keel-setup: HTTP 422\n")
+        code, out, _, fake = self.run_setup(self.routes(merge=failed, merged_anyway=True), "--merge")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("TODO merge", out)
+        self.assertIn(f"DONE merge: merged {PR_URL}", out)
+        self.assertEqual(out.strip().splitlines()[-1], "TODO branch: GitHub did not delete chore/keel-setup; delete it by hand, then run /keel:setup again")
         self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
     def test_a_refused_merge_leaves_one_todo(self):
