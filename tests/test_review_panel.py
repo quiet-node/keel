@@ -271,15 +271,15 @@ class RoundTest(PanelTest):
         self.assertEqual(result["round"], 4)
 
     def test_owner_login_ignores_case(self):
-        cfg = config(project={"owners": ["Quiet-Node"]})
-        comments = [marker_comment(n, HEAD_A, login="quiet-node") for n in (1, 2)]
+        cfg = config(project={"owners": ["Acme-Owner"]})
+        comments = [marker_comment(n, HEAD_A, login="acme-owner") for n in (1, 2)]
         self.assertEqual(plan(["src/a.rs"], cfg=cfg, comments=comments)["round"], 3)
-        comments.append(marker_comment(3, HEAD_A, login="QUIET-NODE"))
+        comments.append(marker_comment(3, HEAD_A, login="ACME-OWNER"))
         self.assertEqual(plan(["src/a.rs"], cfg=cfg, comments=comments)["round"], 4)
 
     def test_login_that_only_starts_with_an_owner_is_ignored(self):
-        cfg = config(project={"owners": ["quiet-node"]})
-        result = plan(["src/a.rs"], cfg=cfg, comments=[marker_comment(1, HEAD_A, login="quiet-node-evil")])
+        cfg = config(project={"owners": ["acme-owner"]})
+        result = plan(["src/a.rs"], cfg=cfg, comments=[marker_comment(1, HEAD_A, login="acme-owner-evil")])
         self.assertEqual(result["round"], 1)
 
     def test_marker_from_non_owner_is_ignored(self):

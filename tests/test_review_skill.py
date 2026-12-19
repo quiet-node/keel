@@ -34,7 +34,7 @@ STEPS_IN_ORDER = (
     "gh pr comment",
 )
 
-BANNED = re.compile(r"[–—]|blocker|should.fix|bagang|ADR-|money", re.I)
+BANNED = re.compile(r"[–—]|blocker|should.fix|ADR-|money", re.I)
 
 
 def body():

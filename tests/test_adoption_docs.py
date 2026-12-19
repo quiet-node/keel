@@ -64,6 +64,37 @@ class AdoptionDocsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, adoption)
 
+    def test_readme_has_no_unsettled_markers(self):
+        self.assertNotIn("CHECK", README)
+        self.assertNotIn("TODO", README)
+        self.assertNotRegex(README, "[\u2013\u2014]")
+
+    def test_no_tracked_file_names_another_project(self):
+        import subprocess
+
+        other = "bag" + "ang"
+        found = subprocess.run(["git", "grep", "-l", "-i", other], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(found.stdout, "")
+
+    def test_readme_review_rules_state_the_fixed_policy(self):
+        review = section(README, "## Review rules")
+        for needle in (
+            "Correctness",
+            "Security",
+            "Tests",
+            "Rules-weakening",
+            "The verifier and Security run on Opus. The other reviewers run on Sonnet.",
+            "Only a provably wrong finding counts",
+            "Rounds 1 and 2 review the whole pull request.",
+            "Rounds 3 and 4 review only the fixes since the previous round.",
+            "The loop stops at the first clean round.",
+            "After a fourth round that is not clean, Keel stops and tells the owner.",
+            "A proven defect gets a failing test before its fix",
+            "A note does not block a clean result.",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, review)
+
 
 if __name__ == "__main__":
     unittest.main()

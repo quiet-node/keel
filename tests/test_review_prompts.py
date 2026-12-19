@@ -44,7 +44,7 @@ PLACEHOLDERS = {
 # The verifier also gets the project's invariants and every claim of the round.
 VERIFIER_PLACEHOLDERS = PLACEHOLDERS | {"invariants", "claims"}
 
-BANNED = re.compile(r"[\u2013\u2014]|blocker|should.fix|\bnotes?\b|bagang|ADR-|8 in 10|money", re.I)
+BANNED = re.compile(r"[\u2013\u2014]|blocker|should.fix|\bnotes?\b|ADR-|8 in 10|money", re.I)
 
 
 def read(name):
