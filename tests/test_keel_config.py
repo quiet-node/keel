@@ -73,6 +73,43 @@ class Matches(unittest.TestCase):
         self.assertTrue(keel_config.matches("\u212aeel.toml", ["keel.toml"]))
         self.assertTrue(keel_config.matches("DOCS/Decisions/1.md", ["docs/decisions/"]))
 
+    def test_matching_folds_as_a_case_insensitive_unicode_file_system(self):
+        self.assertTrue(keel_config.matches("straße.md", ["STRASSE.md"]))
+        self.assertTrue(keel_config.matches("re\u0300gles.md", ["r\u00e8gles.md"]))
+        self.assertTrue(keel_config.matches("r\u00e8gles/a.md", ["RE\u0300GLES/"]))
+
+
+class LinkNames(unittest.TestCase):
+    def test_a_name_below_a_landing_keeps_its_segments_when_folding_changes_length(self):
+        self.assertEqual(keel_config.names_of("straße/x", [("docs/rules", "STRASSE")]), {"straße/x", "docs/rules/x"})
+
+    def test_a_landing_spelled_in_another_normal_form_reads_the_file(self):
+        self.assertEqual(keel_config.names_of("docs/rul\u00e9s.md", [("CLAUDE.md", "docs/rule\u0301s.md")]), {"docs/rul\u00e9s.md", "CLAUDE.md"})
+
+    def test_a_link_found_in_another_normal_form_is_followed(self):
+        links = keel_config.fold_links({"Docs\u0301": "real"})
+        self.assertEqual(keel_config.follow("docs\u0301/x", links), {"docs\u0301/x", "real/x"})
+        self.assertEqual(keel_config.follow("doc\u015b/x", links), {"doc\u015b/x", "real/x"})
+
+    def test_a_link_that_cannot_be_proven_raises_naming_the_path(self):
+        cases = {
+            "a NUL byte": {"rules": "src\0junk"},
+            "an absolute target": {"rules": "/etc/tools"},
+            "a climb past the root that comes back": {"rules": "../repo/src"},
+            "a climb through another link": {"rules": "up/x", "up": ".."},
+            "a climb from a folder": {"docs/rules": "../../src"},
+        }
+        for case, links in cases.items():
+            with self.subTest(case=case):
+                path = next(iter(links))
+                with self.assertRaises(keel_config.LinkEscapeError) as caught:
+                    keel_config.follow(path, keel_config.fold_links(links))
+                self.assertIsInstance(caught.exception, keel_config.ChangeError)
+                self.assertIn(path, str(caught.exception))
+
+    def test_a_climb_that_stays_inside_is_followed(self):
+        self.assertEqual(keel_config.follow("docs/rules", keel_config.fold_links({"docs/rules": "../src"})), {"docs/rules", "src"})
+
 
 def record(path, old="100644", new="100644"):
     """Return a raw diff record for path with these modes."""

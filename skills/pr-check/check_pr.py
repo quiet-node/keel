@@ -60,11 +60,13 @@ class InputError(Exception):
 
 @dataclass
 class Diff:
-    """What a pull request lands: added lines per path, every changed path, and the rules paths."""
+    """What a pull request lands: added lines per path, every changed path, the rules paths, and
+    the symbolic links that leave the rules paths unproven."""
 
     added: dict
     paths: list
     rules: list
+    unproven: list = ()
 
 
 def author_of(issue, number):
@@ -205,9 +207,18 @@ def listing(paths):
 
 
 def rules_problems(change):
-    """Return why the pull request changes rules paths together with other paths. O(P) for P paths."""
+    """Return why the pull request changes rules paths together with other paths. O(P) for P paths.
+
+    While a link leaves the rules unproven, any path outside the rules paths may still be one, so
+    such a path fails beside any other changed path.
+    """
     rules = set(change.rules)
     other = [path for path in change.paths if path not in rules]
+    if change.unproven and other and len(change.paths) > 1:
+        return [
+            f"cannot prove the rules paths untouched: symbolic links [{listing(change.unproven)}]"
+            " leave the repository or hold a NUL byte"
+        ]
     if change.rules and other:
         return [f"changed rules paths [{listing(change.rules)}] together with other paths [{listing(other)}]"]
     return []
@@ -318,7 +329,8 @@ def read_change(repo_dir, base, head, config):
         oids = [r.new_oid for r in records if r.new_mode in REGULAR_MODES and is_product(r.path, size)]
         added = recount(added, records, keel_config.read_blobs(repo_dir, oids), size)
     added = {path: count or 0 for path, count in added.items()}
-    return Diff(added, [record.path for record in records], keel_config.rules_paths(repo_dir, base, head, config))
+    rules = keel_config.rules_change(repo_dir, base, head, config)
+    return Diff(added, [record.path for record in records], rules.rules, rules.unproven)
 
 
 def parse_args(argv):

@@ -1,10 +1,11 @@
 """Load and validate a project's .claude/keel.toml, match paths against its globs, and find rules paths.
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
-ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, read_blobs, tree_links, follow, fold_links, names_of, landings, rules_among, ChangeError).
+ConfigError, and rules_paths() and rules_change() with the git helpers they are built from (commit_hash,
+squash_tree, diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, names_of, landings,
+rules_among, ChangeError, LinkEscapeError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
-library only. Python 3.13 or later (PurePosixPath.full_match with case_sensitive) and git 2.40 or
+library only. Python 3.13 or later (PurePosixPath.full_match) and git 2.40 or
 later (--attr-source).
 """
 
@@ -13,6 +14,7 @@ import math
 import re
 import subprocess
 import tomllib
+import unicodedata
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -160,24 +162,38 @@ def load(project_dir):
     return load_file(Path(project_dir) / ".claude" / "keel.toml")
 
 
-def matches(path, patterns):
-    """Tell whether the POSIX path matches any glob, ignoring letter case; ** matches any depth.
+def fold(name):
+    """Return name in the one form Keel compares names in: Unicode NFC, then casefolded.
 
-    A pattern ending in / names a folder and everything below it. Case is ignored because a
-    checkout on macOS or Windows reads CLAUDE.md and claude.md as one file. O(G x len(path)) time
+    A checkout on macOS or Windows reads CLAUDE.md and claude.md as one file, and macOS also reads
+    straße and STRASSE, or an accent written as one character or as two, as one file.
+    """
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def matches(path, patterns):
+    """Tell whether the POSIX path matches any glob, comparing folded names; ** matches any depth.
+
+    A pattern ending in / names a folder and everything below it. Path and pattern are compared
+    through fold, so every spelling a checkout reads as one file matches. O(G x len(path)) time
     for G globs.
     """
     if isinstance(patterns, str):
         raise TypeError("patterns must be a list of globs, not one string")
-    posix = PurePosixPath(path)
-    return any(
-        posix.full_match(pattern + "**" if pattern.endswith("/") else pattern, case_sensitive=False)
-        for pattern in patterns
-    )
+    posix = PurePosixPath(fold(path))
+    return any(posix.full_match(fold(pattern + "**" if pattern.endswith("/") else pattern)) for pattern in patterns)
 
 
 class ChangeError(Exception):
     """A revision, a merge, or a git command that cannot be used to judge a change; one line."""
+
+
+class LinkEscapeError(ChangeError):
+    """A symbolic link whose target holds a NUL byte, is absolute, or climbs above the repository.
+
+    What such a link reads depends on the checkout, not on the repository, so no check can prove
+    which files it reads.
+    """
 
 
 class Record(NamedTuple):
@@ -310,12 +326,14 @@ def tree_links(repo_dir, tree):
 def follow(path, links):
     """Return the set of places path may land once the links of links on the way are followed.
 
-    links is {casefolded link path: [targets]}, as fold_links gives. Each folder of the name is
-    read both as a plain folder and through every link whose path equals it ignoring case: git and
-    a Linux checkout read the exact path, a checkout that ignores case may read any of them, and
-    every place reached counts, so no landing is lost. A way that leaves the repository, is
-    absolute, or passes more than MAX_HOPS links reads nothing and adds no place. Raise ChangeError
-    past MAX_NAMES places, MAX_SEGMENTS segments in one step, or MAX_HOPS x MAX_NAMES steps.
+    links is {folded link path: [targets]}, as fold_links gives. Each folder of the name is read
+    both as a plain folder and through every link whose path equals it once folded: git and a
+    Linux checkout read the exact path, a checkout that folds names may read any of them, and
+    every place reached counts, so no landing is lost. A way that passes more than MAX_HOPS links
+    reads nothing and adds no place. Raise LinkEscapeError when any way meets a target that holds
+    a NUL byte or is absolute, or climbs with .. above the repository, even if it would come back
+    in. Raise ChangeError past MAX_NAMES places, MAX_SEGMENTS segments in one step, or
+    MAX_HOPS x MAX_NAMES steps.
     O(MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) time and space.
     """
     places, seen, todo = set(), set(), [((), tuple(path.split("/")), 0)]
@@ -339,22 +357,25 @@ def follow(path, links):
             todo.append((done, rest, hops))
             continue
         if part == "..":
-            if done:
-                todo.append((done[:-1], rest, hops))
+            if not done:
+                raise LinkEscapeError(f"{path} climbs above the repository through symbolic links")
+            todo.append((done[:-1], rest, hops))
             continue
         todo.append(((*done, part), rest, hops))
         if hops < MAX_HOPS:
-            for target in links.get("/".join([*done, part]).casefold(), ()):
-                if target and not target.startswith("/"):
+            for target in links.get(fold("/".join([*done, part])), ()):
+                if "\0" in target or target.startswith("/"):
+                    raise LinkEscapeError(f"{path} reaches a symbolic link target that is absolute or holds a NUL byte")
+                if target:
                     todo.append((done, tuple(target.split("/")) + rest, hops + 1))
     return places
 
 
 def fold_links(links):
-    """Return {casefolded link path: [targets]} for links ({path: target}), so no link is lost."""
+    """Return {folded link path: [targets]} for links ({path: target}), so no link is lost."""
     folded = {}
     for path, target in links.items():
-        folded.setdefault(path.casefold(), []).append(target)
+        folded.setdefault(fold(path), []).append(target)
     return folded
 
 
@@ -362,7 +383,8 @@ def names_of(path, landings):
     """Return every name that reads path through the links of one tree, path included.
 
     landings is [(link path, where it lands)]. A name below a link's landing is also read below the
-    link. Raise ChangeError past MAX_NAMES names, as a link to its own folder gives endless names.
+    link: the alias is the link followed by the name's segments below the landing. Raise
+    ChangeError past MAX_NAMES names, as a link to its own folder gives endless names.
     O(MAX_NAMES x L x len(path)) time for L links.
     """
     names, todo = {path}, [path]
@@ -370,7 +392,8 @@ def names_of(path, landings):
         name = todo.pop()
         for link, landing in landings:
             if is_under(name, landing):
-                alias = link + name[len(landing) :] if landing else f"{link}/{name}"
+                depth = len(landing.split("/")) if landing else 0
+                alias = "/".join([link, *name.split("/")[depth:]])
                 if alias not in names:
                     if len(names) == MAX_NAMES:
                         raise ChangeError(f"more than {MAX_NAMES} names read {path} through symbolic links, as a link to its own folder gives")
@@ -380,9 +403,9 @@ def names_of(path, landings):
 
 
 def is_under(path, target):
-    """Tell whether path is target or lies below it, ignoring letter case; "" covers every path."""
-    folded, under = path.casefold(), target.casefold()
-    return not under or folded == under or folded.startswith(under + "/")
+    """Tell whether path is target or lies below it, comparing folded segments; "" covers every path."""
+    under = [fold(part) for part in target.split("/")] if target else []
+    return [fold(part) for part in path.split("/")[: len(under)]] == under
 
 
 def rules_globs(config):
@@ -391,21 +414,29 @@ def rules_globs(config):
 
 
 def landings(repo_dir, tree):
-    """Return [(link path, a place it lands)] for each place follow gives for each link of tree.
+    """Return ([(link path, a place it lands)], [link paths follow cannot prove]) for the links of tree.
 
-    A link with no place inside the repository is left out; one with several places gives a pair
-    for each. Raise ChangeError when follow does.
+    Each place follow gives for each link is one pair; a link with no place inside the repository
+    is left out, and one with several places gives a pair for each. A link for which follow raises
+    LinkEscapeError gives no pair and is listed instead. Raise ChangeError when follow does
+    otherwise.
     """
     links = tree_links(repo_dir, tree)
     folded = fold_links(links)
-    return [(path, landing) for path in sorted(links) for landing in sorted(follow(path, folded))]
+    pairs, unproven = [], []
+    for path in sorted(links):
+        try:
+            pairs += [(path, landing) for landing in sorted(follow(path, folded))]
+        except LinkEscapeError:
+            unproven.append(path)
+    return pairs, unproven
 
 
 def rules_among(records, config, link_sets=()):
     """Return the paths of records that are rules paths, in record order.
 
     A path is a rules path when either side of its record is a symbolic link or a submodule, or
-    when any name that reads it matches rules_globs(config), ignoring case. The names are the path
+    when any name that reads it matches rules_globs(config), compared through fold. The names are the path
     itself and, for each [(link path, where it lands)] of link_sets, every name names_of gives.
     Raise ChangeError when names_of does. O(P x S x MAX_NAMES x (G + L) x len(path)) time for P
     records, S link sets, G globs, and L links, O(P + MAX_NAMES) space.
@@ -421,25 +452,34 @@ def rules_among(records, config, link_sets=()):
     return [record.path for record in records if is_rules(record)]
 
 
-def rules_paths(repo_dir, base, head, config):
-    """Return the changed paths that are rules paths when head is squash merged into base.
+class RulesChange(NamedTuple):
+    """The changed paths, the rules paths among them, and the links that leave rules unproven."""
 
-    This is Keel's one answer to which changed paths are rules paths. base and head are git
-    revisions in repo_dir; one that starts with - is refused. The change is judged on the tree
-    `git merge-tree --write-tree` lands, not on base...head, so a branch with more than one merge
-    base cannot hide a rules change, and a rename on the base side into a rules path counts.
-    A changed path also counts when it is read under a rules path through the symbolic links of
-    base, head, or the landed tree: each link is followed to its end through every further link,
-    on any folder of the name, and a link that lands on a folder reads everything below it. Each
-    folder of the name is read as a plain folder and through every link equal to it ignoring case,
-    so a name that differs only by case never hides a landing. So a
-    rules file's content never changes beside code, whether the link is the file, its folder, a
-    folder above it, or a chain. A link that is absolute, leaves the repository, or passes more
-    than MAX_HOPS links reads nothing here and is ignored. Raises ChangeError on an unsafe
-    revision, a conflict, unrelated histories, a git failure, or a path read under more than
-    MAX_NAMES names, as a link to its own folder gives, or a link that lands in more than MAX_NAMES
-    places, holds more than MAX_SEGMENTS segments while it is resolved, or takes more than
-    MAX_HOPS x MAX_NAMES steps to resolve.
+    changed: list
+    rules: list
+    unproven: list
+
+
+def rules_change(repo_dir, base, head, config):
+    """Return the RulesChange of squash merging head into base.
+
+    base and head are git revisions in repo_dir; one that starts with - is refused. The change is
+    judged on the tree `git merge-tree --write-tree` lands, not on base...head, so a branch with
+    more than one merge base cannot hide a rules change, and a rename on the base side into a
+    rules path counts. A changed path also counts as a rules path when it is read under one
+    through the symbolic links of base, head, or the landed tree: each link is followed to its end
+    through every further link, on any folder of the name, and a link that lands on a folder reads
+    everything below it. Names are compared through fold, so a spelling a checkout reads as the
+    same file never hides a landing. So a rules file's content never changes beside code, whether
+    the link is the file, its folder, a folder above it, or a chain. A link that passes more than
+    MAX_HOPS links reads nothing and is ignored. A link whose target holds a NUL byte, is
+    absolute, or climbs above the repository on any way reads what the checkout holds, so it is
+    listed in unproven, sorted, once: while unproven is not empty, no changed path is proven
+    outside the rules paths. Raises ChangeError on an unsafe revision, a conflict, unrelated
+    histories, a git failure, or a path read under more than MAX_NAMES names, as a link to its
+    own folder gives, or a link that lands in more than MAX_NAMES places, holds more than
+    MAX_SEGMENTS segments while it is resolved, or takes more than MAX_HOPS x MAX_NAMES steps to
+    resolve.
 
     Time: one git rev-parse per revision, one git merge-tree (proportional to the trees changed on
     either side), one git ls-tree and one cat-file of the link blobs per tree (O(N) for N tree
@@ -448,5 +488,19 @@ def rules_paths(repo_dir, base, head, config):
     """
     base_hash, head_hash = commit_hash(repo_dir, base), commit_hash(repo_dir, head)
     tree = squash_tree(repo_dir, base_hash, head_hash)
-    link_sets = [landings(repo_dir, side) for side in (base_hash, head_hash, tree)]
-    return rules_among(parse_raw(diff(repo_dir, base_hash, tree, "--raw")), config, link_sets)
+    sides = [landings(repo_dir, side) for side in (base_hash, head_hash, tree)]
+    records = parse_raw(diff(repo_dir, base_hash, tree, "--raw"))
+    rules = rules_among(records, config, [pairs for pairs, _ in sides])
+    unproven = sorted({path for _, paths in sides for path in paths})
+    return RulesChange([record.path for record in records], rules, unproven)
+
+
+def rules_paths(repo_dir, base, head, config):
+    """Return the changed paths that are rules paths when head is squash merged into base.
+
+    This is Keel's one answer to which changed paths are rules paths, as rules_change judges them.
+    While a link leaves the rules unproven, every changed path is returned, since any of them may
+    be read under a rules path. Raises ChangeError as rules_change does.
+    """
+    change = rules_change(repo_dir, base, head, config)
+    return change.changed if change.unproven else change.rules

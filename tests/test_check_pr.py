@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -769,11 +770,57 @@ class RulesBypassTest(TempDirCase):
         repo, base = self.linked_repo("docs/skills", "../tools")
         self.assertEqual(self.rules_line(repo, base, self.edit_beside_code(repo)), "PASS rules-alone")
 
-    def test_target_leaving_the_repository_is_ignored(self):
-        for target in ("../../tools", "/etc/tools"):
+    def test_link_that_cannot_be_proven_fails_beside_code_naming_the_link(self):
+        for target in ("../../tools", "/etc/tools", "../../repo/tools", "tools\0junk"):
             with self.subTest(target=target):
-                repo, base = self.linked_repo(f".claude/out{len(target)}", target)
-                self.assertEqual(self.rules_line(repo, base, self.edit_beside_code(repo)), "PASS rules-alone")
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                link = "docs/out"
+                repo, base = self.linked_repo(link, target)
+                self.assertEqual(
+                    self.rules_line(repo, base, self.edit_beside_code(repo)),
+                    f"FAIL rules-alone: cannot prove the rules paths untouched: symbolic links [{link}] leave the repository or hold a NUL byte",
+                )
+
+    def test_link_that_cannot_be_proven_in_the_head_fails_beside_code(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["rules/**"]), {"src/x.md": "x\n", "src/a.rs": "a\n"})
+        repo.link("rules", "../repo/src")
+        repo.put("src/a.rs", "a\nb\n")
+        self.assertEqual(
+            self.rules_line(repo, base, repo.commit("head")),
+            "FAIL rules-alone: cannot prove the rules paths untouched: symbolic links [rules] leave the repository or hold a NUL byte",
+        )
+
+    def test_link_that_cannot_be_proven_passes_a_single_path(self):
+        repo, base = self.linked_repo("docs/out", "../../tools")
+        repo.put("src/a.rs", "a\nb\n")
+        self.assertEqual(self.rules_line(repo, base, repo.commit("code alone")), "PASS rules-alone")
+        repo.start(base)
+        repo.drop("docs/out")
+        self.assertEqual(self.rules_line(repo, base, repo.commit("link removed")), "PASS rules-alone")
+
+    def test_link_that_cannot_be_proven_passes_rules_paths_alone(self):
+        repo, base = self.linked_repo("docs/out", "../../tools", rules=[".claude/"])
+        repo.put(".claude/a.md", "a\n")
+        repo.put(".claude/b.md", "b\n")
+        self.assertEqual(self.rules_line(repo, base, repo.commit("rules alone")), "PASS rules-alone")
+
+    def test_landing_in_another_normal_form_is_rules(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md"]), {"docs/rul\u00e9s.md": "x\n", "src/a.rs": "a\n"})
+        repo.link("CLAUDE.md", "docs/rule\u0301s.md")
+        base = repo.commit("link")
+        self.assertEqual(
+            self.rules_line(repo, base, self.edit_beside_code(repo, "docs/rul\u00e9s.md")),
+            "FAIL rules-alone: changed rules paths [docs/rul\u00e9s.md] together with other paths [src/a.rs]",
+        )
+
+    def test_landing_whose_folded_length_differs_is_rules(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["rules/**"]), {"straße/x": "x\n", "src/a.rs": "a\n"})
+        repo.link("rules", "STRASSE")
+        base = repo.commit("link")
+        self.assertEqual(
+            self.rules_line(repo, base, self.edit_beside_code(repo, "straße/x")),
+            "FAIL rules-alone: changed rules paths [straße/x] together with other paths [src/a.rs]",
+        )
 
     def test_link_that_is_the_rules_folder_makes_its_target_rules(self):
         for rule in ("docs/decisions/", "docs/decisions/**"):
