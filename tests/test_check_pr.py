@@ -792,6 +792,50 @@ class RulesBypassTest(TempDirCase):
                 self.assertEqual((code, out), (2, ""))
                 self.assertEqual(err, f"input error: CLAUDE.md {reason}, so what it reads cannot be judged\n")
 
+    def test_pull_request_that_removes_a_link_whose_reading_depends_on_the_checkout_is_a_rules_change(self):
+        for number, target in enumerate(("../../tools", "../repo0/tools/x.md", "/etc/tools", "tools\0junk")):
+            with self.subTest(target=target):
+                repo, _ = base_repo(self.tmp / f"repo{number}", config_toml(rules=["CLAUDE.md"]), {"tools/x.md": "x\n", "src/a.rs": "a\n"})
+                repo.link("CLAUDE.md", target)
+                base = repo.commit("link")
+                repo.drop("CLAUDE.md")
+                self.assertEqual(self.rules_line(repo, base, repo.commit("remove")), "PASS rules-alone")
+                repo.start(base)
+                repo.link("CLAUDE.md", "tools/x.md")
+                self.assertEqual(self.rules_line(repo, base, repo.commit("make relative")), "PASS rules-alone")
+                repo.start(base)
+                repo.drop("CLAUDE.md")
+                self.assertEqual(
+                    self.rules_line(repo, base, self.edit_beside_code(repo)),
+                    "FAIL rules-alone: changed rules paths [CLAUDE.md] together with other paths [src/a.rs, tools/x.md]",
+                )
+
+    def test_base_link_that_passes_a_removed_absolute_link_is_still_judged(self):
+        repo, _ = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md"]), {"src/a.rs": "a\n"})
+        repo.link("etc", "/etc")
+        repo.link("CLAUDE.md", "etc/rules.md")
+        base = repo.commit("links")
+        repo.drop("etc")
+        self.assertEqual(self.rules_line(repo, base, repo.commit("remove")), "PASS rules-alone")
+
+    def test_absolute_link_still_present_stops_the_check(self):
+        repo, _ = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md"]), {"src/a.rs": "a\n"})
+        repo.link("bin/python", "/usr/bin/python3")
+        base = repo.commit("link")
+        code, out, err = self.check(repo, base, self.edit_beside_code(repo, "src/b.rs"))
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, "input error: bin/python reaches a symbolic link target that is absolute or holds a NUL byte, so what it reads cannot be judged\n")
+
+    def test_absolute_link_the_base_branch_added_since_the_head_branched_stops_the_check(self):
+        repo, fork = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md"]), {"src/a.rs": "a\n"})
+        head = self.edit_beside_code(repo, "src/b.rs")
+        repo.start(fork)
+        repo.link("bin/python", "/usr/bin/python3")
+        base = repo.commit("link")
+        code, out, err = self.check(repo, base, head)
+        self.assertEqual((code, out), (2, ""))
+        self.assertRegex(err, r"^input error: bin/python reaches a symbolic link target that is absolute")
+
     def test_link_in_the_head_whose_reading_depends_on_the_checkout_stops_the_check(self):
         repo, base = base_repo(self.tmp / "repo", config_toml(rules=["rules/**"]), {"src/x.md": "x\n", "src/a.rs": "a\n"})
         repo.link("rules", "../repo/src")

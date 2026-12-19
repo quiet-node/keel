@@ -2,7 +2,8 @@
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
 ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, names_of, landings, rules_among, ChangeError).
+diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, names_of, landings, rules_among, ChangeError,
+CheckoutError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
 library only. Python 3.13 or later (PurePosixPath.full_match) and git 2.40 or
 later (--attr-source).
@@ -203,6 +204,14 @@ class ChangeError(Exception):
     """A revision, a merge, or a git command that cannot be used to judge a change; one line."""
 
 
+class CheckoutError(ChangeError):
+    """A symbolic link whose reading depends on where the checkout lies, so no landing can be proven.
+
+    A type of its own so rules_paths can leave such a link of the base out while every other
+    ChangeError, such as a limit passed, still stops the check.
+    """
+
+
 class Record(NamedTuple):
     """One record of `git diff --raw`: the file mode before and after, and the path."""
 
@@ -337,10 +346,10 @@ def follow(path, links):
     read both as a plain folder and through every link whose path equals it once folded: git and
     a Linux checkout read the exact path, a checkout that ignores case may read any of them, and
     every place reached counts, so no landing is lost. A way that passes more than MAX_HOPS links
-    reads nothing and adds no place. Raise ChangeError when any way meets a target that is absolute
+    reads nothing and adds no place. Raise CheckoutError when any way meets a target that is absolute
     or holds a NUL byte, or climbs with .. above the repository, even to come back in: what such a
     way reads depends on where the checkout lies (git checks out a target only up to its NUL), so
-    no landing can be proven. Raise ChangeError also past MAX_NAMES places, MAX_SEGMENTS segments
+    no landing can be proven. Raise ChangeError past MAX_NAMES places, MAX_SEGMENTS segments
     in one step, or MAX_HOPS x MAX_NAMES steps.
     O(MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) time and space.
     """
@@ -366,14 +375,14 @@ def follow(path, links):
             continue
         if part == "..":
             if not done:
-                raise ChangeError(f"{path} climbs above the repository, so what it reads cannot be judged")
+                raise CheckoutError(f"{path} climbs above the repository, so what it reads cannot be judged")
             todo.append((done[:-1], rest, hops))
             continue
         todo.append(((*done, part), rest, hops))
         if hops < MAX_HOPS:
             for target in links.get(fold("/".join([*done, part])), ()):
                 if target.startswith("/") or "\0" in target:
-                    raise ChangeError(f"{path} reaches a symbolic link target that is absolute or holds a NUL byte, so what it reads cannot be judged")
+                    raise CheckoutError(f"{path} reaches a symbolic link target that is absolute or holds a NUL byte, so what it reads cannot be judged")
                 if target:
                     todo.append((done, tuple(target.split("/")) + rest, hops + 1))
     return places
@@ -426,15 +435,25 @@ def rules_globs(config):
     return [*ALWAYS_RULES, *config.get("paths", {}).get("rules", [])]
 
 
-def landings(repo_dir, tree):
+def landings(repo_dir, tree, skip_checkout=False):
     """Return [(link path, a place it lands)] for each place follow gives for each link of tree.
 
-    A link with several places gives a pair for each. Raise ChangeError when follow does, as on a
-    link whose reading depends on where the checkout lies.
+    A link with several places gives a pair for each. Raise ChangeError when follow does, except
+    that with skip_checkout a link follow raises CheckoutError on is left out: rules_paths asks
+    that for the base only, as rules_paths explains.
     """
     links = tree_links(repo_dir, tree)
     folded = fold_links(links)
-    return [(path, landing) for path in sorted(links) for landing in sorted(follow(path, folded))]
+    pairs = []
+    for path in sorted(links):
+        try:
+            places = follow(path, folded)
+        except CheckoutError:
+            if not skip_checkout:
+                raise
+            continue
+        pairs += [(path, landing) for landing in sorted(places)]
+    return pairs
 
 
 def rules_among(records, config, link_sets=()):
@@ -471,9 +490,15 @@ def rules_paths(repo_dir, base, head, config):
     so a spelling a checkout reads as the same name never hides a landing. So a
     rules file's content never changes beside code, whether the link is the file, its folder, a
     folder above it, or a chain. A link that passes more than MAX_HOPS links reads nothing here
-    and is ignored. Raises ChangeError on an unsafe revision, a conflict, unrelated histories, a
-    git failure, a link on any of the three trees whose target is absolute or holds a NUL byte or
-    that climbs above the repository, as what it reads depends on the checkout, or a path read under more than
+    and is ignored. A link whose target is absolute or holds a NUL byte, or that climbs above the
+    repository, reads whatever the checkout holds: on the head or the landed tree it stops the
+    check, but on the base it is left out with every link that passes it. Leaving it out never hides
+    a rules change: the same links on the base and the landed tree would stop the check there too,
+    so they differ, and a link added, removed, or retargeted is itself a changed rules path, beside
+    which fewer base names can only leave more paths that are not rules. So the pull request that
+    removes such a link passes as a rules change. Raises ChangeError on an unsafe revision, a
+    conflict, unrelated histories, a git failure, a link of the head or the landed tree whose
+    reading depends on the checkout, or a path read under more than
     MAX_NAMES names, as a link to its own folder gives, or a link that lands in more than MAX_NAMES
     places, holds more than MAX_SEGMENTS segments while it is resolved, or takes more than
     MAX_HOPS x MAX_NAMES steps to resolve.
@@ -485,5 +510,5 @@ def rules_paths(repo_dir, base, head, config):
     """
     base_hash, head_hash = commit_hash(repo_dir, base), commit_hash(repo_dir, head)
     tree = squash_tree(repo_dir, base_hash, head_hash)
-    link_sets = [landings(repo_dir, side) for side in (base_hash, head_hash, tree)]
+    link_sets = [landings(repo_dir, base_hash, skip_checkout=True), landings(repo_dir, head_hash), landings(repo_dir, tree)]
     return rules_among(parse_raw(diff(repo_dir, base_hash, tree, "--raw")), config, link_sets)
