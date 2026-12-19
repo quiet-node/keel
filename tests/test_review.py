@@ -322,6 +322,13 @@ class PlanReviews(ReviewCase):
         plan = self.plan(pull_request(self.head, [legacy]), reviews=[review_of(2, second, time="2026-12-19T10:00:00Z")])
         self.assertEqual((plan["round"], plan["since"]), (3, second))
 
+    def test_a_review_older_than_a_legacy_comment_counts_first(self):
+        first, second = self.head, self.new_head("a = 3\n")
+        self.new_head("a = 4\n")
+        legacy = {**marker(2, second), "createdAt": "2026-12-19T11:00:00Z"}
+        plan = self.plan(pull_request(self.head, [legacy]), reviews=[review_of(1, first, time="2026-12-19T10:00:00Z")])
+        self.assertEqual((plan["round"], plan["since"]), (3, second))
+
     def test_legacy_round_counts_but_carries_no_problems(self):
         first = self.head
         self.new_head("a = 3\n")
@@ -351,6 +358,15 @@ class PlanReviews(ReviewCase):
              "proof": "`x` fails at head.", "comment": None, "thread": None},
         ])
         self.assertEqual(plan["next_number"], 3)
+
+    def test_a_line_comment_with_crlf_line_endings_reads_back(self):
+        first = self.head
+        self.new_head("a = 3\n")
+        body = line_comment("R1-C1").replace("\n", "\r\n")
+        plan = self.plan(reviews=[review_of(1, first, rest=found_table(found_row(1, "R1-C1")), id_=101)],
+                         threads=[thread(body, 101, comment_id="9001", node="PRRT_a")])
+        self.assertEqual([(item["thread"], item["comment"], item["proof"]) for item in plan["prior_defects"]],
+                         [("PRRT_a", "9001", FENCED)])
 
     def test_a_folded_summary_only_row_reads_back(self):
         first = self.head
@@ -481,6 +497,10 @@ class PlanAnchors(ReviewCase):
         self.repo.git("mv", "big.py", "moved.py")
         self.head = self.repo.commit({"moved.py": "".join(f"line {k}\n" for k in range(19)) + "changed\n"})
         self.assertEqual(self.plan()["anchors"], {"moved.py": [[17, 20]]})
+
+    def test_a_path_with_a_space_anchors_under_its_own_name(self):
+        self.head = self.repo.commit({"src/a b.py": "x\n"})
+        self.assertEqual(self.plan()["anchors"], {"src/acme.py": [[1, 1]], "src/a b.py": [[1, 1]]})
 
     def test_round_3_anchors_on_the_whole_pull_request(self):
         first, second = self.head, self.new_head("a = 3\nz = 1\n")
