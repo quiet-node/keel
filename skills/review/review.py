@@ -139,11 +139,14 @@ def current_series(markers, head):
 
 
 def ticket_of(body):
-    """Return the one ticket number the body references, as ticket_sections reads it; else ReviewError(2)."""
-    refs = ticket_sections.ticket_numbers(body)
+    """Return the one ticket of this repository the body references; else ReviewError(2)."""
+    refs = ticket_sections.ticket_refs(body)
     if len(refs) != 1:
         raise ReviewError(2, f"the pull request body names {len(refs)} tickets; it must name exactly one")
-    return refs[0]
+    repository, number = refs[0]
+    if repository is not None:
+        raise ReviewError(2, f"#{number} names the repository '{repository}': Keel reviews a ticket of this repository")
+    return number
 
 
 def check_pr(pr):

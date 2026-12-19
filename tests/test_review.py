@@ -214,6 +214,11 @@ class PlanRefusals(ReviewCase):
         self.assertIn("2 tickets", self.assertStops(2, review.ticket_of, "Part of #5, closes acme/app#9"))
         self.assertFalse(hasattr(review, "TICKET_REF"))
 
+    def test_ticket_of_another_repository_stops(self):
+        for body in ("Closes acme/other#9", "Fixes https://github.com/acme/other/issues/9"):
+            with self.subTest(body=body):
+                self.assertIn("acme/other", self.assertStops(2, review.ticket_of, body))
+
     def test_body_without_ticket_stops(self):
         for body in ("No ticket.", "Closes #1 and Closes #2"):
             with self.subTest(body=body):
