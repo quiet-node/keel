@@ -32,7 +32,7 @@ Example: on `feat/12-export-csv`, Keel commits `feat: export notes to CSV` with 
 
 ### `/keel:setup`
 
-Turns on the pull request check in the current repository through `gh`, so nobody visits a GitHub settings page by hand. Run it once, from the root of the project's checkout, as an admin of the repository. It prints one line per step (`PASS` when already set, `DONE` when set now), and running it again changes nothing already set. See Install for the steps.
+Turns on the pull request check in the current repository through `gh`, so nobody visits a GitHub settings page by hand. Run it once, from the root of the project's checkout, as an admin of the repository. It prints one line per step (`PASS` when already set, `DONE` when set now, `ASK` when it waits for your word, `TODO` when it waits for you to act, `FAIL` when a step is refused or fails), and running it again changes nothing already set. See Install for the steps.
 
 Example: in `acme/notes`, `/keel:setup` allows `pull_request_target` for the caller, opens a pull request that adds `.github/workflows/keel-pr-check.yml`, and asks once whether to merge it. On yes, it merges, requires the check `pr-check / check` on the default branch, and makes every merge wait until each review conversation, Keel's review threads included, is resolved.
 

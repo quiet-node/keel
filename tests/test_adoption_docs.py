@@ -88,7 +88,7 @@ class AdoptionDocsTest(unittest.TestCase):
 
     def test_readme_has_no_unsettled_markers(self):
         self.assertNotIn("CHECK", README)
-        self.assertNotIn("TODO", README)
+        self.assertNotRegex(README, r"(?<!`)TODO(?!`)")
         self.assertNotRegex(README, "[\u2013\u2014]")
 
     def test_no_tracked_file_names_another_project(self):
