@@ -129,6 +129,9 @@ class BodyTest(FileCase):
                 self.assertEqual(code, 1)
                 self.assertTrue(out.startswith(f"unknown type '{text}'"), out)
 
+    def test_body_starting_with_a_byte_order_mark_passes(self):
+        self.assertEqual(self.check("\ufeff" + make_body("chore")), (0, ""))
+
     def test_one_complete_fixture_per_type(self):
         for ticket_type in TYPES:
             with self.subTest(type=ticket_type):

@@ -30,8 +30,8 @@ class SkillTest(unittest.TestCase):
             "when no pull request exists for the branch, the default branch",
             "gh repo view --json defaultBranchRef --jq .defaultBranchRef.name",
             "git fetch origin <base>",
-            "git show origin/<base>:.claude/keel.toml",
-            "check_commit_title.py",
+            "git show origin/<base>:.claude/keel.toml > <cfg>/.claude/keel.toml",
+            'check_commit_title.py" --project-dir <cfg> --title "<title>"',
             'git commit -s -m "<title>"',
             "exactly one `-m`",
             "Never push",
@@ -43,7 +43,7 @@ class SkillTest(unittest.TestCase):
         self.assertNotIn("tickets.types", self.text)
         self.assertNotIn("config on the default branch", self.text)
         self.assertNotIn("origin/$(", self.text)
-        self.assertEqual(self.text.count("keel.toml"), 1, "the config is read once, for branches.grandfathered")
+        self.assertEqual(self.text.count("git show"), 1, "the base config is read once, for branches.grandfathered and the scopes")
         self.assertEqual(self.text.count("git commit"), 1)
         self.assertNotIn("git push", self.text.replace("Never push", ""))
 

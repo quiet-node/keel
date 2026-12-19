@@ -10,6 +10,7 @@ import argparse
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,10 +24,22 @@ SIGNOFF_PATTERN = re.compile(r"^Signed-off-by: \S.* <[^<>\s]+@[^<>\s]+>$")
 
 
 def check_title(title, scopes, squash):
-    """Return a list of error strings for `title`; empty when the title is valid."""
+    """Return a list of error strings for `title`; empty when the title is valid.
+
+    A control character or a Unicode line or paragraph separator is refused: git, a terminal, or
+    GitHub may break the line there or act on it, so the title would not be the one line it seems.
+    That error names each such character by code point, never as the raw character.
+    """
     if "\n" in title or "\r" in title:
         return ["title error: the title must be one line"]
     errors = []
+    controls = dict.fromkeys(
+        f"U+{ord(char):04X}" for char in title if unicodedata.category(char) in ("Cc", "Zl", "Zp")
+    )
+    if controls:
+        errors.append(
+            f"title error: the title must not contain control characters or line separators: {', '.join(controls)}"
+        )
     if any(char in title for char in '`$"\\'):
         errors.append('title error: the title must not contain ` $ " or \\: the shell would change it')
     if title != title.strip():

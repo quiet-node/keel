@@ -85,6 +85,11 @@ class TitleTest(CliCase):
     def test_space_required_after_colon(self):
         self.assert_fails(self.title("feat:x"), "a space is required after the colon")
 
+    def test_one_space_after_colon_required(self):
+        for title in ("feat:  x", "feat: \tx"):
+            with self.subTest(title=title):
+                self.assert_fails(self.title(title), "use exactly one space after the colon")
+
     def test_empty_description_rejected(self):
         self.assert_fails(self.title("feat: "), "the description is empty")
 
@@ -96,6 +101,25 @@ class TitleTest(CliCase):
 
     def test_multiline_title_rejected(self):
         self.assert_fails(self.title("feat: x\nmore"), "the title must be one line")
+
+    def test_control_characters_and_line_separators_rejected(self):
+        for char, name in [
+            ("\t", "U+0009"),
+            ("\x0b", "U+000B"),
+            ("\x0c", "U+000C"),
+            ("\x1b", "U+001B"),
+            ("\x7f", "U+007F"),
+            ("\x85", "U+0085"),
+            ("\u2028", "U+2028"),
+            ("\u2029", "U+2029"),
+        ]:
+            with self.subTest(char=name):
+                code, _, err = self.title(f"feat: a{char}b")
+                self.assertEqual(code, 1, err)
+                self.assertIn(
+                    f"title error: the title must not contain control characters or line separators: {name}", err
+                )
+                self.assertNotIn(char, err)
 
     def test_shell_special_characters_rejected(self):
         for char in ("`", "$", '"', "\\"):
@@ -216,6 +240,11 @@ class MessageTest(CliCase):
                     self.message(f"fix: x\n\n{trailer}\n"),
                     "message error: Signed-off-by must have the form 'Name <email>'",
                 )
+
+    def test_blank_line_must_follow_title(self):
+        self.assert_fails(
+            self.message(f"fix: x\n{self.SIGNOFF}\n"), "message error: a blank line must follow the title"
+        )
 
     def test_duplicate_identity_rejected(self):
         self.assert_fails(

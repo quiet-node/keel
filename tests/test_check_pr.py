@@ -368,6 +368,14 @@ class BranchTest(unittest.TestCase):
     def test_ticket_type_is_read_from_its_type_section(self):
         self.assertIn("PASS branch", lines(issue=ticket(body="## Goal\n\nx\n\n## Type\n\nfix (bug)\n")))
 
+    def test_ticket_type_skips_html_comments_as_the_ticket_checker_does(self):
+        body = "## Type\n<!-- one of: feat, fix -->\nchore\n"
+        self.assertEqual(ticket_sections.missing_sections(body + "".join(f"## {n}\nx\n" for n in ticket_sections.COMMON[1:])), [])
+        self.assertIn("PASS branch", lines(branch="chore/184-x", title="chore: x", issue=ticket(body=body)))
+
+    def test_ticket_type_is_read_after_a_byte_order_mark(self):
+        self.assertIn("PASS branch", lines(issue=ticket(body="\ufeff## Type\n\nfix\n")))
+
     def test_ticket_type_ignores_letter_case_as_the_ticket_checker_does(self):
         self.assertIn("PASS branch", lines(issue=ticket(body="## Type\n\nFix\n")))
 
