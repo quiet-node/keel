@@ -6,73 +6,78 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
+import check_commit_title  # noqa: E402
 import ticket_sections  # noqa: E402
 
-TYPES = ["feature", "bug", "docs", "tidy-up", "rules", "test", "perf"]
-CONFIG = {"tickets": {"types": {name: "x" for name in TYPES}}}
-
-COMMON = [
-    "Type",
-    "Goal",
-    "Why",
-    "Acceptance criteria",
-    "Must not break",
-    "Test first",
-    "Out of scope",
-    "Size estimate",
-]
+COMMON = ["Type", "Goal", "Why", "Acceptance criteria", "Out of scope", "Size estimate"]
 
 EXTRA = {
-    "bug": ["Steps to reproduce", "Expected", "Actual"],
-    "feature": ["Who uses it", "Usage example"],
+    "feat": ["Who uses it", "Usage example"],
+    "fix": ["Steps to reproduce", "Expected", "Actual"],
     "docs": ["Which document", "Reader outcome"],
-    "tidy-up": ["Behavior unchanged"],
-    "rules": [],
+    "refactor": ["Behavior unchanged"],
     "test": ["Pinned behavior"],
     "perf": ["Benchmark", "Before and after"],
+    "chore": [],
 }
 
 
 class TableTest(unittest.TestCase):
+    def test_six_common_sections(self):
+        self.assertEqual(list(ticket_sections.COMMON), COMMON)
+
     def test_every_type_has_the_common_sections(self):
-        for name in TYPES:
+        for name in EXTRA:
             with self.subTest(type=name):
-                got = ticket_sections.required_sections(name, CONFIG)
+                got = ticket_sections.required_sections(name)
                 self.assertEqual(got[: len(COMMON)], COMMON)
 
     def test_extra_sections_per_type(self):
         for name, extra in EXTRA.items():
             with self.subTest(type=name):
-                got = ticket_sections.required_sections(name, CONFIG)
+                got = ticket_sections.required_sections(name)
                 self.assertEqual(got[len(COMMON) :], extra)
 
+    def test_types_are_the_keys_of_the_table_in_order(self):
+        self.assertEqual(ticket_sections.TYPES, tuple(ticket_sections.EXTRA))
+        self.assertEqual(list(ticket_sections.TYPES), list(EXTRA))
+
+    def test_types_are_the_one_list_of_check_commit_title(self):
+        self.assertIs(ticket_sections.TYPES, check_commit_title.TYPES)
+
     def test_type_match_ignores_case(self):
-        got = ticket_sections.required_sections("Bug", CONFIG)
+        got = ticket_sections.required_sections("Fix")
         self.assertIn("Steps to reproduce", got)
 
-    def test_unknown_type_lists_valid_types_in_config_order(self):
+    def test_unknown_type_lists_the_seven_types(self):
         with self.assertRaises(ticket_sections.UnknownTypeError) as ctx:
-            ticket_sections.required_sections("chore", CONFIG)
+            ticket_sections.required_sections("spike")
         self.assertEqual(
             str(ctx.exception),
-            "unknown type 'chore'; valid types: feature, bug, docs, tidy-up, rules, test, perf",
+            "unknown type 'spike'; valid types: feat, fix, docs, refactor, test, perf, chore",
         )
 
-    def test_config_type_without_extras_gets_the_common_sections(self):
-        config = {"tickets": {"types": {"spike": "chore"}}}
-        self.assertEqual(ticket_sections.required_sections("spike", config), COMMON)
+    def test_old_type_names_are_unknown(self):
+        for name in ("feature", "bug", "tidy-up", "rules"):
+            with self.subTest(type=name):
+                with self.assertRaises(ticket_sections.UnknownTypeError):
+                    ticket_sections.required_sections(name)
+
+    def test_removed_sections_are_not_known(self):
+        for name in ("must not break", "test first"):
+            self.assertNotIn(name, ticket_sections.KNOWN_NAMES)
 
 
 class ParseTypeTest(unittest.TestCase):
     def test_plain_and_parenthesis(self):
         for text, want in [
-            ("feature", "feature"),
-            ("  bug \n", "bug"),
-            ("rules (CI)", "rules"),
-            ("tidy-up (rename)\nmore", "tidy-up"),
+            ("feat", "feat"),
+            ("  fix \n", "fix"),
+            ("chore (CI)", "chore"),
+            ("refactor (rename)\nmore", "refactor"),
             ("\n\nperf", "perf"),
             ("", ""),
-            ("(feature)", "(feature)"),
+            ("(feat)", "(feat)"),
         ]:
             with self.subTest(text=text):
                 self.assertEqual(ticket_sections.parse_type(text), want)
@@ -115,9 +120,9 @@ class ParseTest(unittest.TestCase):
 
 
 class MissingSectionsTest(unittest.TestCase):
-    def body(self, ticket_type="rules", drop=(), blank=()):
+    def body(self, ticket_type="chore", drop=(), blank=()):
         parts = []
-        for name in ticket_sections.required_sections(ticket_type, CONFIG):
+        for name in ticket_sections.required_sections(ticket_type):
             if name in drop:
                 continue
             text = ticket_type if name == "Type" else "text"
@@ -127,31 +132,31 @@ class MissingSectionsTest(unittest.TestCase):
         return "\n".join(parts)
 
     def test_complete_body_has_nothing_missing(self):
-        self.assertEqual(ticket_sections.missing_sections(self.body(), CONFIG), [])
+        self.assertEqual(ticket_sections.missing_sections(self.body()), [])
 
     def test_missing_and_blank_sections_in_table_order(self):
         body = self.body(drop=("Why",), blank=("Goal",))
-        self.assertEqual(ticket_sections.missing_sections(body, CONFIG), ["Goal", "Why"])
+        self.assertEqual(ticket_sections.missing_sections(body), ["Goal", "Why"])
 
     def test_no_response_counts_as_blank(self):
         body = self.body().replace("## Goal\ntext", "## Goal\n_No response_")
-        self.assertEqual(ticket_sections.missing_sections(body, CONFIG), ["Goal"])
+        self.assertEqual(ticket_sections.missing_sections(body), ["Goal"])
 
     def test_missing_type_checks_only_the_common_sections(self):
-        body = self.body("feature", drop=("Type",))
-        self.assertEqual(ticket_sections.missing_sections(body, CONFIG), ["Type"])
+        body = self.body("feat", drop=("Type",))
+        self.assertEqual(ticket_sections.missing_sections(body), ["Type"])
 
     def test_empty_type_is_missing_not_unknown(self):
-        body = self.body("feature", blank=("Type",))
-        self.assertEqual(ticket_sections.missing_sections(body, CONFIG), ["Type"])
+        body = self.body("feat", blank=("Type",))
+        self.assertEqual(ticket_sections.missing_sections(body), ["Type"])
 
     def test_unknown_type_raises(self):
-        body = self.body().replace("## Type\nrules", "## Type\nchore")
+        body = self.body().replace("## Type\nchore", "## Type\nspike")
         with self.assertRaises(ticket_sections.UnknownTypeError):
-            ticket_sections.missing_sections(body, CONFIG)
+            ticket_sections.missing_sections(body)
 
     def test_extras_of_another_type_are_not_required(self):
-        self.assertEqual(ticket_sections.missing_sections(self.body("rules"), CONFIG), [])
+        self.assertEqual(ticket_sections.missing_sections(self.body("chore")), [])
 
 
 if __name__ == "__main__":
