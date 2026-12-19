@@ -526,6 +526,13 @@ class Finish(unittest.TestCase):
         self.assertIn(r"x \`y\` \| z # heading @" + "\u200b" + r"acme \<img\> \[a\](b).", line)
         self.assertIn("Proof: ``a `b` c`` fails at head.", line)
 
+    def test_render_quote_proof(self):
+        proof = {"kind": "quote", "source": "src/acme.py:2", "text": "return 1"}
+        self.write(verdicts=[proven("R1-C1", proof=proof)])
+        _, body = self.finish()
+        self.assertIn("\n- R1-C1 `src/acme.py:2`: empty list returns 1, not 0. "
+                      "Proof: `src/acme.py:2` reads `return 1`.\n", body)
+
     def test_comment_size_cap(self):
         self.write(verdicts=[proven("R1-C1")])
         with mock.patch.object(review, "MAX_COMMENT_CHARS", 50):
