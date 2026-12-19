@@ -113,6 +113,24 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(list(got), ["goal", "why"])
         self.assertEqual(got["goal"], "```make all```")
 
+    def test_fence_closes_only_with_at_most_three_spaces_of_indent(self):
+        got = ticket_sections.parse("## Type\nchore\n```\n    ```\n## Goal\ng\n   ```\n## Why\nw\n")
+        self.assertEqual(got, {"type": "chore\n```\n    ```\n## Goal\ng\n   ```", "why": "w"})
+        got = ticket_sections.parse("## Type\nchore\n~~~\n\t~~~\n## Goal\ng\n~~~ \n## Why\nw\n")
+        self.assertEqual(list(got), ["type", "why"])
+
+    def test_heading_inside_an_html_comment_is_content(self):
+        got = ticket_sections.parse("## Type\nchore\n<!--\n## Goal\ng\n-->\n## Why\nw\n")
+        self.assertEqual(got, {"type": "chore\n<!--\n## Goal\ng\n-->", "why": "w"})
+
+    def test_one_line_html_comment_ends_where_it_starts(self):
+        got = ticket_sections.parse("## Type\n   <!-- hint -->\n## Goal\ng\n<!-->\n## Why\nw\n")
+        self.assertEqual(list(got), ["type", "goal", "why"])
+
+    def test_comment_inside_a_fence_and_fence_inside_a_comment_open_nothing(self):
+        got = ticket_sections.parse("## Type\n```\n<!--\n```\n## Goal\ng\n<!--\n```\n-->\n## Why\nw\n")
+        self.assertEqual(list(got), ["type", "goal", "why"])
+
     def test_names_filter_keeps_other_headings_as_content(self):
         body = "## Acceptance criteria\n### Slice 1\nitem\n## Goal\nA"
         got = ticket_sections.parse(body, names={"acceptance criteria", "goal"})
@@ -159,6 +177,10 @@ class MissingSectionsTest(unittest.TestCase):
         body = self.body().replace("## Type\nchore", "## Type\nspike")
         with self.assertRaises(ticket_sections.UnknownTypeError):
             ticket_sections.missing_sections(body)
+
+    def test_sections_inside_an_html_comment_are_missing(self):
+        body = self.body().replace("## Goal", "<!--\n## Goal").replace("## Size estimate\ntext\n", "## Size estimate\ntext\n-->\n")
+        self.assertEqual(ticket_sections.missing_sections(body), COMMON[1:])
 
     def test_extras_of_another_type_are_not_required(self):
         self.assertEqual(ticket_sections.missing_sections(self.body("chore")), [])

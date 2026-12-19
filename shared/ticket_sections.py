@@ -13,7 +13,11 @@ Public API (Python 3 standard library only; no config is read):
       Sections of a Markdown body. A heading at level 2 or 3 starts a section; matching ignores
       case, so keys are the casefolded heading text and values are the stripped text. Rules:
         * Text before the first heading is dropped.
-        * A heading inside a fenced code block is content, not a heading.
+        * A heading inside a fenced code block is content, not a heading. A closing fence has at
+          most 3 spaces of indent, as in CommonMark.
+        * A heading inside an HTML comment block is content, as GitHub never renders it. The
+          block opens on a line that starts with <!-- after at most 3 spaces, outside a fence,
+          and ends on the first line, that one included, holding -->.
         * A heading repeated in the body joins its texts with a blank line.
         * Level 1 and level 4+ headings are content.
         * With names (a set of casefolded names), a level 2 or 3 heading not in names is content
@@ -79,6 +83,8 @@ KNOWN_NAMES = frozenset(
 _HEADING = re.compile(r"^ {0,3}#{2,3}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 # A backtick fence's info string holds no backtick (CommonMark 4.5), so "```a```" is inline code.
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
 _TRAILING_PAREN = re.compile(r"(?<=[^\s(])\s*\(.*\)$")
 
 
@@ -111,18 +117,21 @@ def parse_type(text):
 
 def _closes_fence(line, fence):
     """Return True when line closes a code fence opened with the marker fence."""
-    stripped = line.strip()
-    return bool(stripped) and set(stripped) == {fence[0]} and len(stripped) >= len(fence)
+    closing = _FENCE_CLOSE.match(line)
+    return bool(closing) and closing.group(1)[0] == fence[0] and len(closing.group(1)) >= len(fence)
 
 
 def parse(body, names=None):
     """Return {casefolded heading: stripped text} for the level 2 and 3 sections of body."""
     chunks = []
     fence = None
+    comment = False
     for line in body.splitlines():
         if fence:
             if _closes_fence(line, fence):
                 fence = None
+        elif comment or _COMMENT_OPEN.match(line):
+            comment = "-->" not in line
         elif opened := _FENCE_OPEN.match(line):
             fence = opened.group(1)
         elif (heading := _HEADING.match(line)) and (
