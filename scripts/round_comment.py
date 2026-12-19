@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate, finish, and render the record of one Keel review round (SPEC section 6.1).
+"""Validate, finish, and render the record of one Keel review round.
 
 The record is JSON. `finish` checks a draft record and fills in its result,
 `validate` checks a finished record, and `render` prints the round comment as
@@ -172,19 +172,6 @@ def check_fix(fix, where):
         raise RecordError(f"{where}: needs fail_before_pass_command or exempt")
 
 
-def check_trial(trial):
-    """Check the trial a round names: the commit the owner tried and the commits after it."""
-    if not isinstance(trial, dict):
-        raise RecordError("trial: expected an object")
-    need_hash(trial, "commit", "trial")
-    later = trial.get("later_commits")
-    if not isinstance(later, list):
-        raise RecordError("trial.later_commits: expected a list")
-    for index, commit in enumerate(later):
-        if not isinstance(commit, str) or not HASH.fullmatch(commit):
-            raise RecordError(f"trial.later_commits[{index}]: expected 40 lowercase hex characters, got {commit!r}")
-
-
 def check(record):
     """Check every field of a record except its result."""
     if not isinstance(record, dict):
@@ -198,7 +185,6 @@ def check(record):
     for found in classes:
         if found not in CLASSES:
             raise RecordError(f"classes: unknown class {found!r}")
-    need_choice(record, "panel", "", ("interim", "candidate"))
     for index, agent in enumerate(need_objects(record, "agents", required=True)):
         where = f"agents[{index}]"
         need_text(agent, "seat", where)
@@ -239,16 +225,10 @@ def check(record):
             raise RecordError(f"{where}.outcome: an upheld contest leaves claim {claim_id!r} confirmed")
     for index, fix in enumerate(need_objects(record, "fixes", required=False)):
         check_fix(fix, f"fixes[{index}]")
-    if "trial" in record:
-        check_trial(record["trial"])
-    if "not_run" in record:
-        for index, skipped in enumerate(need_objects(record, "not_run", required=False)):
-            for key in ("seat", "step", "reason"):
-                need_text(skipped, key, f"not_run[{index}]")
 
 
 def compute_result(record):
-    """Return the round result a checked record gives (SPEC 6.1, Rounds).
+    """Return the round result a checked record gives.
 
     Each round re-lists every owned defect still open, so the claims of this
     round and its fixes decide the result. A fix whose fail-before-pass run
@@ -368,7 +348,7 @@ def render(record):
         MARKER_LINE.format(round=record["round"], head=record["head"]),
         f"## Keel review round {record['round']} of {record['round_cap']}",
         "",
-        f"Head: {code(record['head'])}. Classes: {', '.join(record['classes'])}. Panel: {record['panel']}.",
+        f"Head: {code(record['head'])}. Classes: {', '.join(record['classes'])}.",
         "",
     ]
 
@@ -396,28 +376,6 @@ def render(record):
         [f"- {inline(item['claim'])}: {item['outcome']}, on {cited(item['evidence'])}." for item in record["contests"]],
     )
     section("Fixes", [fix_line(fix) for fix in record["fixes"]])
-    if "trial" in record:
-        trial = record["trial"]
-        later = trial["later_commits"]
-        section(
-            "Trial",
-            [
-                f"The owner tried {code(trial['commit'])}. "
-                + (
-                    f"Commits after it, which the trial did not cover: {', '.join(code(commit) for commit in later)}."
-                    if later
-                    else "No commit came after it."
-                )
-            ],
-        )
-    if record.get("not_run"):
-        section(
-            "Not run",
-            [
-                f"- {inline(item['seat'])}: {inline(item['step'])} not run: {sentence(inline(item['reason']))}"
-                for item in record["not_run"]
-            ],
-        )
     lines.extend(["### Result", "", f"**{RESULTS[record['result']]}**"])
     return "\n".join(lines) + "\n"
 

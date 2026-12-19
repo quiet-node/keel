@@ -1,8 +1,7 @@
-"""Tests for scripts/check_issue_body.py: the body check and the issue-event label decision."""
+"""Tests for scripts/check_issue_body.py: the ticket body check."""
 
 import contextlib
 import io
-import json
 import sys
 import tempfile
 import unittest
@@ -19,7 +18,6 @@ TYPES = ["feature", "bug", "docs", "tidy-up", "rules", "test", "perf"]
 CONFIG = {
     "project": {"owners": ["quiet-node"]},
     "tickets": {"types": {name: "x" for name in TYPES}},
-    "labels": {"needs_rewrite": "needs-rewrite"},
 }
 CONFIG_PATH = "/proj/.claude/keel.toml"
 
@@ -185,111 +183,12 @@ class BodyTest(FileCase):
         self.assertIn("bad config", err.getvalue())
 
 
-def make_event(body, login="quiet-node", labels=(), action="opened"):
-    """Build an issues event payload."""
-    return {
-        "action": action,
-        "issue": {
-            "body": body,
-            "user": {"login": login},
-            "labels": [{"name": name} for name in labels],
-        },
-    }
-
-
-class EventTest(FileCase):
-    def decide(self, event, config=CONFIG):
-        path = self.write("event.json", json.dumps(event))
-        code, out, _ = run_main("--event-path", path, "--config", CONFIG_PATH, config=config)
-        self.assertEqual(code, 0)
-        return json.loads(out)
-
-    def test_adds_label(self):
-        event = make_event(make_body(drop=("Out of scope",)))
-        self.assertEqual(self.decide(event), {"add": ["needs-rewrite"], "remove": []})
-
-    def test_removes_label(self):
-        event = make_event(make_body(), labels=["needs-rewrite"], action="edited")
-        self.assertEqual(self.decide(event), {"add": [], "remove": ["needs-rewrite"]})
-
-    def test_no_change_when_still_bad(self):
-        event = make_event(
-            make_body(drop=("Goal",)), labels=["needs-rewrite"], action="edited"
-        )
-        self.assertEqual(self.decide(event), {"add": [], "remove": []})
-
-    def test_no_change_when_good_and_unlabeled(self):
-        self.assertEqual(self.decide(make_event(make_body())), {"add": [], "remove": []})
-
-    def test_other_labels_are_left_alone(self):
-        event = make_event(make_body(), labels=["bug", "slice-plan"], action="edited")
-        self.assertEqual(self.decide(event), {"add": [], "remove": []})
-
-    def test_label_name_comes_from_config(self):
-        config = {**CONFIG, "labels": {"needs_rewrite": "redo-ticket"}}
-        bad = make_event(make_body(drop=("Goal",)))
-        self.assertEqual(self.decide(bad, config), {"add": ["redo-ticket"], "remove": []})
-        good = make_event(make_body(), labels=["redo-ticket"], action="edited")
-        self.assertEqual(self.decide(good, config), {"add": [], "remove": ["redo-ticket"]})
-
-    def test_non_owner_issue_ignored(self):
-        event = make_event(make_body(drop=("Goal",)), login="stranger")
-        self.assertEqual(self.decide(event), {"add": [], "remove": []})
-        event = make_event(make_body(), login="stranger", labels=["needs-rewrite"])
-        self.assertEqual(self.decide(event), {"add": [], "remove": []})
-
-    def test_owner_login_ignores_case(self):
-        event = make_event(make_body(drop=("Goal",)), login="Quiet-Node")
-        self.assertEqual(self.decide(event), {"add": ["needs-rewrite"], "remove": []})
-
-    def test_unknown_type_adds_label(self):
-        body = make_body("rules").replace("## Type\nrules", "## Type\nchore")
-        self.assertEqual(self.decide(make_event(body)), {"add": ["needs-rewrite"], "remove": []})
-
-    def test_null_body_adds_label(self):
-        self.assertEqual(self.decide(make_event(None)), {"add": ["needs-rewrite"], "remove": []})
-
-    def test_parenthesis_only_type_is_bad(self):
-        body = make_body("feature", drop=("Who uses it",)).replace("## Type\nfeature", "## Type\n(feature)")
-        self.assertEqual(self.decide(make_event(body)), {"add": ["needs-rewrite"], "remove": []})
-        labeled = make_event(body, labels=["needs-rewrite"], action="edited")
-        self.assertEqual(self.decide(labeled), {"add": [], "remove": []})
-
-    def test_config_without_the_labels_section_is_a_config_error(self):
-        path = self.write("event.json", json.dumps(make_event(make_body())))
-        config = {key: value for key, value in CONFIG.items() if key != "labels"}
-        code, out, err, _ = run_all("--event-path", path, "--config", CONFIG_PATH, config=config)
-        self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err.count("\n"), 1)
-        self.assertTrue(err.startswith("config error: labels: missing"), err)
-
-    def test_unusable_event_file_exits_2_without_a_traceback(self):
-        cases = {
-            "missing": "/nonexistent/event.json",
-            "not json": self.write("event.json", "{bad"),
-            "no issue": self.write("event.json", "{}"),
-            "not an object": self.write("event.json", "[]"),
-        }
-        for label, path in cases.items():
-            with self.subTest(event=label):
-                code, out, err, _ = run_all("--event-path", path, "--config", CONFIG_PATH)
-                self.assertEqual((code, out), (2, ""))
-                self.assertTrue(err.startswith("error: "), err)
-                self.assertNotIn("Traceback", err)
-
-    def test_stdout_is_one_json_object(self):
-        path = self.write("event.json", json.dumps(make_event(make_body(drop=("Goal",)))))
-        _, out, _ = run_main("--event-path", path, "--config", CONFIG_PATH)
-        self.assertEqual(out, '{"add": ["needs-rewrite"], "remove": []}\n')
-
-
 class UsageTest(unittest.TestCase):
-    def test_body_file_and_event_path_are_exclusive_and_required(self):
-        for argv in (["--config", CONFIG_PATH], ["--body-file", "a", "--event-path", "b", "--config", CONFIG_PATH]):
-            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit) as ctx:
-                    check_issue_body.main(argv)
-                self.assertEqual(ctx.exception.code, 2)
+    def test_body_file_is_required(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                check_issue_body.main(["--config", CONFIG_PATH])
+        self.assertEqual(ctx.exception.code, 2)
 
 
 if __name__ == "__main__":

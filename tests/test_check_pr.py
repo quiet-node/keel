@@ -6,7 +6,6 @@ import io
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -19,7 +18,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import check_commit_title  # noqa: E402
 import check_pr  # noqa: E402
-import ticket_sections  # noqa: E402,F401
 
 TYPES = ["feat", "fix", "docs", "refactor", "chore", "test", "perf"]
 CONFIG = {
@@ -60,15 +58,8 @@ FULL = {
         "size": {"limit": 500, "product_paths": ["src/**/*.rs"], "exclude": ["src/**/tests.rs"]}
     },
     "paths": {"harness": [".github/**"]},
-    "tests": {"assertions": ["assert!", "assert_eq!"]},
-    "tickets": {
-        "types": {
-            "feature": "feat", "bug": "fix", "docs": "docs", "tidy-up": "refactor",
-            "rules": "chore", "test": "test", "perf": "perf",
-        }
-    },
 }  # fmt: skip
-ALL_UNCONFIGURED = "PASS ticket-ref\nPASS branch\nPASS title\nSKIP size\nPASS harness-alone\nSKIP tidy-up\n"
+ALL_UNCONFIGURED = "PASS ticket-ref\nPASS branch\nPASS title\nSKIP size\nPASS harness-alone\n"
 BASE_FLAGS = ["--base", "HEAD", "--head", "HEAD"]
 
 
@@ -77,14 +68,13 @@ def ticket(number=184, author="quiet-node", labels=(), body=""):
     return {"number": number, "user": {"login": author}, "labels": [{"name": n} for n in labels], "body": body}
 
 
-def diff(added=None, paths=None, text="", base_tests=None, head_tests=None, repo_dir="."):
+def diff(added=None, paths=None, repo_dir="."):
     """Return what a pull request changes, as read_diff would read it."""
     added = added or {}
     return check_pr.Diff(
         repo_dir=str(repo_dir), base="BASE", head="HEAD", added=added,
-        paths=list(added if paths is None else paths), text=text,
-        base_tests=base_tests, head_tests=head_tests,
-    )  # fmt: skip
+        paths=list(added if paths is None else paths),
+    )
 
 
 def lines(
@@ -346,7 +336,6 @@ class OutputTest(TempDirCase):
                 "FAIL title: title type 'feat' differs from branch prefix 'bugfix'",
                 "SKIP size",
                 "PASS harness-alone",
-                "SKIP tidy-up",
             ],
         )
 
@@ -554,7 +543,6 @@ class SizeTest(TempDirCase):
     def test_numstat_from_real_git_repo(self):
         change = check_pr.read_diff(str(self.repo), self.base, self.head)
         self.assertEqual(change.added, {".claude/keel.toml": 1, "src/a.rs": 600, "src/gone.rs": 0})
-        self.assertIn("diff --git a/src/a.rs b/src/a.rs", change.text)
 
     def test_renamed_file_counts_in_full(self):
         change = check_pr.read_diff(str(self.repo), self.base, self.moved)
@@ -617,235 +605,6 @@ class HarnessTest(TempDirCase):
         change = diff(paths=[".claude/keel.toml", "README.md"], repo_dir=self.tmp)
         result = lines(config=CONFIG, change=change, config_path="conf/keel.toml")
         self.assertIn("PASS harness-alone", result)
-
-    def test_check_command_exit_0_passes(self):
-        config = self.with_command("0")
-        self.assertEqual(self.harness([".github/ci.yml", "src/a.rs"], config), "PASS harness-alone")
-
-    def test_check_command_failure_lists_its_paths_and_keeps_its_stderr(self):
-        config = self.with_command("3")
-        self.assertEqual(
-            self.harness(["src/a.rs"], config),
-            "FAIL harness-alone: harness check command exited 3: harness paths [a, b] | got BASE HEAD | second line",
-        )
-
-    def test_check_command_nul_separated_paths_print_without_raw_nuls(self):
-        config = self.with_command("1", quiet=True)
-        line = self.harness(["src/a.rs"], config)
-        self.assertEqual(line, "FAIL harness-alone: harness check command exited 1: harness paths [a, b]")
-        self.assertNotIn("\0", line)
-
-    def test_check_command_without_paths_shows_only_stderr(self):
-        config = self.with_command("2", paths=False)
-        self.assertEqual(
-            self.harness(["src/a.rs"], config),
-            "FAIL harness-alone: harness check command exited 2: got BASE HEAD | second line",
-        )
-
-    def test_check_command_still_treats_the_config_file_as_harness(self):
-        config = self.with_command("0")
-        self.assertEqual(self.harness([".claude/keel.toml", "src/a.rs"], config)[:4], "FAIL")
-
-    def test_check_command_is_not_run_by_a_shell(self):
-        config = self.with_command("0")
-        change = check_pr.Diff(
-            repo_dir=str(self.tmp), base="a;touch pwned", head="b", added={}, paths=["src/a.rs"], text=""
-        )
-        result = lines(config=config, change=change)
-        self.assertIn("PASS harness-alone", result)
-        self.assertFalse((self.tmp / "pwned").exists())
-
-    def test_missing_check_command_fails(self):
-        config = {**FULL, "paths": {"harness_check_command": "no-such-program-keel {base} {head}"}}
-        self.assertTrue(self.harness(["src/a.rs"], config).startswith("FAIL harness-alone: "))
-
-    def with_command(self, exit_code, quiet=False, paths=True):
-        """Return a config whose check command is a temporary script.
-
-        The script prints the paths a, b NUL-terminated on stdout, then "got <base> <head>" and a second line
-        on stderr, and exits with exit_code. quiet leaves stderr empty; paths=False leaves stdout empty.
-        """
-        script = self.write(
-            "check.py",
-            "import sys\n"
-            f"if {paths!r}: sys.stdout.write('a\\0b\\0')\n"
-            f"if not {quiet!r}: sys.stderr.write(f'got {{sys.argv[1]}} {{sys.argv[2]}}\\nsecond line\\n')\n"
-            "sys.exit(int(sys.argv[3]))\n",
-        )
-        command = f"{shlex.quote(sys.executable)} {shlex.quote(script)} {{base}} {{head}} {exit_code}"
-        return {**FULL, "paths": {"harness": [".github/**"], "harness_check_command": command}}
-
-
-TIDY_TICKET = ticket(body="## Type\n\ntidy-up\n\n## Goal\n\nx\n")
-EDIT_DIFF = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-    let x = 1;\n+    let y = 1;\n"
-ASSERT_DIFF = EDIT_DIFF.replace("let y = 1;", "assert_eq!(x, 2);")
-NAMES = "a::one\na::two\n"
-
-
-class TidyUpTest(TempDirCase):
-    def tidy(self, text=EDIT_DIFF, base_tests=NAMES, head_tests=NAMES, issue=TIDY_TICKET, config=FULL, branch="fix/184-x"):
-        """Return the tidy-up line for a pull request on a tidy-up ticket."""
-        change = diff(text=text, base_tests=base_tests, head_tests=head_tests)
-        result = lines(branch=branch, title="fix: tidy x", config=config, issue=issue, change=change)
-        return [line for line in result if "tidy-up" in line][0]
-
-    def test_same_names_pass(self):
-        self.assertEqual(self.tidy(), "PASS tidy-up")
-
-    def test_renamed_test_fails(self):
-        self.assertEqual(
-            self.tidy(head_tests="a::one\na::new\n"),
-            "FAIL tidy-up: test names differ: removed [a::two], added [a::new]",
-        )
-
-    def test_added_and_removed_names_are_sorted_lists(self):
-        self.assertEqual(
-            self.tidy(base_tests="b\na\n", head_tests="d\nc\n"),
-            "FAIL tidy-up: test names differ: removed [a, b], added [c, d]",
-        )
-
-    def test_changed_assertion_fails(self):
-        self.assertEqual(
-            self.tidy(text=ASSERT_DIFF),
-            "FAIL tidy-up: changed assertion line: src/a.rs: +    assert_eq!(x, 2);",
-        )
-
-    def test_removed_assertion_fails_and_every_problem_is_listed(self):
-        text = EDIT_DIFF.replace("let x = 1;", "assert!(x);")
-        self.assertEqual(
-            self.tidy(text=text, head_tests="a::one\n"),
-            "FAIL tidy-up: test names differ: removed [a::two], added []; "
-            "changed assertion line: src/a.rs: -    assert!(x);",
-        )
-
-    def test_hunk_content_that_looks_like_a_header_is_content(self):
-        text = EDIT_DIFF.replace("-    let x = 1;", "--- assert!(x)")
-        self.assertIn("changed assertion line: src/a.rs: --- assert!(x)", self.tidy(text=text))
-
-    def test_line_separators_inside_a_changed_line_do_not_hide_an_assertion(self):
-        """Python's splitlines also breaks at these; git does not, so neither may the check."""
-        separators = {"cr": "\r", "ff": "\x0c", "fs": "\x1c", "nel": "\x85", "ls": "\u2028", "ps": "\u2029"}
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        repo = Path(tmp.name)
-        git(repo, "init", "-q", "-b", "main", "--template=")
-        (repo / "src").mkdir()
-        (repo / "src" / "keep.rs").write_text("keep\n", encoding="utf-8")
-        git(repo, "add", ".")
-        git(repo, "commit", "-q", "-m", "base")
-        base = git(repo, "rev-parse", "HEAD")
-        for name, separator in separators.items():
-            with open(repo / "src" / f"{name}.rs", "w", encoding="utf-8", newline="") as handle:
-                handle.write(f"// x{separator}assert!(true);\n")
-        git(repo, "add", ".")
-        git(repo, "commit", "-q", "-m", "head")
-        change = check_pr.read_diff(str(repo), base, git(repo, "rev-parse", "HEAD"), NAMES, NAMES)
-        problems = check_pr.tidy_up_problems(change, FULL)
-        self.assertEqual(len(problems), len(separators), problems)
-        for name in separators:
-            with self.subTest(separator=name):
-                self.assertTrue(any(f"src/{name}.rs" in problem for problem in problems), problems)
-
-    def test_control_characters_in_a_reported_line_are_escaped(self):
-        text = EDIT_DIFF.replace("let y = 1;", "assert!(x); \r::error::boom\x1b[31m\u2028")
-        self.assertEqual(
-            self.tidy(text=text),
-            "FAIL tidy-up: changed assertion line: src/a.rs: "
-            "+    assert!(x); \\u000d::error::boom\\u001b[31m\\u2028",
-        )
-
-    def test_token_in_a_changed_comment_counts(self):
-        text = EDIT_DIFF.replace("let y = 1;", "let y = 1; // assert! here")
-        self.assertEqual(
-            self.tidy(text=text),
-            "FAIL tidy-up: changed assertion line: src/a.rs: +    let y = 1; // assert! here",
-        )
-
-    def test_assertion_in_a_second_file_names_that_file(self):
-        text = EDIT_DIFF + ASSERT_DIFF.replace("src/a.rs", "tests/b.rs")
-        self.assertEqual(
-            self.tidy(text=text),
-            "FAIL tidy-up: changed assertion line: tests/b.rs: +    assert_eq!(x, 2);",
-        )
-
-    def test_no_assertion_tokens_configured_checks_names_only(self):
-        config = {**FULL, "tests": {}}
-        self.assertEqual(self.tidy(text=ASSERT_DIFF, config=config), "PASS tidy-up")
-
-    def test_skipped_when_not_tidy_up(self):
-        self.assertEqual(self.tidy(issue=ticket(body="## Type\n\nfeature\n")), "SKIP tidy-up")
-
-    def test_skipped_with_a_reason_when_the_lists_are_missing(self):
-        self.assertEqual(
-            self.tidy(base_tests=None, head_tests=None),
-            "SKIP tidy-up: --base-tests and --head-tests not given",
-        )
-
-    def test_branch_prefix_mapped_to_tidy_up_applies(self):
-        issue = ticket(body="## Type\n\nfeature\n")
-        self.assertEqual(self.tidy(issue=issue, branch="refactor/184-x", head_tests="a::one\n"),
-                         "FAIL tidy-up: test names differ: removed [a::two], added []")
-
-    def test_name_regex_selects_lines(self):
-        noise_base = "running 2 tests\na::one: test\na::two: test\n2 tests, 0 benchmarks\n"
-        noise_head = "a::one: test\na::two: test\n\nfinished in 0.1s\n"
-        config = {**FULL, "tests": {"test_name_regex": r"^\S+: test$"}}
-        self.assertEqual(self.tidy(base_tests=noise_base, head_tests=noise_head, config=config), "PASS tidy-up")
-        self.assertTrue(self.tidy(base_tests=noise_base, head_tests=noise_head).startswith("FAIL tidy-up: test names differ"))
-
-    def test_default_regex_takes_every_non_blank_line(self):
-        self.assertEqual(self.tidy(base_tests="a\n\n  \nb\n", head_tests="b\na\n"), "PASS tidy-up")
-
-    def test_ticket_type_beyond_the_first_line_is_read(self):
-        issue = ticket(body="## Type\n\ntidy-up (cleanup)\n")
-        self.assertTrue(check_pr.is_tidy_up(issue, "fix/184-x", FULL))
-
-    def test_is_tidy_up_by_ticket_type_or_mapped_prefix(self):
-        feature = ticket(body="## Type\n\nfeature\n")
-        self.assertTrue(check_pr.is_tidy_up(TIDY_TICKET, "fix/184-x", FULL))
-        self.assertTrue(check_pr.is_tidy_up(feature, "refactor/184-x", FULL))
-        self.assertFalse(check_pr.is_tidy_up(feature, "fix/184-x", FULL))
-        self.assertFalse(check_pr.is_tidy_up(None, "fix/184-x", FULL))
-        self.assertFalse(check_pr.is_tidy_up(feature, "refactor/184-x", CONFIG))
-
-    def test_is_tidy_up_flag(self):
-        for issue, expected in ((TIDY_TICKET, "true\n"), (ticket(body="## Type\n\nbug\n"), "false\n")):
-            with self.subTest(expected=expected):
-                code, out, _ = self.run_main(
-                    "--is-tidy-up", "--repo-dir", str(SHARED),
-                    "--branch-file", self.write("branch", "fix/184-x"),
-                    "--ticket-file", self.write("ticket.json", json.dumps(issue)),
-                )  # fmt: skip
-                self.assertEqual((code, out), (0, expected))
-
-    def test_name_lists_come_from_the_files(self):
-        config = CONFIG_TOML + '[tickets.types]\nfeature = "feat"\nbug = "fix"\ndocs = "docs"\ntidy-up = "refactor"\nrules = "chore"\ntest = "test"\nperf = "perf"\n'
-        repo = self.repo_with_config(config)
-        flags = [
-            "--title-file", self.write("title", "fix: tidy x"),
-            "--body-file", self.write("body", "Part of #184"),
-            "--branch-file", self.write("branch", "fix/184-x"),
-            "--ticket-file", self.write("ticket.json", json.dumps(TIDY_TICKET)),
-            "--base-tests", self.write("base.txt", "a\nb\n"),
-            "--head-tests", self.write("head.txt", "a\nc\n"),
-        ]  # fmt: skip
-        git(self.tmp / "repo", "init", "-q", "-b", "main", "--template=")
-        git(repo, "add", ".")
-        git(repo, "commit", "-q", "-m", "base")
-        code, out, _ = self.run_main("--repo-dir", str(repo), *flags)
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL tidy-up: test names differ: removed [b], added [c]", out)
-
-    def test_invalid_name_regex_exits_2(self):
-        repo = self.repo_with_config(CONFIG_TOML + '[tests]\ntest_name_regex = "("\n')
-        flags = [
-            "--title-file", self.write("title", "fix: x"), "--body-file", self.write("body", "Closes #184"),
-            "--branch-file", self.write("branch", "fix/184-x"),
-        ]  # fmt: skip
-        code, out, err = self.run_main("--repo-dir", str(repo), *flags)
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("tests.test_name_regex", err)
-
 
 
 if __name__ == "__main__":

@@ -24,9 +24,7 @@ class SkillTest(unittest.TestCase):
             "check_pr.py",
             "--ticket-number",
             "gh api repos/",
-            "--is-tidy-up",
             "--config-ref origin/",
-            "git worktree add",
             "--base origin/",
             "Never push",
         )
@@ -36,7 +34,7 @@ class SkillTest(unittest.TestCase):
                 self.assertIn(required, self.text)
                 positions.append(self.text.index(required))
         self.assertEqual(positions, sorted(positions), "steps are out of order")
-        for flag in ("--title-file", "--body-file", "--branch-file", "--ticket-file", "--base-tests", "--head-tests"):
+        for flag in ("--title-file", "--body-file", "--branch-file", "--ticket-file"):
             with self.subTest(flag=flag):
                 self.assertIn(flag, self.text)
 
@@ -45,7 +43,7 @@ class SkillTest(unittest.TestCase):
         self.assertIn("never put the title, the body, or the branch in a command", self.text.lower())
 
     def test_the_config_ref_rule_covers_the_check_run_only(self):
-        self.assertIn("Never run the checks of step 7 without `--config-ref`", self.text)
+        self.assertIn("Never run the checks of step 6 without `--config-ref`", self.text)
 
     def test_shows_every_line_and_never_pushes(self):
         self.assertIn("every line", self.text)

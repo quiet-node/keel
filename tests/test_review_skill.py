@@ -1,6 +1,6 @@
-"""Structural tests for skills/review/SKILL.md: the steps of /keel:review, in order, and its record-only mode.
+"""Structural tests for skills/review/SKILL.md: the steps of /keel:review, in order.
 
-These pin the rules the skill states; the replay of ticket #11 measures whether an agent follows them.
+These pin the rules the skill states, not whether an agent follows them.
 """
 
 import contextlib
@@ -18,7 +18,6 @@ PROMPTS = ROOT / "prompts"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import review_panel  # noqa: E402
-import review_ready  # noqa: E402
 import round_comment  # noqa: E402
 
 STEPS_IN_ORDER = (
@@ -29,7 +28,7 @@ STEPS_IN_ORDER = (
     "`subagent_type: general-purpose`, `model: opus`, never a fork",
     "with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/prompts/verifier.md`, never a fork",
     'round_comment.py" finish',
-    "Post the comment, in lead mode only",
+    "Post the comment.",
     'round_comment.py" render',
     "gh pr comment",
 )
@@ -73,34 +72,14 @@ class SkillTest(unittest.TestCase):
                 self.assertGreater(position, last, f"{needle!r} missing or out of order")
                 last = position
 
-    def test_record_only_mode_documented(self):
-        text = body()
-        for line in (
-            "- Lead mode: it prints nothing.",
-            "- Record-only mode: it prints a path.",
-            "Record-only mode: `<base>` is `KEEL_REPLAY_BASE` and `<head>` is `KEEL_REPLAY_HEAD`.",
-            "and the ticket is the file at `KEEL_REPLAY_TICKET`.",
-            "The session runs in a clean checkout of the base, the trusted rules, never of the head: "
-            "`git rev-parse HEAD` must equal `KEEL_REPLAY_BASE`",
-            "make the checkout at the head, `<dir>`, in both modes: `git worktree add --detach <tmp>/head <head>`",
-            "in record-only mode `not_run`: one entry `{\"seat\": \"<seat>\", \"step\": \"code-review\", "
-            "\"reason\": \"record-only\"}`",
-            "The config is the file at `KEEL_REPLAY_CONFIG` when that variable is set",
-            "**The record-only rule: the skill writes the validated record to `KEEL_REPLAY_OUT`, posts nothing, "
-            "and calls no GitHub write command.**",
-            "`<record>` is the path `KEEL_REPLAY_OUT` holds in record-only mode",
-            "- `{n}`: the pull request number. In record-only mode: `none`.",
-            "In record-only mode, add this line to every prompt, the verifier's included: `This round has no pull "
-            "request: {n} is none. Skip every gh command in this prompt, read the ticket from the file {ticket}, "
-            "and treat the pull request body as empty.`",
-        ):
-            with self.subTest(line=line):
-                self.assertIn(line, text)
+    def test_checkout_at_the_head(self):
+        self.assertIn(
+            "make the checkout at the head, `<dir>`: `git worktree add --detach <tmp>/head <head>`", body()
+        )
 
     def test_config_comes_from_the_default_branch(self):
         text = body()
         self.assertIn("git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml", text)
-        self.assertIn("Otherwise run `git show <base>:.claude/keel.toml > <tmp>/keel.toml`.", text)
         self.assertIn("`git rev-parse --abbrev-ref HEAD` must print `<default>`", text)
         self.assertIn("`git rev-parse HEAD` must equal `git rev-parse origin/<default>`", text)
         self.assertIn("`git status --porcelain` must print nothing", text)
@@ -113,14 +92,13 @@ class SkillTest(unittest.TestCase):
         self.assertIn("Take the ticket number alone, without reading the body", text)
         reads = [command for command in re.findall(r"`(gh pr view [^`]*)`", text) if re.search(r"--json \S*\bbody\b", command)]
         self.assertEqual(len(reads), 1)
-        self.assertIn("--jq '.body | (capture(", reads[0])
+        self.assertIn("--jq '.body | capture(", reads[0])
 
     def test_allowed_tools_only_read(self):
         fields, _ = split(SKILL)
         self.assertEqual(
             fields["allowed-tools"].split(", "),
             [
-                "Bash(printenv KEEL_REPLAY_OUT)",
                 "Bash(mktemp -d)",
                 "Bash(git status --porcelain)",
                 "Bash(git rev-parse *)",
@@ -134,15 +112,10 @@ class SkillTest(unittest.TestCase):
         self.assertIn("The skill pre-approves only commands that read and can neither write a file nor run code.", body())
         self.assertIn("never use `--edit-last` or `--delete-last`", body())
 
-    def test_paths_are_nul_separated_and_harness_checked(self):
+    def test_paths_are_nul_separated(self):
         text = body()
         self.assertIn("`git -c core.quotePath=false diff -z --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`", text)
-        self.assertIn("run it in the session's checkout, never in the head's", text)
-        self.assertIn("The panel takes the check's verdict, not path matching", text)
         self.assertNotIn("the panel refuses a non-empty file with no NUL", text)
-        (block,) = command_blocks(text, "review_panel.py")
-        self.assertIn("--harness-paths-file <tmp>/harness.txt --harness-exit <harness exit code>", block)
-        self.assertIn("note its exit code: 0, 1, and 2 are its answers, so pass each to the panel", text)
 
     def test_no_round_cap_exit(self):
         text = body()
@@ -160,17 +133,11 @@ class SkillTest(unittest.TestCase):
             text,
         )
 
-    def test_spec_rounds_have_no_cap(self):
-        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
-        self.assertIn("- Round 2 and every later round read the fix commits in full", spec)
-        self.assertNotRegex(spec, r"(?i)rounds 2 and 3")
-
     def test_never_loads_what_it_reviews(self):
         text = body()
         self.assertIn("Never let a reviewer or the verifier load a skill, agent, or prompt under review.", text)
         self.assertIn(
-            "The session runs from a checkout of the default branch in lead mode and of the base in record-only mode, "
-            "never from `<dir>`",
+            "The session runs from a checkout of the default branch, never from `<dir>`",
             text,
         )
         self.assertIn("git show <head>:<path>", text)
@@ -266,79 +233,8 @@ class SkillTest(unittest.TestCase):
         (block,) = command_blocks(body(), "review_panel.py")
         used = set(re.findall(r"--[a-z][a-z-]*", block))
         accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_panel, ["--help"])))
-        self.assertEqual(
-            used, {"--config", "--paths-file", "--ticket-file", "--security", "--comments-file", "--harness-paths-file",
-             "--harness-exit"}
-        )
+        self.assertEqual(used, {"--config", "--paths-file", "--ticket-file", "--security", "--comments-file"})
         self.assertLessEqual(used, accepted)
-
-    def test_record_only_lists_every_code_review_seat(self):
-        record = step(body(), 8)
-        self.assertIn(
-            "for each planned seat whose prompt has the code-review step: every seat but the breaker and the verifier.",
-            record,
-        )
-        self.assertNotIn("`correctness` and `reader`", record)
-
-    def test_spec_every_lens_seat_runs_code_review(self):
-        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
-        rules = spec[spec.index("### 6.1 Rules") : spec.index("### 6.2 Models")]
-        self.assertIn(
-            "- Every lens seat (records, gate weakening, correctness, tests and simplicity, invariants lens, and "
-            "the reader) runs `/code-review high <n>` as its first step. Its findings are candidates the verifier "
-            "runs, nothing more. The breaker, the security step, and the verifier do not run it. [CTO 2026-12-15]",
-            rules,
-        )
-        self.assertIn(
-            "- The reviewer that runs `/code-review high` also checks for loops nested over all rows and for reads "
-            "of a whole table.",
-            rules,
-        )
-        self.assertIn("- So every lens seat carries this checklist. [CTO 2026-12-15]", rules)
-        self.assertNotIn("the correctness reviewer carries this checklist", rules)
-
-    def test_readiness_runs_before_any_agent(self):
-        text = body()
-        self.assertIn(
-            "--jq '.body | (capture(\"(?:Closes|Part of) #(?<t>[0-9]+)\") | .t) as $t | if test(\"\\\\b(close[sd]?|fix(e[sd])?"
-            "|resolve[sd]?) #\" + $t + \"\\\\b\"; \"i\") then \"Closes \" + $t else \"Part of \" + $t end'",
-            text,
-        )
-        self.assertIn("A body that says `Part of #<t>` and also closes #<t> with any GitHub closing keyword", text)
-        (block,) = command_blocks(text, "review_ready.py")
-        used = set(re.findall(r"--[a-z][a-z-]*", block))
-        accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_ready, ["--help"])))
-        self.assertEqual(
-            used,
-            {"--config", "--check-runs-file", "--ticket", "--link", "--labels-file", "--comments-file", "--commits-file"},
-        )
-        self.assertLessEqual(used, accepted)
-        self.assertLess(text.index("review_ready.py"), text.index("review_panel.py"))
-        for line in (
-            "`gh api -X GET repos/<repo>/commits/<head>/check-runs -f check_name=<check> -f filter=latest > <tmp>/check-runs.json`",
-            "`git rev-list --topo-order --parents <base>..<head> > <tmp>/commits.txt`",
-            "Exit 1 or 2: show its message to the owner and stop. No agent starts.",
-            "Record-only mode skips this check: it has no pull request and no CI.",
-            "When it prints a `trial` that is not null, copy it into the draft as `trial`.",
-        ):
-            with self.subTest(line=line):
-                self.assertIn(line, text)
-
-    def test_spec_states_readiness(self):
-        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
-        rules = spec[spec.index("### 6.1 Rules") : spec.index("### 6.2 Models")]
-        for phrase in (
-            "**Before a round starts** [CTO 2026-12-15]",
-            "the check named by `review.required_check` is green at the head",
-            "an owner comment whose first line is `Trial <hash>:` confirms a trial of a commit of the pull request",
-            "Without `review.required_check`, `/keel:review` stops in lead mode",
-            "- the commit the owner tried, and every commit after it, when the ticket needs a trial;",
-        ):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, rules)
-        config = spec[spec.index("### 8.1") : spec.index("## 9.")]
-        self.assertIn("required CI check", config)
-        self.assertIn('required_check = "required"', config)
 
     def test_writing_rules(self):
         fields, text = split(SKILL)

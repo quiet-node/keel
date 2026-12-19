@@ -3,9 +3,9 @@
 Public API (Python 3 standard library only; no config loader is imported, callers pass the
 loaded config dict):
 
-- COMMON, EXTRA: the table. SPEC sections 3.1 and 3.2. Nothing else in Keel keeps a copy.
+- COMMON, EXTRA: the table. Nothing else in Keel keeps a copy.
 - required_sections(ticket_type, config) -> list[str]
-      Section names a ticket of this type must have: the 8 common ones in SPEC order, then the
+      Section names a ticket of this type must have: the 8 common ones in table order, then the
       extras of the type. The type is matched ignoring case against the keys of
       config["tickets"]["types"]; any other value raises UnknownTypeError.
 - parse(body, names=None) -> dict[str, str]
@@ -29,8 +29,8 @@ loaded config dict):
       no usable Type is checked against the 8 common sections only, so "Type" is reported.
       Raises UnknownTypeError when the Type is not a configured type.
 
-The order of the list returned by required_sections is the template order (SPEC 3.1), then the
-extras in SPEC 3.2 order; the SPEC fixes the position of the common sections only.
+The order of the list returned by required_sections is the template order of COMMON, then the
+extras of the type in EXTRA order.
 """
 
 import re

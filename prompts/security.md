@@ -56,7 +56,7 @@ Report every behavior claim you have, each with the grade you think fits. Do not
 
 - Style that the formatter and the lints check is not reported at all.
 - A failure that needs someone to plant files on the owner's machine, misuse on purpose, missing hardening, or wording that changes no behavior is a suggestion at most.
-- A performance claim is a defect only when it shows on a big input, such as the input of the project's benchmark. Name the input size in the claim.
+- A performance claim is a defect only when it shows on a big input. Name the input size in the claim.
 
 ## Answer
 

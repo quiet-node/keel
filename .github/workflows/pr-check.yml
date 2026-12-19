@@ -1,11 +1,9 @@
 name: Keel pull request check
 
 # Reusable workflow: a project calls it pinned by full commit hash. The scripts come from Keel at
-# the commit of this file; the config, the project's own scripts, and the toolchain action come from
-# the base commit, so a pull request cannot change the test it is judged by. The test lister runs
-# at the merge base of base and head, which is base-branch history, not the pull request. Title,
-# body, and branch are read from the event file by the script and never written into a shell
-# command.
+# the commit of this file; the config comes from the base commit, so a pull request cannot change
+# the rules it is judged by. Title, body, and branch are read from the event file by the script and
+# never written into a shell command.
 on:
   workflow_call:
     inputs:
@@ -24,8 +22,6 @@ jobs:
     permissions:
       contents: read
       issues: read
-    outputs:
-      tidy_up: ${{ steps.tidy.outputs.tidy_up }}
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -65,141 +61,8 @@ jobs:
           if number=$(python3 keel/scripts/check_pr.py --ticket-number --event-path "$GITHUB_EVENT_PATH"); then
             gh api "repos/${GITHUB_REPOSITORY}/issues/${number}" > "$RUNNER_TEMP/ticket.json" || rm -f "$RUNNER_TEMP/ticket.json"
           fi
-      - name: Find out whether this is a tidy-up
-        id: tidy
-        run: |
-          args=(--is-tidy-up --event-path "$GITHUB_EVENT_PATH" --repo-dir base --config "$CONFIG_PATH" --config-ref "$BASE_SHA")
-          if [ -f "$RUNNER_TEMP/ticket.json" ]; then args+=(--ticket-file "$RUNNER_TEMP/ticket.json"); fi
-          echo "tidy_up=$(python3 keel/scripts/check_pr.py "${args[@]}")" >> "$GITHUB_OUTPUT"
       - name: Run the checks
         run: |
           args=(--event-path "$GITHUB_EVENT_PATH" --repo-dir base --config "$CONFIG_PATH" --config-ref "$BASE_SHA" --base "$BASE_SHA" --head "$HEAD_SHA")
-          if [ -f "$RUNNER_TEMP/ticket.json" ]; then args+=(--ticket-file "$RUNNER_TEMP/ticket.json"); fi
-          python3 keel/scripts/check_pr.py "${args[@]}"
-
-  # The only job that runs the pull request's code. It has no token beyond reading the repository, and
-  # hands one file to the next job; nothing of Keel runs after the code in this job.
-  head-tests:
-    needs: checks
-    if: ${{ !cancelled() && needs.checks.outputs.tidy_up == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      CONFIG_PATH: ${{ inputs.config_path }}
-    steps:
-      - name: Check out Keel at the commit of this workflow
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: keel
-          persist-credentials: false
-      - name: Check out the base commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: base
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check out the head commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: head
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Install the project toolchain
-        uses: ./base/.github/actions/keel-prepare
-      - name: List the tests at head
-        run: |
-          python3 keel/scripts/check_config.py --json "base/$CONFIG_PATH" > "$RUNNER_TEMP/config.json"
-          test_list=$(jq -er '.commands.test_list' "$RUNNER_TEMP/config.json") || {
-            echo "commands.test_list is not set in $CONFIG_PATH" >&2
-            exit 1
-          }
-          (cd head && bash -c "$test_list") > "$RUNNER_TEMP/head-tests.txt"
-      - name: Upload the head test list
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: head-tests
-          path: ${{ runner.temp }}/head-tests.txt
-          if-no-files-found: error
-          retention-days: 1
-
-  # Never runs the pull request's code: the head list comes from the artifact above.
-  tidy-up:
-    needs: [checks, head-tests]
-    if: ${{ !cancelled() && needs.checks.outputs.tidy_up == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: read
-    env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      CONFIG_PATH: ${{ inputs.config_path }}
-    steps:
-      - name: Check out Keel at the commit of this workflow
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: keel
-          persist-credentials: false
-      - name: Check out the base commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: base
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check out the head commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: head
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Bring the head commits into the base checkout
-        run: git -C base fetch --no-tags ../head HEAD
-      - name: Install the project toolchain
-        uses: ./base/.github/actions/keel-prepare
-      - name: Fetch the ticket
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if number=$(python3 keel/scripts/check_pr.py --ticket-number --event-path "$GITHUB_EVENT_PATH"); then
-            gh api "repos/${GITHUB_REPOSITORY}/issues/${number}" > "$RUNNER_TEMP/ticket.json" || rm -f "$RUNNER_TEMP/ticket.json"
-          fi
-      - name: List the tests at the merge base
-        run: |
-          python3 keel/scripts/check_config.py --json "base/$CONFIG_PATH" > "$RUNNER_TEMP/config.json"
-          test_list=$(jq -er '.commands.test_list' "$RUNNER_TEMP/config.json") || {
-            echo "commands.test_list is not set in $CONFIG_PATH" >&2
-            exit 1
-          }
-          merge_base=$(git -C base merge-base "$BASE_SHA" "$HEAD_SHA")
-          git -C base worktree add --detach "$RUNNER_TEMP/merge-base-tree" "$merge_base"
-          (cd "$RUNNER_TEMP/merge-base-tree" && bash -c "$test_list") > "$RUNNER_TEMP/base-tests"
-      - name: Download the head test list
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: head-tests
-          path: ${{ runner.temp }}/head-tests-dir
-      - name: Run the checks with the test lists
-        run: |
-          args=(--event-path "$GITHUB_EVENT_PATH" --repo-dir base --config "$CONFIG_PATH" --config-ref "$BASE_SHA" --base "$BASE_SHA" --head "$HEAD_SHA")
-          args+=(--base-tests "$RUNNER_TEMP/base-tests" --head-tests "$RUNNER_TEMP/head-tests-dir/head-tests.txt")
           if [ -f "$RUNNER_TEMP/ticket.json" ]; then args+=(--ticket-file "$RUNNER_TEMP/ticket.json"); fi
           python3 keel/scripts/check_pr.py "${args[@]}"

@@ -50,13 +50,6 @@ class SkillTest(unittest.TestCase):
         self.assertIn("diff -u", step3)
         self.assertIn("the checker's previous answer", step3)
 
-    def test_spec_states_the_pass_limit(self):
-        spec = (SKILL.parents[2] / "SPEC.md").read_text(encoding="utf-8")
-        layer = spec[spec.index("### 3.5 Enforcement, layer 1"):spec.index("## 4. Pull requests")]
-        self.assertIn("`/keel:ticket` runs at most three passes", layer)
-        self.assertIn("files it as is or asks for a rewrite", layer)
-        self.assertIn("unless the owner filed it as is after the third pass", layer)
-
     def test_filing_waits_for_the_owner(self):
         _, body = split(SKILL)
         self.assertRegex(body, r"(?i)only when the owner asks")

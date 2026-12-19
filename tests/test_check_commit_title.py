@@ -23,7 +23,7 @@ def write_config(root, types=TYPES, scopes=()):
     listing = lambda items: ", ".join(f'"{item}"' for item in items)
     (claude / "keel.toml").write_text(
         'version = 1\n[project]\nrepo = "acme/app"\ndefault_branch = "main"\nowners = ["acme"]\n'
-        f"[commits]\ntypes = [{listing(types)}]\nscopes = [{listing(scopes)}]\nsignoff = true\n"
+        f"[commits]\ntypes = [{listing(types)}]\nscopes = [{listing(scopes)}]\n"
     )
 
 
