@@ -253,6 +253,8 @@ Exporting a note tagged `a,b` writes two tags, `a` and `b`. Anyone who imports t
 
 **Fix:** quote a tag that holds a comma.
 
+**Kind:** Correctness
+
 <details><summary>Details</summary>
 
 **Found by:** correctness reviewer (Sonnet)
@@ -267,7 +269,7 @@ cargo test export_tags
 <!-- keel-defect id=R2-C1 -->
 ````
 
-The subject, why it matters, and the fix are the reviewer's words; the checker only proves the problem. Details, folded, says who found the problem and who proved it, and how: `by running:`, `by quoting the file:`, or `by quoting a rule:`, then the proof. The proof never shows the temporary checkout path.
+The subject, why it matters, and the fix are the reviewer's words; the checker only proves the problem. Kind is the problem's kind, as in the summary. Details, folded, says who found the problem and who proved it, and how: `by running:`, `by quoting the file:`, or `by quoting a rule:`, then the proof. The proof never shows the temporary checkout path.
 
 The summary, written so a reader with no context can follow it, has this form (shown for round 2):
 

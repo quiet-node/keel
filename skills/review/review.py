@@ -72,8 +72,9 @@ FOUND_ROW = re.compile(rf"\| (\d+) \| ({KINDS}) \| {CELL} \| {CELL} {TAG} \|")
 FOUND_HEADER = [FOUND_HEADERS[0], "|---|---|---|---|"]
 FULL_TEXT = re.compile(  # a problem with no line comment, folded or, before the fold, as one run of text
     r"(.*?) (?:<details><summary>Details</summary>)?\*\*Why:\*\* .*? \*\*Fix:\*\* .*? \*\*Proof:\*\* (.*?)(?:</details>)?")
-LINE_COMMENT = re.compile(
+LINE_COMMENT = re.compile(  # a line comment posted before Keel named the kind has no Kind line
     r"\*\*issue \(blocking\): [^\n]*\*\*\n\n[^\n]*\n\n\*\*Fix:\*\* [^\n]*\n\n"
+    rf"(?:\*\*Kind:\*\* (?:{KINDS})\n\n)?"
     r"<details><summary>Details</summary>\n\n\*\*Found by:\*\* [^\n]* reviewer \([^\n]*\)\n\n\*\*Proven by:\*\* [^\n]*\n\n"
     rf"((?s:.*))\n</details>\n\n{TAG}"
 )
@@ -653,13 +654,13 @@ def place(item, claim, anchors):
 def line_comment(item, claim, spot, seats):
     """Return the line comment of one new problem on spot, its first and last line.
 
-    It holds the subject, why it matters, the fix, who found and who proved it with the models of the plan's seats,
-    the proof, and the hidden tag.
+    It holds the subject, why it matters, the fix, the kind of the reviewer that raised it, who found and who proved
+    it with the models of the plan's seats, the proof, and the hidden tag, in the order ticket #43 lists them.
     """
     models = {entry["seat"]: entry["model"].capitalize() for entry in seats}
     seat, (first, last) = claim["seat"], spot
     body = (f"**issue (blocking): {inline(claim['subject'])}**\n\n{inline(sentence(claim['why']))}\n\n"
-            f"**Fix:** {inline(sentence(claim['fix']))}\n\n"
+            f"**Fix:** {inline(sentence(claim['fix']))}\n\n**Kind:** {KIND[seat]}\n\n"
             f"<details><summary>Details</summary>\n\n**Found by:** {seat.replace('_', '-')} reviewer ({models[seat]})\n\n"
             f"**Proven by:** checker ({models['verifier']}), {HOW[item['proof']['kind']]}\n\n"
             f"{proof_block(item['proof'])}\n</details>\n\n"
