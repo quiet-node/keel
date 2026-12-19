@@ -16,7 +16,7 @@
         "owners": { "$ref": "#/$defs/names", "minItems": 1, "description": "Logins whose issues count as tickets." }
       }
     },
-    "records": { "$ref": "#/$defs/paths", "description": "Records the ticket checker and reviewers read." },
+    "records": { "$ref": "#/$defs/paths", "description": "Records the reviewers read." },
     "invariants": {
       "type": "array",
       "items": {

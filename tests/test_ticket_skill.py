@@ -50,11 +50,15 @@ class SkillTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, body + fields["allowed-tools"])
 
-    def test_checker_gets_only_the_body_path(self):
+    def test_checker_gets_the_body_and_the_section_table_paths_only(self):
         _, body = split(SKILL)
         step3 = re.search(r"^3\. .*?(?=^4\. )", body, re.S | re.M).group(0)
         self.assertIn("subagent_type: Explore", step3)
-        self.assertIn("followed by the path BODY and nothing else", step3)
+        self.assertIn(
+            "followed by the path BODY and the path `${CLAUDE_PLUGIN_ROOT}/shared/ticket_sections.py`, and nothing else",
+            step3,
+        )
+        self.assertIn("You are given two paths", (SKILL.parent / "checker.md").read_text(encoding="utf-8"))
         self.assertNotIn("CLAUDE_PROJECT_DIR", step3)
 
     def test_filing_waits_for_the_owner(self):

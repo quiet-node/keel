@@ -5,7 +5,7 @@ description: Check the pull request against the Keel rules before pushing, cover
 
 # /keel:pr-check
 
-Run the pull request checks on the current branch. The output is one `PASS` or `FAIL` line per check. This skill changes no file of the repository.
+Run the pull request checks on the current branch. The output is one `PASS`, `FAIL`, or `SKIP` line per check. This skill changes no file of the repository.
 
 Never put the title, the body, or the branch in a command line: write each to a file in a scratch directory and pass the file. Pull request text can hold shell syntax.
 

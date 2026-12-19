@@ -16,7 +16,7 @@ Write one ticket. Work in these steps, in order.
 
    Exit 0 means every section is present. Exit 1 prints a `missing:` or `unknown type` line for each problem: fix the body and run again. Exit 2 means the body file could not be read: fix the path and run again.
 
-3. **Start the checker.** Start one fresh agent: Agent tool, `subagent_type: Explore`, which has no edit or write tools, with `model: sonnet` set explicitly in the call, never a fork. Its prompt is the text of `${CLAUDE_PLUGIN_ROOT}/skills/ticket/checker.md`, followed by the path BODY and nothing else. Do not tell it your opinion of the ticket.
+3. **Start the checker.** Start one fresh agent: Agent tool, `subagent_type: Explore`, which has no edit or write tools, with `model: sonnet` set explicitly in the call, never a fork. Its prompt is the text of `${CLAUDE_PLUGIN_ROOT}/skills/ticket/checker.md`, followed by the path BODY and the path `${CLAUDE_PLUGIN_ROOT}/shared/ticket_sections.py`, and nothing else. Do not tell it your opinion of the ticket.
 
 4. **Show the result.** Show the owner the checker's answer exactly as returned: the first line (`PASS` or `REWRITE`) and every finding. Show the body too.
    - `PASS`: the ticket may be filed.
