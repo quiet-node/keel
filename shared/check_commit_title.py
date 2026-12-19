@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check a Conventional Commits 1.0.0 title, or a whole commit message.
 
-Allowed types and scopes come from `.claude/keel.toml` through keel_config.
-Exit 0 when valid, 1 when invalid, 2 when the config cannot be loaded.
+The allowed types are TYPES, the one list Keel keeps for tickets, branches, and commit titles.
+Allowed scopes come from `commits.scopes` in `.claude/keel.toml` through keel_config.
+Exit 0 when valid, 1 when invalid, 2 when the config or the message file cannot be read.
 """
 
 import argparse
@@ -15,12 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import keel_config  # noqa: E402
 
+TYPES = ("feat", "fix", "docs", "refactor", "test", "perf", "chore")
 TITLE_PATTERN = re.compile(r"^([^():!\s]+)(?:\(([^)]*)\))?(!)?:(.*)$")
 SUFFIX_PATTERN = re.compile(r"\s\(#\d+\)$")
 SIGNOFF_PATTERN = re.compile(r"^Signed-off-by: \S.* <[^<>\s]+@[^<>\s]+>$")
 
 
-def check_title(title, types, scopes, squash):
+def check_title(title, scopes, squash):
     """Return a list of error strings for `title`; empty when the title is valid."""
     if "\n" in title or "\r" in title:
         return ["title error: the title must be one line"]
@@ -33,8 +35,8 @@ def check_title(title, types, scopes, squash):
     if not match:
         return errors + ["title error: expected '<type>(<scope>)!: <description>'"]
     kind, scope, _, rest = match.groups()
-    if kind not in types:
-        errors.append(f"title error: type '{kind}' is not allowed; allowed types: {', '.join(types)}")
+    if kind not in TYPES:
+        errors.append(f"title error: type '{kind}' is not allowed; allowed types: {', '.join(TYPES)}")
     if scope is not None:
         if not scope:
             errors.append("title error: the scope is empty")
@@ -56,10 +58,10 @@ def check_title(title, types, scopes, squash):
     return errors
 
 
-def check_message(text, types, scopes, squash):
+def check_message(text, scopes, squash):
     """Return error strings for a whole commit message: a title, a blank line, sign-off lines."""
     lines = text.rstrip("\n").split("\n")
-    errors = check_title(lines[0], types, scopes, squash)
+    errors = check_title(lines[0], scopes, squash)
     trailers = [line for line in lines[1:] if line.strip()]
     seen = set()
     for line in trailers:
@@ -93,15 +95,16 @@ def main(argv=None):
     except keel_config.ConfigError as error:
         print(error, file=sys.stderr)
         return 2
-    if "commits" not in config:
-        print("commits: required table is missing from .claude/keel.toml", file=sys.stderr)
-        return 2
-    types, scopes = config["commits"]["types"], config["commits"].get("scopes", [])
+    scopes = config.get("commits", {}).get("scopes", [])
     if args.title is not None:
-        errors = check_title(args.title, types, scopes, args.squash)
+        errors = check_title(args.title, scopes, args.squash)
     else:
-        text = Path(args.message_file).read_text()
-        errors = check_message(text, types, scopes, args.squash)
+        try:
+            text = Path(args.message_file).read_text()
+        except (OSError, ValueError) as error:
+            print(f"error: {args.message_file}: {error}", file=sys.stderr)
+            return 2
+        errors = check_message(text, scopes, args.squash)
     for error in errors:
         print(error, file=sys.stderr)
     return 1 if errors else 0

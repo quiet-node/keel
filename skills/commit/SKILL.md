@@ -9,13 +9,12 @@ Commit the staged change. The commit is a title and a sign-off trailer, nothing 
 
 ## Steps
 
-1. Read the branch name with `git branch --show-current`. It has the form `<type>/<n>-<slug>`. Take the ticket number `<n>` and the branch prefix `<type>` from it. If the name does not match, stop and say so.
-2. Read the ticket type: `gh issue view <n> --json body`. The type is the line under the `## Type` heading.
-3. Map the ticket type to a commit type through `tickets.types` in `.claude/keel.toml`. If the ticket type is not a key there, stop and say so.
-4. If the branch prefix and the mapped commit type differ, stop with a message naming both. Do not commit.
-5. Draft the title as `<type>: <description>`. The description says what the change does, in the imperative, in one line. Write no backtick, `$`, double quote or backslash in it: the shell would change the title between the check and the commit. Add `(<scope>)` only when `commits.scopes` lists scopes. Add `!` before the colon only for a breaking change.
-6. Check it: `python3 "${CLAUDE_PLUGIN_ROOT}/shared/check_commit_title.py" --title "<title>"`. On exit 1, fix the title from the printed errors and check again. On exit 2, stop and report the config error.
-7. Commit: `git commit -s -m "<title>"`. Use exactly one `-m`. The commit then holds the title and one `Signed-off-by:` line.
+1. Read the branch name with `git branch --show-current`. Read the config from the pull request's base branch, as CI does: the base is `gh pr view --json baseRefName --jq .baseRefName`, or, when no pull request exists for the branch, the default branch, `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`. Call it `<base>`, run `git fetch origin <base>`, and read `git show origin/<base>:.claude/keel.toml`. If its `branches.grandfathered` list holds the branch name, the branch keeps its old name: skip to step 4, with `<type>` the commit type that fits the change. Otherwise the branch has the form `<type>/<n>-<slug>`. Take the ticket number `<n>` and the branch prefix `<type>` from it. If the name does not match, stop and say so.
+2. Read the ticket type: `gh issue view <n> --json body`. The type is the first non-blank line under the `## Type` heading, less any trailing part in parentheses, so `fix (CI)` gives `fix`.
+3. If the ticket type and the branch prefix differ, ignoring letter case, stop with a message naming both. Do not commit.
+4. Draft the title as `<type>: <description>`, where `<type>` is the branch prefix, or on a grandfathered branch the type step 1 chose. The description says what the change does, in the imperative, in one line. Write no backtick, `$`, double quote or backslash in it: the shell would change the title between the check and the commit. Add `(<scope>)` only when `commits.scopes` lists scopes. Add `!` before the colon only for a breaking change.
+5. Check it: `python3 "${CLAUDE_PLUGIN_ROOT}/shared/check_commit_title.py" --title "<title>"`. On exit 1, fix the title from the printed errors and check again. On exit 2, stop and report the config error.
+6. Commit: `git commit -s -m "<title>"`. Use exactly one `-m`. The commit then holds the title and one `Signed-off-by:` line.
 
 ## Never
 

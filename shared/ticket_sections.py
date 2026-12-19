@@ -1,13 +1,14 @@
 """The one table of required ticket sections, and the parser that checks a ticket body against it.
 
-Public API (Python 3 standard library only; no config loader is imported, callers pass the
-loaded config dict):
+Public API (Python 3 standard library only; no config is read):
 
 - COMMON, EXTRA: the table. Nothing else in Keel keeps a copy.
-- required_sections(ticket_type, config) -> list[str]
-      Section names a ticket of this type must have: the 8 common ones in table order, then the
-      extras of the type. The type is matched ignoring case against the keys of
-      config["tickets"]["types"]; any other value raises UnknownTypeError.
+- TYPES: the one list of types, owned by check_commit_title and re-exported here. EXTRA has one
+  key per type, in the same order.
+- required_sections(ticket_type) -> list[str]
+      Section names a ticket of this type must have: the 6 common ones in table order, then the
+      extras of the type. The type is matched ignoring case against TYPES; any other value
+      raises UnknownTypeError.
 - parse(body, names=None) -> dict[str, str]
       Sections of a Markdown body. A heading at level 2 or 3 starts a section; matching ignores
       case, so keys are the casefolded heading text and values are the stripped text. Rules:
@@ -24,10 +25,10 @@ loaded config dict):
       there is no text.
 - is_blank(text) -> bool
       True for empty text, whitespace, and GitHub's "_No response_" placeholder.
-- missing_sections(body, config) -> list[str]
+- missing_sections(body) -> list[str]
       Required sections the body lacks or leaves blank, as table names in table order. A body with
-      no usable Type is checked against the 8 common sections only, so "Type" is reported.
-      Raises UnknownTypeError when the Type is not a configured type.
+      no usable Type is checked against the 6 common sections only, so "Type" is reported.
+      Raises UnknownTypeError when the Type is not in TYPES.
 
 The order of the list returned by required_sections is the template order of COMMON, then the
 extras of the type in EXTRA order.
@@ -35,25 +36,25 @@ extras of the type in EXTRA order.
 
 import re
 
+from check_commit_title import TYPES
+
 COMMON = (
     "Type",
     "Goal",
     "Why",
     "Acceptance criteria",
-    "Must not break",
-    "Test first",
     "Out of scope",
     "Size estimate",
 )
 
 EXTRA = {
-    "feature": ("Who uses it", "Usage example"),
-    "bug": ("Steps to reproduce", "Expected", "Actual"),
+    "feat": ("Who uses it", "Usage example"),
+    "fix": ("Steps to reproduce", "Expected", "Actual"),
     "docs": ("Which document", "Reader outcome"),
-    "tidy-up": ("Behavior unchanged",),
-    "rules": (),
+    "refactor": ("Behavior unchanged",),
     "test": ("Pinned behavior",),
     "perf": ("Benchmark", "Before and after"),
+    "chore": (),
 }
 
 NO_RESPONSE = "_no response_"
@@ -62,22 +63,21 @@ KNOWN_NAMES = frozenset(
 )
 
 _HEADING = re.compile(r"^ {0,3}#{2,3}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
-_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+# A backtick fence's info string holds no backtick (CommonMark 4.5), so "```a```" is inline code.
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _TRAILING_PAREN = re.compile(r"(?<=[^\s(])\s*\(.*\)$")
 
 
 class UnknownTypeError(ValueError):
-    """The ticket type is not one of the configured types."""
+    """The ticket type is not one of TYPES."""
 
 
-def required_sections(ticket_type, config):
+def required_sections(ticket_type):
     """Return the section names a ticket of ticket_type must have, in template order."""
-    types = config["tickets"]["types"]
     wanted = ticket_type.casefold()
-    for name in types:
-        if name.casefold() == wanted:
-            return [*COMMON, *EXTRA.get(wanted, ())]
-    raise UnknownTypeError(f"unknown type {ticket_type!r}; valid types: {', '.join(types)}")
+    if wanted not in EXTRA:
+        raise UnknownTypeError(f"unknown type {ticket_type!r}; valid types: {', '.join(TYPES)}")
+    return [*COMMON, *EXTRA[wanted]]
 
 
 def is_blank(text):
@@ -125,10 +125,10 @@ def parse(body, names=None):
     return sections
 
 
-def missing_sections(body, config):
+def missing_sections(body):
     """Return the required sections body lacks or leaves blank, in table order."""
     sections = parse(body, KNOWN_NAMES)
     type_text = sections.get("type", "")
     ticket_type = "" if is_blank(type_text) else parse_type(type_text)
-    required = required_sections(ticket_type, config) if ticket_type else list(COMMON)
+    required = required_sections(ticket_type) if ticket_type else list(COMMON)
     return [name for name in required if is_blank(sections.get(name.casefold(), ""))]

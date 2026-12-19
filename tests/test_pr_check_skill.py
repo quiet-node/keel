@@ -20,12 +20,13 @@ class SkillTest(unittest.TestCase):
         self.assertNotIn(": ", keys["description"], "an unquoted YAML value cannot hold a colon and a space")
         in_order = (
             "git branch --show-current",
+            "baseRefName",
             "gh repo view",
             "check_pr.py",
             "--ticket-number",
             "gh api repos/",
-            "--config-ref origin/",
             "--base origin/",
+            "--head HEAD",
             "Never push",
         )
         positions = []
@@ -42,8 +43,9 @@ class SkillTest(unittest.TestCase):
         self.assertNotRegex(self.text, r"--(title|body|branch)\s")
         self.assertIn("never put the title, the body, or the branch in a command", self.text.lower())
 
-    def test_the_config_ref_rule_covers_the_check_run_only(self):
-        self.assertIn("Never run the checks of step 6 without `--config-ref`", self.text)
+    def test_the_config_always_comes_from_the_base(self):
+        self.assertNotIn("--config", self.text)
+        self.assertIn("reads the config from the base commit", self.text)
 
     def test_shows_every_line_and_never_pushes(self):
         self.assertIn("every line", self.text)

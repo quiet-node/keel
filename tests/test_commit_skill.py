@@ -21,8 +21,16 @@ class SkillTest(unittest.TestCase):
             "git branch --show-current",
             "ticket number",
             "gh issue view",
-            "tickets.types",
             "differ",
+            "ignoring letter case",
+            "`fix (CI)` gives `fix`",
+            "branches.grandfathered",
+            "the pull request's base branch",
+            "gh pr view --json baseRefName --jq .baseRefName",
+            "when no pull request exists for the branch, the default branch",
+            "gh repo view --json defaultBranchRef --jq .defaultBranchRef.name",
+            "git fetch origin <base>",
+            "git show origin/<base>:.claude/keel.toml",
             "check_commit_title.py",
             'git commit -s -m "<title>"',
             "exactly one `-m`",
@@ -32,6 +40,10 @@ class SkillTest(unittest.TestCase):
         ):
             with self.subTest(required=required):
                 self.assertIn(required, self.text)
+        self.assertNotIn("tickets.types", self.text)
+        self.assertNotIn("config on the default branch", self.text)
+        self.assertNotIn("origin/$(", self.text)
+        self.assertEqual(self.text.count("keel.toml"), 1, "the config is read once, for branches.grandfathered")
         self.assertEqual(self.text.count("git commit"), 1)
         self.assertNotIn("git push", self.text.replace("Never push", ""))
 

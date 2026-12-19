@@ -1,23 +1,15 @@
 name: Keel pull request check
 
-# Reusable workflow: a project calls it pinned by full commit hash. The scripts come from Keel at
-# the commit of this file; the config comes from the base commit, so a pull request cannot change
-# the rules it is judged by. Title, body, and branch are read from the event file by the script and
-# never written into a shell command.
+# Reusable: a project calls it pinned by full commit hash. It reads git objects of the pull request
+# and never runs its code; the config comes from the base commit. Title, body, and branch are read
+# from the event file by the script and never written into a shell command.
 on:
   workflow_call:
-    inputs:
-      config_path:
-        description: Path of the Keel config in the calling repository.
-        type: string
-        required: false
-        default: .claude/keel.toml
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  checks:
+  check:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -25,24 +17,21 @@ jobs:
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      CONFIG_PATH: ${{ inputs.config_path }}
+      CHECK: keel/skills/pr-check/check_pr.py
     steps:
-      - name: Check out Keel at the commit of this workflow
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: keel
           persist-credentials: false
-      - name: Check out the base commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base
           fetch-depth: 0
           persist-credentials: false
-      - name: Check out the head commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           ref: ${{ github.event.pull_request.head.sha }}
@@ -52,17 +41,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - name: Bring the head commits into the base checkout
-        run: git -C base fetch --no-tags ../head HEAD
+      - run: git -C base fetch --no-tags ../head HEAD
       - name: Fetch the ticket
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if number=$(python3 keel/skills/pr-check/check_pr.py --ticket-number --event-path "$GITHUB_EVENT_PATH"); then
-            gh api "repos/${GITHUB_REPOSITORY}/issues/${number}" > "$RUNNER_TEMP/ticket.json" || rm -f "$RUNNER_TEMP/ticket.json"
-          fi
-      - name: Run the checks
+          n=$(python3 "$CHECK" --ticket-number --event-path "$GITHUB_EVENT_PATH") || exit 0
+          gh api "repos/$GITHUB_REPOSITORY/issues/$n" > "$RUNNER_TEMP/ticket.json" || rm -f "$RUNNER_TEMP/ticket.json"
+      - name: Run the check
         run: |
-          args=(--event-path "$GITHUB_EVENT_PATH" --repo-dir base --config "$CONFIG_PATH" --config-ref "$BASE_SHA" --base "$BASE_SHA" --head "$HEAD_SHA")
+          args=(--event-path "$GITHUB_EVENT_PATH" --repo-dir base --base "$BASE_SHA" --head "$HEAD_SHA")
           if [ -f "$RUNNER_TEMP/ticket.json" ]; then args+=(--ticket-file "$RUNNER_TEMP/ticket.json"); fi
-          python3 keel/skills/pr-check/check_pr.py "${args[@]}"
+          python3 "$CHECK" "${args[@]}"
