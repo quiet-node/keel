@@ -28,9 +28,10 @@ CONFIG = {"version": 1, "project": {"owners": ["Acme"]}}
 REPO = "acme/widgets"
 
 
-def marker(number, head, result="not_clean", login="acme", rest="\nround text"):
-    """Return a round comment by login whose first line is the marker."""
-    body = f"<!-- keel-review round={number} head={head} result={result} -->{rest}"
+def marker(number, head, result="not_clean", login="acme", rest="\nround text", base=None):
+    """Return a round comment by login whose first line is the marker, with base when given."""
+    based = f" base={base}" if base else ""
+    body = f"<!-- keel-review round={number} head={head}{based} result={result} -->{rest}"
     return {"author": {"login": login}, "body": body}
 
 
@@ -183,9 +184,33 @@ class PlanRounds(ReviewCase):
                 self.assertIn("skip or repeat", self.assertStops(2, self.plan, pull_request(self.head, comments)))
 
     def test_clean_same_head_is_done(self):
-        plan = self.plan(pull_request(self.head, [marker(1, self.head, "clean")]))
+        plan = self.plan(pull_request(self.head, [marker(1, self.head, "clean", base=self.base)]))
         self.assertEqual(plan, {"done": "clean", "head": self.head})
         self.assertFalse((self.out / "plan.json").exists())
+
+    def test_clean_holds_when_the_default_branch_moves(self):
+        clean = marker(1, self.head, "clean", base=self.base)
+        self.repo.git("checkout", "-q", "main")
+        tip = self.repo.commit({"other.py": "b = 1\n"}, "main moves")
+        self.repo.git("checkout", "-q", "feature")
+        self.assertEqual(self.plan(pull_request(self.head, [clean]), base=tip)["done"], "clean")
+
+    def test_clean_on_another_base_restarts(self):
+        stack = self.head
+        self.new_head("a = 3\n")
+        clean = marker(1, self.head, "clean", base=stack)
+        self.assertEqual(self.plan(pull_request(self.head, [clean]), base=stack)["done"], "clean")
+        plan = self.plan(pull_request(self.head, [clean]))
+        self.assertEqual((plan["round"], plan["since"], plan["merge_base"]), (1, None, self.base))
+
+    def test_clean_without_base_restarts(self):
+        plan = self.plan(pull_request(self.head, [marker(1, self.head, "clean")]))
+        self.assertEqual(plan["round"], 1)
+
+    def test_old_markers_without_base_still_count(self):
+        first = self.head
+        self.new_head("a = 3\n")
+        self.assertEqual(self.plan(pull_request(self.head, [marker(1, first)]))["round"], 2)
 
     def test_clean_then_push_restarts(self):
         first, second = self.head, self.new_head("a = 3\n")
@@ -360,6 +385,7 @@ class Finish(unittest.TestCase):
     def write(self, number=1, claims=("R1-C1",), prior=(), comments=None, head=None, verdicts=()):
         """Write plan.json, claims.json, pr-now.json, and verdicts.json for one round."""
         plan = {"round": number, "scope": "whole", "since": None, "head": self.head, "base": "b" * 40,
+                "merge_base": "d" * 40,
                 "n": 12, "repo": REPO, "ticket": 7, "owners": ["Acme"], "markers": len(comments or []),
                 "seats": [], "prior_defects": [{"id": id_, "text": f"{id_}: old"} for id_ in prior]}
         listed = [{"id": id_, "seat": "correctness", "where": "src/acme.py:2"} for id_ in claims]
@@ -437,7 +463,7 @@ class Finish(unittest.TestCase):
         self.write(verdicts=[proven("R1-C1")])
         _, body = self.finish()
         first = review.MARKER.fullmatch(body.split("\n", 1)[0])
-        self.assertEqual(first.groups(), ("1", self.head, "not_clean"))
+        self.assertEqual(first.groups(), ("1", self.head, "d" * 40, "not_clean"))
 
     def test_render_escapes(self):
         text = "x `y` | z\n# heading @acme <img> [a](b)"

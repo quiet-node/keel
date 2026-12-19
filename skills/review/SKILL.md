@@ -22,7 +22,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
    python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" plan --config <tmp>/keel.toml --pr <tmp>/pr.json --login <me> --base <base> --repo <repo> --out <tmp>
    ```
 
-   Exit 0 writes `<tmp>/plan.json`, `<tmp>/diff.patch`, and one `<tmp>/prompt-<seat>.md` per reviewer, and prints the plan. If it prints `"done": "clean"`, tell the owner this head is already clean, and stop.
+   Exit 0 writes `<tmp>/plan.json`, `<tmp>/diff.patch`, and one `<tmp>/prompt-<seat>.md` per reviewer, and prints the plan. If it prints `"done": "clean"`, tell the owner this head is already clean against this base, and stop.
 
 4. **Head checkout.** Take `<head>` from the plan's `head`, and run `git worktree add --detach <tmp>/head <head>`. The agents run commands there; the session never moves into it.
 
@@ -37,6 +37,6 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 9. **Post.** Run `gh pr comment <n> --repo <repo> --body-file <tmp>/round.md`. Never pass the comment as inline text, and never use `--edit-last` or `--delete-last`. Then run `git worktree remove --force <tmp>/head`.
 
 10. **Tell the owner the result** that `finish` printed:
-    - `clean`: the review is done for this head. Any later push starts a new series at round 1.
+    - `clean`: the review is done for this head and base. Any later push, or a new base for the pull request, starts a new series at round 1.
     - `not_clean`: for each proven defect, commit a test that fails first, then the fix, then run the next round. Rounds 1 and 2 review the whole pull request; rounds 3 and 4 review only the commits since the last round.
     - `stopped`: round 4 was not clean. Keel runs no further round; the owner decides.
