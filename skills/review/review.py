@@ -72,8 +72,9 @@ FOUND_ROW = re.compile(rf"\| (\d+) \| ({KINDS}) \| {CELL} \| {CELL} {TAG} \|")
 FOUND_HEADER = [FOUND_HEADERS[0], "|---|---|---|---|"]
 FULL_TEXT = re.compile(  # a problem with no line comment, folded or, before the fold, as one run of text
     r"(.*?) (?:<details><summary>Details</summary>)?\*\*Why:\*\* .*? \*\*Fix:\*\* .*? \*\*Proof:\*\* (.*?)(?:</details>)?")
-LINE_COMMENT = re.compile(
+LINE_COMMENT = re.compile(  # a line comment posted before Keel named the kind has no Kind line
     r"\*\*issue \(blocking\): [^\n]*\*\*\n\n[^\n]*\n\n\*\*Fix:\*\* [^\n]*\n\n"
+    rf"(?:\*\*Kind:\*\* (?:{KINDS})\n\n)?"
     r"<details><summary>Details</summary>\n\n\*\*Found by:\*\* [^\n]* reviewer \([^\n]*\)\n\n\*\*Proven by:\*\* [^\n]*\n\n"
     rf"((?s:.*))\n</details>\n\n{TAG}"
 )
@@ -174,8 +175,7 @@ def threads_of(pages):
                     and isinstance(first.get("body"), str) and isinstance(first.get("path"), str)
                     and isinstance(line, int) and isinstance(node.get("isResolved"), bool)):
                 found.append({"thread": node["id"], "resolved": node["isResolved"], "comment": comment,
-                              "review": review_id, "login": login, "body": first["body"], "path": first["path"],
-                              "line": line})
+                              "review": review_id, "login": login, "body": first["body"]})
     return found
 
 
@@ -487,7 +487,8 @@ def finish(out):
     """Check the verdicts and the pull request now, write review.json and replies.json, and return what to print.
 
     That is the result, and each proven defect that predates the pull request: it is never posted, so the owner
-    can open a ticket for it.
+    can open a ticket for it. A prior defect proven again counts as owned whatever its verdict says: it was posted
+    as this pull request's, and stays open until a round marks it fixed.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     claims = read_json(Path(out) / "claims.json", 2)
@@ -500,7 +501,9 @@ def finish(out):
     threads = {item["thread"]: item for item in threads_of(read_pages(Path(out) / "threads-now.json", 2))}
     expected = {claim["id"]: claim for claim in claims["claims"] + plan["prior_defects"]}
     items = check_verdicts(read_json(Path(out) / "verdicts.json", 1), expected)
-    proven = [{**item, "proof": scrubbed(item["proof"], out)} for item in items if item["verdict"] == "proven"]
+    prior_ids = {prior["id"] for prior in plan["prior_defects"]}
+    proven = [{**item, "proof": scrubbed(item["proof"], out), "owned": item["owned"] or item["id"] in prior_ids}
+              for item in items if item["verdict"] == "proven"]
     defects = [item for item in proven if item["owned"]]
     result = "clean" if not defects else "stopped" if plan["round"] == MAX_ROUND else "not_clean"
     review, replies = render(plan, result, proven, expected, threads)
@@ -653,13 +656,13 @@ def place(item, claim, anchors):
 def line_comment(item, claim, spot, seats):
     """Return the line comment of one new problem on spot, its first and last line.
 
-    It holds the subject, why it matters, the fix, who found and who proved it with the models of the plan's seats,
-    the proof, and the hidden tag.
+    It holds the subject, why it matters, the fix, the kind of the reviewer that raised it, who found and who proved
+    it with the models of the plan's seats, the proof, and the hidden tag, in the order ticket #43 lists them.
     """
     models = {entry["seat"]: entry["model"].capitalize() for entry in seats}
     seat, (first, last) = claim["seat"], spot
     body = (f"**issue (blocking): {inline(claim['subject'])}**\n\n{inline(sentence(claim['why']))}\n\n"
-            f"**Fix:** {inline(sentence(claim['fix']))}\n\n"
+            f"**Fix:** {inline(sentence(claim['fix']))}\n\n**Kind:** {KIND[seat]}\n\n"
             f"<details><summary>Details</summary>\n\n**Found by:** {seat.replace('_', '-')} reviewer ({models[seat]})\n\n"
             f"**Proven by:** checker ({models['verifier']}), {HOW[item['proof']['kind']]}\n\n"
             f"{proof_block(item['proof'])}\n</details>\n\n"
@@ -825,6 +828,15 @@ def open_defects(series, threads, owners):
     return list(still.values())
 
 
+def escaped(text):
+    """Return text with each character that is not printable as its backslash escape.
+
+    A stop message can carry a path name the pull request chose, and the lead shows that message to the owner, so a
+    line break, a terminal escape, or a lone surrogate in it must never start a line of its own or reach the lead raw.
+    """
+    return "".join(char if char.isprintable() else char.encode("unicode_escape").decode("ascii") for char in text)
+
+
 def main(argv=None):
     """Run one command; return the process exit code."""
     parser = argparse.ArgumentParser(prog="review.py", description="Plan, check, and record one round of Keel review.")
@@ -856,7 +868,7 @@ def main(argv=None):
         else:
             shown = {"links": link(args.out, args.comments)}
     except (keel_config.ConfigError, keel_config.ChangeError, ReviewError) as error:
-        print(error, file=sys.stderr)
+        print(escaped(str(error)), file=sys.stderr)
         return getattr(error, "code", 2)
     print(json.dumps(shown, indent=2))
     return 0

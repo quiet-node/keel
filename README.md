@@ -22,7 +22,7 @@ Example: for ticket #12 on `acme/notes`, the branch is `feat/12-export-csv`, the
 
 Runs one round of review on a pull request and posts it as one GitHub pull request review, with a comment on the line of each problem it proves. Independent reviewers read the change, a verifier proves or refutes every claim by running it or quoting the line it is about, and a script computes the result. A round never changes the branch. The rules are in "Review rules" below.
 
-Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change. If the review says `not clean` and has one comment on `src/export.rs` line 31, you commit a failing test, then the fix, and run `/keel:review 31` again for round 2.
+Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change. If the review says `❌ failed` and has one comment on `src/export.rs` line 31, you commit a failing test, then the fix, and run `/keel:review 31` again for round 2.
 
 ### `/keel:commit`
 
@@ -32,7 +32,7 @@ Example: on `feat/12-export-csv`, Keel commits `feat: export notes to CSV` with 
 
 ### `/keel:setup`
 
-Turns on the pull request check in the current repository through `gh`, so nobody visits a GitHub settings page by hand. Run it once, from the root of the project's checkout, as an admin of the repository. It prints one line per step (`PASS` when already set, `DONE` when set now), and running it again changes nothing already set. See Install for the steps.
+Turns on the pull request check in the current repository through `gh`, so nobody visits a GitHub settings page by hand. Run it once, from the root of the project's checkout, as an admin of the repository. It prints one line per step (`PASS` when already set, `DONE` when set now, `ASK` when it waits for your word, `TODO` when it waits for you to act, `FAIL` when a step is refused or fails), and running it again changes nothing already set. See Install for the steps.
 
 Example: in `acme/notes`, `/keel:setup` allows `pull_request_target` for the caller, opens a pull request that adds `.github/workflows/keel-pr-check.yml`, and asks once whether to merge it. On yes, it merges, requires the check `pr-check / check` on the default branch, and makes every merge wait until each review conversation, Keel's review threads included, is resolved.
 
@@ -113,9 +113,9 @@ All project values live in `.claude/keel.toml`. The schema is `shared/keel.schem
 | `commits.scopes` | list of strings | Allowed Conventional Commits scopes, as in `feat(api): ...`. Empty or absent means no scope is used. |
 | `branches.grandfathered` | list of strings | Branches open at adoption that keep their old names. A listed branch skips the branch check, and its title type need not equal the branch prefix. The title is still checked for form and scope. |
 | `pull_requests.size.limit` | integer | Most product lines a pull request may add. Leave the table out for no limit. |
-| `pull_requests.size.product_paths` | list of globs | Paths whose added lines count. Required with `limit`. |
-| `pull_requests.size.exclude` | list of globs | Paths left out of the count. |
-| `paths.rules` | list of globs | Rules paths: the files that define how the project works, such as `CLAUDE.md` and `.github/**`. A glob ending in `/` means the folder and everything below. Matched without regard to letter case. |
+| `pull_requests.size.product_paths` | list of globs | Paths whose added lines count, written from the repository root with no leading `/`. Required with `limit`. |
+| `pull_requests.size.exclude` | list of globs | Paths left out of the count, written from the repository root with no leading `/`. |
+| `paths.rules` | list of globs | Rules paths: the files that define how the project works, such as `CLAUDE.md` and `.github/**`. Written from the repository root: a glob that starts with `/`, such as `/CLAUDE.md`, is refused as a config error, so write `CLAUDE.md`. A glob ending in `/` means the folder and everything below. Matched without regard to letter case. |
 
 Not configurable, by design: the type list, the review models, the number of review rounds, and the review seats. They are the same in every project, which is what makes the format shared.
 
@@ -158,7 +158,7 @@ Every ticket has six sections, in this order of use: Type, Goal, Why, Acceptance
 | `perf` | Benchmark, Before and after |
 | `chore` | none |
 
-Each section is a `##` heading. The Type section holds the type name alone. The table is kept in `shared/ticket_sections.py`.
+Each section is a `##` heading. The Type section holds the type name alone. An HTML comment outside code counts as no text, as GitHub never shows it. The table is kept in `shared/ticket_sections.py`.
 
 The checker looks for two things only: every section is filled in, and the ticket asks for one thing. A Goal that joins two outcomes with "and" is two tickets.
 
@@ -205,9 +205,9 @@ About 80 product lines.
 
 - **One ticket.** The pull request body names exactly one ticket with `Closes #n`, `Part of #n`, or another closing keyword GitHub recognises (`Fixes`, `Resolves`, and the same forms with `owner/repo#n` or an issue URL). The ticket must be in this repository, so a reference with `owner/repo#n` or an issue URL is counted but fails the check: write `#n`. The ticket must be an issue and not a pull request, and must be written by a listed owner. Two references fail, so `Fixes #9` beside `Part of #5` is refused.
 - **Branch.** The name is `<type>/<n>-<slug>`: a type from the list, the ticket number, and a slug of lowercase letters, digits, and hyphens, as in `feat/12-export-csv`. The number equals the ticket, and the type equals the ticket's Type section. A branch listed in `branches.grandfathered` is exempt.
-- **Title.** A Conventional Commits title, `<type>(<scope>)!: <description>`, whose type equals the branch type. The scope is optional and must be in `commits.scopes`. A `(#n)` suffix fails here; it belongs only on the title of the squash commit, which the merge adds.
+- **Title.** A Conventional Commits title, `<type>(<scope>)!: <description>`, whose type equals the branch type. The scope is optional and must be in `commits.scopes`. The title is one line with no control character, such as a tab, and no Unicode line separator. A `(#n)` suffix fails here; it belongs only on the title of the squash commit, which the merge adds.
 - **Size, optional.** With `pull_requests.size` set, the added lines in `product_paths` (minus `exclude`) must stay at or under `limit`. A pull request over the limit still passes when its ticket carries the `labels.slice_plan` label. The check is skipped when `pull_requests.size` is not set. A file that git reads as binary, or that holds a bare carriage return, counts by its line breaks, and no `.gitattributes` file changes the count.
-- **Rules paths alone.** A pull request that changes any rules path changes nothing else. Rules paths are the `paths.rules` globs, matched without regard to letter case, plus four things that always count: `.claude/keel.toml`, `.gitmodules`, every symbolic link, and every submodule. A link counts when it is added, removed, or retargeted. A changed file also counts when a symbolic link reads it under a rules path: a link on the file or on any folder above it, followed through every further link, on the base, the head, or the merged tree. A link that is absolute, leaves the repository, or passes more than 40 links reads nothing and is ignored. A file read under more than 256 names, as a link to its own folder gives, cannot be judged: the check stops with an error. Keel judges the tree the squash merge would produce, so a branch with more than one merge base cannot hide a rules file change beside code. A branch that does not merge cleanly into its base branch cannot be judged: the check stops with an error, not a `FAIL` line. Rebase or merge first.
+- **Rules paths alone.** A pull request that changes any rules path changes nothing else. Rules paths are the `paths.rules` globs, matched as a checkout that ignores case reads names (so `CLAUDE.md` and `claude.md`, `straße` and `STRASSE`, or an accent written as one character or as two, are one name), plus four things that always count: `.claude/keel.toml`, `.gitmodules`, every symbolic link, and every submodule. A link counts when it is added, removed, or retargeted. A changed file also counts when a symbolic link reads it under a rules path: a link on the file or on any folder above it, followed through every further link, on the base, the head, or the merged tree. A link that passes more than 40 links reads nothing and is ignored. A link whose target is absolute or holds a NUL byte, or that climbs above the repository on any step (even to come back in, as `../<checkout folder>/guide.md` does), reads whatever the checkout holds, so it cannot be judged: while the head or the merged tree holds one, the check stops with an error naming it, even when the link has nothing to do with rules, such as `bin/python` pointing at `/usr/bin/python3`. To fix it, remove the link or make its target a relative path inside the repository, in a pull request that changes nothing else. A link like this that only the base holds is ignored, so that pull request passes as a rules change. A file read under more than 256 names, as a link to its own folder gives, cannot be judged: the check stops with an error. Keel judges the tree the squash merge would produce, so a branch with more than one merge base cannot hide a rules file change beside code. A branch that does not merge cleanly into its base branch cannot be judged: the check stops with an error, not a `FAIL` line. Rebase or merge first.
 
 CI reads the title, body, and branch from the event file, never from a shell, and treats them as text only. It needs git 2.40 or later.
 
@@ -242,7 +242,7 @@ A new push after a clean round starts a new series at round 1.
 
 **Fixing.** A proven defect gets a failing test before its fix: commit the test, then the fix, then run the next round. A fix to text only, such as a typo or a wrong comment, needs no test.
 
-**Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is not posted and does not block a clean result. `finish` prints it for the owner, who can open a ticket for it.
+**Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is not posted and does not block a clean result. `finish` prints it for the owner, who can open a ticket for it. A problem an earlier round posted is never one of these: proven again, it blocks.
 
 **The round review.** Each round is one GitHub pull request review on the head commit, of type "Comment" (GitHub refuses an approval from the pull request's author). Each new proven problem is a comment on its lines of the file, on the head side of the diff. A reviewer names a line the pull request changes, one line, `path:N`, or a range, `path:N-M`. GitHub accepts a line comment on any line of the diff, an added line or an unchanged line shown around a change; a range that one part of the diff shows whole gets one comment on the range, and otherwise the comment goes on line `N` alone. The comment follows Conventional Comments:
 
@@ -252,6 +252,8 @@ A new push after a clean round starts a new series at round 1.
 Exporting a note tagged `a,b` writes two tags, `a` and `b`. Anyone who imports the file gets tags they never made.
 
 **Fix:** quote a tag that holds a comma.
+
+**Kind:** Correctness
 
 <details><summary>Details</summary>
 
@@ -267,7 +269,7 @@ cargo test export_tags
 <!-- keel-defect id=R2-C1 -->
 ````
 
-The subject, why it matters, and the fix are the reviewer's words; the checker only proves the problem. Details, folded, says who found the problem and who proved it, and how: `by running:`, `by quoting the file:`, or `by quoting a rule:`, then the proof. The proof never shows the temporary checkout path.
+The subject, why it matters, and the fix are the reviewer's words; the checker only proves the problem. Kind is the problem's kind, as in the summary. Details, folded, says who found the problem and who proved it, and how: `by running:`, `by quoting the file:`, or `by quoting a rule:`, then the proof. The proof never shows the temporary checkout path.
 
 The summary, written so a reader with no context can follow it, has this form (shown for round 2):
 

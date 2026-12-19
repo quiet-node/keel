@@ -64,6 +64,10 @@
   },
   "$defs": {
     "names": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Glob patterns; ** matches any depth." }
+    "paths": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "pattern": "^[^/]", "description": "a glob written from the repository root, with no leading /" },
+      "description": "Glob patterns; ** matches any depth."
+    }
   }
 }

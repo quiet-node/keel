@@ -34,7 +34,7 @@ Run the same reproduction on the base `{base}`. A proven defect is `owned: true`
 
 Give every prior defect a verdict under its old id. Run its reproduction again at the head.
 
-- If it still fails, it is `proven` again.
+- If it still fails, it is `proven` again and `owned: true`: it was posted as this pull request's.
 - If it passes, find the commit among `commits` that fixed it, and the test commit before it that holds its reproduction. Run that test on the fix commit's parent and require a test failure, not a compile failure, then at the head and require a pass. If both hold, the prior defect is `not_proven`, with the reason naming the fix and the test. If no such test exists, it is `proven` and `owned: true`, with the text "fixed without a failing test first" and a `quote` proof of the fixed line. A fix to text only is exempt and needs no test.
 
 ## Answer

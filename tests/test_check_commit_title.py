@@ -4,6 +4,7 @@ import io
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -85,6 +86,11 @@ class TitleTest(CliCase):
     def test_space_required_after_colon(self):
         self.assert_fails(self.title("feat:x"), "a space is required after the colon")
 
+    def test_one_space_after_colon_required(self):
+        for title in ("feat:  x", "feat: \tx"):
+            with self.subTest(title=title):
+                self.assert_fails(self.title(title), "use exactly one space after the colon")
+
     def test_empty_description_rejected(self):
         self.assert_fails(self.title("feat: "), "the description is empty")
 
@@ -96,6 +102,43 @@ class TitleTest(CliCase):
 
     def test_multiline_title_rejected(self):
         self.assert_fails(self.title("feat: x\nmore"), "the title must be one line")
+
+    def test_errors_never_print_a_raw_control_character(self):
+        for title in ("fe\x1b[2Jat: x", "feat(a\x1b]0;x\x07): y", "feat(\u2028): y"):
+            with self.subTest(title=repr(title)):
+                code, out, err = self.title(title)
+                self.assertEqual(code, 1, err)
+                shown = out + err
+                self.assertFalse(
+                    [char for char in shown if char != "\n" and unicodedata.category(char) in ("Cc", "Zl", "Zp")],
+                    repr(shown),
+                )
+
+    def test_allowed_scopes_from_the_config_never_print_a_raw_control_character(self):
+        write_config(self.root, scopes=["a\\u001b]0;x\\u0007", "b"])
+        code, out, err = self.title("feat(zz): y")
+        self.assertEqual(code, 1, err)
+        self.assertIn("allowed scopes: a<U+001B>]0;x<U+0007>, b", err)
+        self.assertFalse([char for char in out + err if char != "\n" and unicodedata.category(char) == "Cc"])
+
+    def test_control_characters_and_line_separators_rejected(self):
+        for char, name in [
+            ("\t", "U+0009"),
+            ("\x0b", "U+000B"),
+            ("\x0c", "U+000C"),
+            ("\x1b", "U+001B"),
+            ("\x7f", "U+007F"),
+            ("\x85", "U+0085"),
+            ("\u2028", "U+2028"),
+            ("\u2029", "U+2029"),
+        ]:
+            with self.subTest(char=name):
+                code, _, err = self.title(f"feat: a{char}b")
+                self.assertEqual(code, 1, err)
+                self.assertIn(
+                    f"title error: the title must not contain control characters or line separators: {name}", err
+                )
+                self.assertNotIn(char, err)
 
     def test_shell_special_characters_rejected(self):
         for char in ("`", "$", '"', "\\"):
@@ -217,11 +260,22 @@ class MessageTest(CliCase):
                     "message error: Signed-off-by must have the form 'Name <email>'",
                 )
 
+    def test_blank_line_must_follow_title(self):
+        self.assert_fails(
+            self.message(f"fix: x\n{self.SIGNOFF}\n"), "message error: a blank line must follow the title"
+        )
+
     def test_duplicate_identity_rejected(self):
         self.assert_fails(
             self.message(f"fix: x\n\n{self.SIGNOFF}\n{self.SIGNOFF}\n"),
             "duplicate Signed-off-by: Ada Lovelace",
         )
+
+    def test_duplicate_identity_never_prints_a_raw_control_character(self):
+        signoff = "Signed-off-by: A\x1b[2J <a@b.c>"
+        errors = check_commit_title.check_message(f"fix: x\n\n{signoff}\n{signoff}\n", [], False)
+        self.assertIn("message error: duplicate Signed-off-by: A<U+001B>[2J", errors)
+        self.assertNotIn("\x1b", "".join(errors))
 
     def test_two_identities_pass(self):
         other = "Signed-off-by: Bob <bob@example.com>"
