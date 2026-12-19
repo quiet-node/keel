@@ -34,7 +34,6 @@ import ticket_sections  # noqa: E402
 
 REVIEWERS = ("correctness", "security", "tests")
 RULES_SEAT = "rules_weakening"
-PROMPT_FILES = {RULES_SEAT: "rules-weakening"}
 MODELS = {"correctness": "sonnet", "security": "opus", "tests": "sonnet", RULES_SEAT: "sonnet", "verifier": "opus"}
 MAX_ROUND = 4
 MAX_DIFF_BYTES = 300_000
@@ -149,18 +148,14 @@ def ticket_of(body):
     return number
 
 
-def check_pr(pr):
-    """Raise ReviewError(2) unless pr holds the fields plan reads, each of the right type."""
+def refuse(config, pr, login, base):
+    """Raise ReviewError(2) for a malformed pr.json, a lead that is no owner, a fork, or a base that is no full hash."""
     shape = {"number": int, "body": str, "headRefOid": str, "isCrossRepository": bool, "comments": list}
     for key, kind in shape.items():
         if not isinstance(pr.get(key), kind):
             raise ReviewError(2, f"pr.json: {key}: expected {kind.__name__}")
     if not HASH.fullmatch(pr["headRefOid"]):
         raise ReviewError(2, "pr.json: headRefOid: expected a full commit hash")
-
-
-def refuse(config, pr, login, base):
-    """Raise ReviewError(2) for a lead that is no owner, a fork, or a base that is no full hash."""
     if login.casefold() not in {owner.casefold() for owner in config["project"]["owners"]}:
         raise ReviewError(2, f"{login} is not in project.owners, so its round comment would not count")
     if pr["isCrossRepository"]:
@@ -225,8 +220,8 @@ def fill(template, values):
 
 
 def prompt_text(name):
-    """Return the text of the prompt file skills/review/<name>.md."""
-    return (HERE / f"{PROMPT_FILES.get(name, name)}.md").read_text(encoding="utf-8")
+    """Return the text of the prompt file skills/review/<name>.md, with _ in name read as -."""
+    return (HERE / f"{name.replace('_', '-')}.md").read_text(encoding="utf-8")
 
 
 def prompt_values(plan, out):
@@ -244,7 +239,6 @@ def plan_round(config, pr, login, base, repo, out, repo_dir):
     Return {"done": "clean", "head": ...} when head is already clean. Raise
     ReviewError(2) for anything Keel does not review.
     """
-    check_pr(pr)
     refuse(config, pr, login, base)
     head, owners = pr["headRefOid"], config["project"]["owners"]
     ticket = ticket_of(pr["body"])
@@ -468,12 +462,9 @@ def main(argv=None):
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
         else:
             shown = {"result": finish(args.out)}
-    except (keel_config.ConfigError, keel_config.ChangeError) as error:
+    except (keel_config.ConfigError, keel_config.ChangeError, ReviewError) as error:
         print(error, file=sys.stderr)
-        return 2
-    except ReviewError as error:
-        print(error, file=sys.stderr)
-        return error.code
+        return getattr(error, "code", 2)
     print(json.dumps(shown, indent=2))
     return 0
 
