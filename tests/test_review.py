@@ -344,14 +344,24 @@ class PlanReviews(ReviewCase):
                            found_row(2, "R1-C2", "Security", "`src/other.py:9`",
                                      "A \\\\\\| B. **Why:** W. **Fix:** F. **Proof:** `x` fails at head."))
         plan = self.plan(reviews=[review_of(1, first, rest=body, id_=101)],
-                         threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a")])
-        self.assertEqual(plan["prior_defects"], [
+                         threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a", line=3)])
+        self.assertEqual(plan["prior_defects"], [  # a range comment's thread names its last line; the row its first
             {"id": "R1-C1", "number": 1, "seat": "correctness", "where": "src/acme.py:1",
              "text": "empty list returns 1, not 0.", "proof": FENCED, "comment": "9001", "thread": "PRRT_a"},
             {"id": "R1-C2", "number": 2, "seat": "security", "where": "src/other.py:9", "text": "A \\\\\\| B.",
              "proof": "`x` fails at head.", "comment": None, "thread": None},
         ])
         self.assertEqual(plan["next_number"], 3)
+
+    def test_a_row_whose_line_comment_is_gone_stays_open_until_fixed(self):
+        first, second = self.head, self.new_head("a = 3\n")
+        one = review_of(1, first, rest=found_table(found_row(1, "R1-C1")), id_=101)
+        self.assertEqual(self.plan(reviews=[one])["prior_defects"], [
+            {"id": "R1-C1", "number": 1, "seat": "correctness", "where": "src/acme.py:2",
+             "text": "empty list returns 1, not 0.", "proof": None, "comment": None, "thread": None}])
+        self.new_head("a = 4\n")
+        status = "\n\n### Round 1 problems\n\n| # | Problem | Status |\n|---|---|---|\n| 1 | a. | \u2705 Fixed |\n"
+        self.assertEqual(self.plan(reviews=[one, review_of(2, second, rest=status, id_=102)])["prior_defects"], [])
 
     def test_numbers_continue_across_series(self):
         first, second = self.head, self.new_head("a = 3\n")
@@ -392,7 +402,6 @@ class PlanReviews(ReviewCase):
         first = self.head
         self.new_head("a = 3\n")
         for body, threads in ((found_table("| 1 | Bad |"), []),
-                              (found_table(found_row(1, "R1-C1")), []),  # no line comment, and not the full text
                               ("\n", [thread(line_comment("R1-C1"), 101)])):  # a line comment with no row
             with self.subTest(body=body):
                 self.assertIn("cannot read", self.assertStops(2, self.plan, threads=threads,

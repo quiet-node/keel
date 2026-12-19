@@ -769,11 +769,11 @@ def open_defects(series, threads, owners):
     """Return the problems still open after the last round of the series, oldest first, as plan.json holds them.
 
     Walk the rounds in order: a problem the round's status table marks fixed is dropped; the round's Problems Found
-    rows are added. A row's problem takes its place and proof from its line comment, or, with none, from the row's
-    own full text. A line comment counts only on the first comment of a thread, by an owner, on a counted round's
-    review, in Keel's exact form, so a tag written anywhere else is never a problem. A row with neither, or a line
-    comment with no row, raises ReviewError(2). A round posted as an issue comment, before Keel posted reviews,
-    counts toward the round number only.
+    rows are added, each with its number, kind, place, and text. Its proof comes from its line comment, or, with
+    none, from the row's own full text; a row whose line comment is gone has no proof. A line comment counts only
+    on the first comment of a thread, by an owner, on a counted round's review, in Keel's exact form, so a tag
+    written anywhere else is never a problem. A line comment with no row raises ReviewError(2). A round posted as an
+    issue comment, before Keel posted reviews, counts toward the round number only.
     """
     owners = {owner.casefold() for owner in owners}
     by_review = {}
@@ -781,8 +781,7 @@ def open_defects(series, threads, owners):
         found = LINE_COMMENT.fullmatch(thread["body"].replace("\r\n", "\n"))
         if found and thread["login"].casefold() in owners:
             by_review.setdefault(thread["review"], {})[found[3]] = {
-                "where": f"{thread['path']}:{thread['line']}", "proof": found[2], "comment": thread["comment"],
-                "thread": thread["thread"]}
+                "proof": found[2], "comment": thread["comment"], "thread": thread["thread"]}
     still = {}
     for marker in (item for item in series if item["review"] is not None):
         lines = [line.rstrip("\r") for line in marker["body"].split("\n")]
@@ -794,16 +793,14 @@ def open_defects(series, threads, owners):
         for row in found_rows(marker):
             number, kind, where, text, id_ = int(row[1]), row[2], row[3], row[4], row[5]
             listed.add(id_)
-            defect = {"id": id_, "number": number, "seat": SEAT_OF[kind], "text": text, "comment": None, "thread": None}
+            defect = {"id": id_, "number": number, "seat": SEAT_OF[kind], "where": None if where == "none" else unwrap(where),
+                      "text": text, "proof": None, "comment": None, "thread": None}
             full = FULL_TEXT.fullmatch(text)
             if id_ in placed:
-                still[id_] = {**defect, **placed[id_]}
+                defect.update(placed[id_])
             elif full:
-                still[id_] = {**defect, "where": None if where == "none" else unwrap(where), "text": full[1],
-                              "proof": full[2]}
-            else:
-                raise ReviewError(2, f"Keel cannot read problem {number} of round {marker['round']}'s review, "
-                                     "which has no line comment: the owner decides")
+                defect.update(text=full[1], proof=full[2])
+            still[id_] = defect
         if placed.keys() - listed:
             raise ReviewError(2, f"Keel cannot read a line comment of round {marker['round']}'s review, "
                                  "which has no row in its summary: the owner decides")
