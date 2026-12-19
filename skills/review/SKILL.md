@@ -1,6 +1,6 @@
 ---
 name: review
-description: Run one round of Keel review on a pull request and post the round comment.
+description: Run one round of Keel review on a pull request and post it as one pull request review, with a comment on each problem's line.
 allowed-tools: Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
 ---
 
@@ -8,18 +8,26 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
 **Who decides.** `review.py` decides everything about the round: the owner check, the round number, the scope, the seats and their models, whether every claim has a verdict, and the result. The lead fetches, starts agents, copies their answers into files unchanged, and posts. The lead never computes a result and never reads the diff, the pull request body, or an agent's answer beyond copying it.
 
-**Permissions.** The skill pre-approves only commands that read. Every other step asks under the session's own permission rules: each script run, each fetch, each write to `<tmp>`, the worktree, and the post.
+**Permissions.** The skill pre-approves only commands that read. Every other step asks under the session's own permission rules: each script run, each fetch, each write to `<tmp>`, the worktree, and each post.
 
 `review.py` is `${CLAUDE_PLUGIN_ROOT}/skills/review/review.py`. Each run exits 0 when done, 1 when an agent answer is invalid, and 2 when the round stops: show its message to the owner and stop. Any other exit: show the error to the owner and stop.
 
 1. **Preflight.** Run `mktemp -d` and note the folder as `<tmp>`. Run `gh repo view --json nameWithOwner,defaultBranchRef`: `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. Run `git fetch origin <default>`. The checkout must be on `<default>` (`git rev-parse --abbrev-ref HEAD`), equal to `origin/<default>` (`git rev-parse HEAD` and `git rev-parse origin/<default>`), and clean (`git status --porcelain` prints nothing); otherwise tell the owner and stop. Run `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`, and note `gh api user --jq .login` as `<me>`.
 
-2. **Fetch the pull request.** Run `gh pr view <n> --repo <repo> --json number,body,headRefOid,baseRefName,isCrossRepository,comments > <tmp>/pr.json`. Read only `baseRefName` and `headRefOid` from it: `gh pr view <n> --repo <repo> --json baseRefName,headRefOid --jq '[.baseRefName, .headRefOid] | @tsv'`. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `<base>` is `git rev-parse origin/<baseRefName>`, never the pull request's `baseRefOid`, which can lag behind. `<head>` is `headRefOid`.
+2. **Fetch the pull request.** `<owner>` and `<name>` are the two parts of `<repo>`. Run these three:
+
+   ```
+   gh pr view <n> --repo <repo> --json number,body,headRefOid,baseRefName,isCrossRepository,comments > <tmp>/pr.json
+   gh api --paginate --slurp repos/<repo>/pulls/<n>/reviews > <tmp>/reviews.json
+   gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@${CLAUDE_PLUGIN_ROOT}/skills/review/threads.graphql > <tmp>/threads.json
+   ```
+
+   Read only `baseRefName` and `headRefOid` from the pull request: `gh pr view <n> --repo <repo> --json baseRefName,headRefOid --jq '[.baseRefName, .headRefOid] | @tsv'`. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `<base>` is `git rev-parse origin/<baseRefName>`, never the pull request's `baseRefOid`, which can lag behind. `<head>` is `headRefOid`.
 
 3. **Plan.** Run this.
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" plan --config <tmp>/keel.toml --pr <tmp>/pr.json --login <me> --base <base> --repo <repo> --out <tmp>
+   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" plan --config <tmp>/keel.toml --pr <tmp>/pr.json --reviews <tmp>/reviews.json --threads <tmp>/threads.json --login <me> --base <base> --repo <repo> --out <tmp>
    ```
 
    Exit 0 writes `<tmp>/plan.json`, `<tmp>/diff.patch`, and one `<tmp>/prompt-<seat>.md` per reviewer, and prints the plan. If it prints `"done": "clean"`, tell the owner this head is already clean against this base, and stop.
@@ -32,11 +40,23 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
 7. **Verifier.** Start one fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. The prompt is the whole file `<tmp>/prompt-verifier.md`, unchanged. Write its JSON answer, unchanged, to `<tmp>/verdicts.json`.
 
-8. **Finish.** Run `gh pr view <n> --repo <repo> --json headRefOid,comments > <tmp>/pr-now.json`, then `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" finish --out <tmp>`. Exit 1 means the verifier's answer is invalid: start one fresh verifier with the same prompt plus the error line, once, write its answer over `<tmp>/verdicts.json`, and run this step again; a second exit 1: tell the owner, and stop. Exit 2 (the head moved, or a round comment appeared): post nothing, run `git worktree remove --force <tmp>/head`, and tell the owner.
+8. **Finish.** Fetch the pull request again, then finish:
 
-9. **Post.** Run `gh pr comment <n> --repo <repo> --body-file <tmp>/round.md`. Never pass the comment as inline text, and never use `--edit-last` or `--delete-last`. Then run `git worktree remove --force <tmp>/head`.
+   ```
+   gh pr view <n> --repo <repo> --json headRefOid,comments > <tmp>/pr-now.json
+   gh api --paginate --slurp repos/<repo>/pulls/<n>/reviews > <tmp>/reviews-now.json
+   gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@${CLAUDE_PLUGIN_ROOT}/skills/review/threads.graphql > <tmp>/threads-now.json
+   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" finish --out <tmp>
+   ```
+
+   Exit 1 means the verifier's answer is invalid: start one fresh verifier with the same prompt plus the error line, once, write its answer over `<tmp>/verdicts.json`, and run `finish` again; a second exit 1: tell the owner, and stop. Exit 2 (the head moved, or a round appeared): post nothing, run `git worktree remove --force <tmp>/head`, and tell the owner.
+
+9. **Post.** Every post sends a file `finish` wrote, with `--input`; never pass a body as inline text or build JSON in the shell.
+   - Post the review: `gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json`. If it fails, post nothing more, run `git worktree remove --force <tmp>/head`, and tell the owner.
+   - Then, for each entry of `replies` in `<tmp>/replies.json`, in order, with `<comment>`, `<reply>`, and `<thread>` the entry's fields: post the reply, `gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>`; then, when `<thread>` is not null, resolve or reopen the thread, `gh api graphql --input <tmp>/<thread>`. Read nothing else from `replies.json`. If a step fails, tell the owner which entry, and go on with the next.
+   - Then run `git worktree remove --force <tmp>/head`.
 
 10. **Tell the owner the result** that `finish` printed:
     - `clean`: the review is done for this head and base. Any later push, or a new base for the pull request, starts a new series at round 1.
-    - `not_clean`: the comment's table of the previous round's problems says which are fixed and which are still open. For each proven defect, commit a test that fails first, then the fix, then run the next round. Rounds 1 and 2 review the whole pull request; rounds 3 and 4 review only the commits since the last round.
+    - `not_clean`: each new problem is a comment on its line, or a row of the review's summary when its line is not in the diff; the summary's table of the previous round's problems says which are fixed and which are still open. For each proven defect, commit a test that fails first, then the fix, then run the next round. Rounds 1 and 2 review the whole pull request; rounds 3 and 4 review only the commits since the last round.
     - `stopped`: round 4 was not clean. Keel runs no further round; the owner decides.

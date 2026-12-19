@@ -20,9 +20,9 @@ Example: for ticket #12 on `acme/notes`, the branch is `feat/12-export-csv`, the
 
 ### `/keel:review`
 
-Runs one round of review on a pull request and posts one comment with the result. Independent reviewers read the change, a verifier proves or refutes every claim by running it, and a script computes the result. A round never changes the branch. The rules are in "Review rules" below.
+Runs one round of review on a pull request and posts it as one GitHub pull request review, with a comment on the line of each problem it proves. Independent reviewers read the change, a verifier proves or refutes every claim by running it, and a script computes the result. A round never changes the branch. The rules are in "Review rules" below.
 
-Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change. If the comment says `not clean` and lists one proven defect, you commit a failing test, then the fix, and run `/keel:review 31` again for round 2.
+Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change. If the review says `not clean` and has one comment on `src/export.rs` line 31, you commit a failing test, then the fix, and run `/keel:review 31` again for round 2.
 
 ### `/keel:commit`
 
@@ -231,47 +231,53 @@ A new push after a clean round starts a new series at round 1.
 
 **Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is listed as a note. A note does not block a clean result.
 
-**The round comment.** One comment, written so a reader with no context can follow it, always in this form (shown for round 2):
+**The round review.** Each round is one GitHub pull request review on the head commit, of type "Comment" (GitHub refuses an approval from the pull request's author). Each new proven problem is a comment on its own line of the file, on the head side of the diff:
+
+```
+**Correctness problem**
+
+**What's wrong:** A tag with a comma splits in two.
+
+**Proof:** `cargo test export_tags` fails at head.
+
+<!-- keel-defect id=R2-C1 -->
+```
+
+A problem on a line the pull request does not add (GitHub accepts a line comment only on a line of the diff) is a row of the summary instead. The summary, written so a reader with no context can follow it, always has this form (shown for round 2):
 
 ```
 <!-- keel-review round=2 head=<hash> base=<hash> result=not_clean -->
-**Keel review of #12, round 2 of 4: not clean, 2 problems**
+**Keel review of #12, round 2 of 4: not clean, 3 problems**
 
 **Round 1's problems**
 
 | # | Problem | Status |
 | --- | --- | --- |
-| 1 | A tag with a comma splits in two. | ❌ Still open |
-| 2 | A note with no title is dropped. | ✅ Fixed |
+| R1-C1 | A tag with a comma splits in two. | ❌ Still open |
+| R1-C2 | A note with no title is dropped. | ✅ Fixed |
 
-**New problems**
+**Problems on lines this PR does not change**
 
-| # | Kind | Where | Problem |
-| --- | --- | --- | --- |
-| 1 | Correctness | `src/export.rs:31` | A tag with a comma splits in two. |
-| 2 | Test | `tests/export.rs:8` | The test asserts nothing about the header row. |
+| # | Kind | Where | Problem | Proof |
+| --- | --- | --- | --- | --- |
+| R2-C2 | Test | none | No test covers the empty export. | `cargo test export_empty` fails at head. |
 
 **Older problems** (in the code before this PR; they do not block)
 
 None.
 
-<details><summary>Proof for each problem</summary>
-
-- **1** `R1-C1`, `src/export.rs:31`. Proof: `cargo test export_tags` fails at head.
-- **2** `R2-C1`, `tests/export.rs:8`. Proof: `tests/export.rs:8` reads `assert!(true)`.
-
-</details>
-
 <details><summary>How this review works</summary>
 
-(what the four reviewers look for, that a checker reproduces each problem, and the four-round limit)
+(what the four reviewers look for, that a checker reproduces each problem, where each problem is shown, and the four-round limit)
 
 </details>
 ```
 
-The first line is a marker: round, head, base, and result (`clean`, `not_clean`, or `stopped`). Only comments by listed owners count toward the round number, so a planted marker changes nothing. A clean result counts for its head only.
+The first line is a marker: round, head, base, and result (`clean`, `not_clean`, or `stopped`). Only reviews submitted by listed owners count toward the round number, so a planted marker changes nothing; a round posted as an issue comment, before Keel posted reviews, still counts toward the round number, but its problems are not carried forward. A clean result counts for its head only. The `#` of a problem is its id: `R<round>-C<claim>`. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped.
 
-From round 2 on, the table of the previous round's problems lists every problem that round proved, `✅ Fixed` when the checker could not prove it again and `❌ Still open` when it did; a problem that is still open is also a row under New problems. Round 1 has no such table. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped.
+From round 2 on, the table of the previous round's problems lists every problem still open after that round, `✅ Fixed` when the checker could not prove it again and `❌ Still open` when it did. A problem stays open, round after round, until a round marks it fixed. Round 1 has no such table. A problem read back from a line comment counts only when the comment starts its thread, is by a listed owner, sits in a counted round's review, and has exactly Keel's form.
+
+**Replies on the threads.** In the next round, the thread of a fixed problem gets the reply `✅ Fixed in <short hash of the head>` and is resolved. The thread of a problem still open gets the reply `❌ Still open.` with the new proof, and stays open; if someone resolved it by hand, Keel reopens it. Every review, reply, and thread change is posted from a file `review.py` wrote, never from text built in the shell.
 
 ## Updating Keel
 
