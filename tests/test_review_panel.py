@@ -29,7 +29,7 @@ def config(**overrides):
     base = {
         "project": {"owners": ["owner"]},
         "paths": {
-            "harness": [".github/**", "CLAUDE.md"],
+            "rules": [".github/**", "CLAUDE.md"],
             "tests": ["tests/**"],
             "docs": ["**/*.md"],
             "test_first": {"money": ["src/money.rs", "src/money/**"]},
@@ -95,7 +95,7 @@ class ClassTest(PanelTest):
         self.assertEqual(review_panel.classes_of(config(), ["src/a.rs"], None), {"code"})
 
     def test_keel_config_is_always_rules(self):
-        cfg = config(paths={"harness": []})
+        cfg = config(paths={"rules": []})
         self.assertEqual(review_panel.classes_of(cfg, [".claude/keel.toml"], None), {"rules"})
 
     def test_test_paths_are_code(self):

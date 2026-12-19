@@ -48,7 +48,7 @@ SECURITY_MODEL = "opus"
 REVIEWER_INPUTS = ["diff", "ticket", "records", "single_source_rules"]
 VERIFIER_INPUTS = ["diff", "ticket", "records", "single_source_rules", "invariants", "claims"]
 
-# The project's Keel config is a harness path whatever paths.harness lists.
+# The project's Keel config is a harness path whatever paths.rules lists.
 ALWAYS_HARNESS = [".claude/keel.toml"]
 
 MARKER = re.compile(r"<!-- keel-review-round: (\d+) head: ([0-9a-f]{40}) -->")
@@ -106,7 +106,7 @@ def classes_of(config, paths, ticket):
     """
     globs = config.get("paths", {})
     ordered = (
-        (ALWAYS_HARNESS + globs.get("harness", []), "rules"),
+        (ALWAYS_HARNESS + globs.get("rules", []), "rules"),
         (globs.get("tests", []), "code"),
         (globs.get("docs", []), "docs"),
     )
