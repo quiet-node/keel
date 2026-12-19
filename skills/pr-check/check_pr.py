@@ -132,7 +132,7 @@ def branch_problems(branch, ticket_number, issue, config):
     wanted = ticket_type(issue, ticket_number)
     if kind not in check_commit_title.TYPES:
         problems.append(f"branch type '{kind}' is not a commit type")
-    elif wanted is not None and wanted != kind:
+    elif wanted is not None and wanted.casefold() != kind:
         problems.append(f"branch type '{kind}' differs from ticket type '{wanted}'")
     if not SLUG.fullmatch(slug):
         problems.append(f"branch slug '{slug}' is not lowercase letters, digits, and hyphens")

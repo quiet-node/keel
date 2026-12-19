@@ -367,6 +367,9 @@ class BranchTest(unittest.TestCase):
     def test_ticket_type_is_read_from_its_type_section(self):
         self.assertIn("PASS branch", lines(issue=ticket(body="## Goal\n\nx\n\n## Type\n\nfix (bug)\n")))
 
+    def test_ticket_type_ignores_letter_case_as_the_ticket_checker_does(self):
+        self.assertIn("PASS branch", lines(issue=ticket(body="## Type\n\nFix\n")))
+
     def test_ticket_type_not_compared_when_the_ticket_is_unreadable(self):
         result = lines(issue={})
         self.assertIn("PASS branch", result)
