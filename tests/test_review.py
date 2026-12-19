@@ -777,6 +777,13 @@ class Finish(unittest.TestCase):
         self.write(verdicts=[{"id": "R1-C1", "verdict": "not_proven"}])
         self.assertIn("reason", str(self.assertStops(1)))
 
+    def test_the_summary_heading_is_the_one_ticket_43_sets(self):
+        for verdicts, heading in (([refuted("R1-C1")], "## Keel review - round 1 of 4: \u2705 passed"),
+                                  ([proven("R1-C1")], "## Keel review - round 1 of 4: \u274c failed")):
+            with self.subTest(heading=heading):
+                self.write(verdicts=verdicts)
+                self.assertEqual(self.body().split("\n")[1], heading)
+
     def test_the_review_is_a_comment_on_the_head(self):
         self.write(verdicts=[refuted("R1-C1")])
         shown, posted_review, replies = self.finish()

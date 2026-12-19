@@ -62,6 +62,6 @@ Answer with one JSON object and nothing else, with no code fence and no text bef
 }
 ```
 
-- `proven` needs `owned`, `text`, and `proof`, and `file` with `line` unless the claim is on no file. For a claim on a range of lines, `line` is the first line of the range.
+- `proven` needs `owned`, `text`, and `proof`, and `file` with `line` unless the claim is on no file. For a claim on a range of lines, `line` is the first line of the range. `file` and `line` name a line the pull request changes, the claim's own when it does: when the defect sits in unchanged code, name the changed line that causes it or reaches it, so Keel can comment on it.
 - `proof` is `{"kind": "command", "command": "..."}` for a run, `{"kind": "quote", "source": "<path:line>", "text": "<the quoted line>"}` for a quoted line, or `{"kind": "rule", "source": "<path:line>", "text": "<the quoted rule>"}` for a rule of `CLAUDE.md` or `AGENTS.md`.
 - `not_proven` needs `reason`.
