@@ -58,11 +58,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if number=$(python3 keel/scripts/check_pr.py --ticket-number --event-path "$GITHUB_EVENT_PATH"); then
+          if number=$(python3 keel/skills/pr-check/check_pr.py --ticket-number --event-path "$GITHUB_EVENT_PATH"); then
             gh api "repos/${GITHUB_REPOSITORY}/issues/${number}" > "$RUNNER_TEMP/ticket.json" || rm -f "$RUNNER_TEMP/ticket.json"
           fi
       - name: Run the checks
         run: |
           args=(--event-path "$GITHUB_EVENT_PATH" --repo-dir base --config "$CONFIG_PATH" --config-ref "$BASE_SHA" --base "$BASE_SHA" --head "$HEAD_SHA")
           if [ -f "$RUNNER_TEMP/ticket.json" ]; then args+=(--ticket-file "$RUNNER_TEMP/ticket.json"); fi
-          python3 keel/scripts/check_pr.py "${args[@]}"
+          python3 keel/skills/pr-check/check_pr.py "${args[@]}"

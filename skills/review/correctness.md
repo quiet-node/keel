@@ -1,4 +1,4 @@
-<!-- The lead fills each {...} field from the plan that scripts/review_panel.py prints and from the round, and sends the whole text as the prompt of one fresh agent started with the model the plan names. -->
+<!-- The lead fills each {...} field from the plan that skills/review/review_panel.py prints and from the round, and sends the whole text as the prompt of one fresh agent started with the model the plan names. -->
 
 # Keel review: correctness reviewer
 

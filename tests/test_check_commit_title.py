@@ -1,4 +1,4 @@
-"""Tests for scripts/check_commit_title.py."""
+"""Tests for shared/check_commit_title.py."""
 
 import io
 import subprocess
@@ -8,8 +8,8 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
-sys.path.insert(0, str(SCRIPTS))
+SHARED = Path(__file__).resolve().parent.parent / "shared"
+sys.path.insert(0, str(SHARED))
 
 import check_commit_title  # noqa: E402
 import keel_config  # noqa: E402

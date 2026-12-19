@@ -1,4 +1,4 @@
-"""Tests for the example caller workflows in examples/callers/, which a project copies when it adopts Keel."""
+"""Tests for the example caller workflows in skills/pr-check/, which a project copies when it adopts Keel."""
 
 import unittest
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 from tests import workflow_text as wt
 
 ROOT = Path(__file__).resolve().parents[1]
-CALLERS = ROOT / "examples" / "callers"
+CALLERS = ROOT / "skills" / "pr-check"
 ZEROS = "0" * 40
 EXPECTED = {
     "keel-pr-check.yml": {

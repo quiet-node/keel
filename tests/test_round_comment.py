@@ -1,4 +1,4 @@
-"""Tests for scripts/round_comment.py: the round record, its result, and its comment."""
+"""Tests for skills/review/round_comment.py: the round record, its result, and its comment."""
 
 import contextlib
 import copy
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "skills" / "review"))
 
 import review_panel  # noqa: E402
 import round_comment  # noqa: E402

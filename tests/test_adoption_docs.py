@@ -33,8 +33,8 @@ class AdoptionDocsTest(unittest.TestCase):
 
     def test_readme_install_points_at_callers(self):
         adoption = section(README, "### Adopting Keel in a project")
-        self.assertIn("examples/callers", adoption)
-        self.assertIn("examples/callers", section(README, "## Install", deepest=3))
+        self.assertIn("skills/pr-check", adoption)
+        self.assertIn("skills/pr-check", section(README, "## Install", deepest=3))
 
     def test_readme_adoption_is_two_pull_requests(self):
         adoption = section(README, "### Adopting Keel in a project")
@@ -42,7 +42,7 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertLess(first, second)
         for needle in (".claude/settings.json", ".claude/keel.toml", "`branches.grandfathered`", "rules files", "reviewed by hand"):
             self.assertIn(needle, adoption[first:second])
-        for needle in ("examples/callers", "`keel-pr-check.yml`", "a required check"):
+        for needle in ("skills/pr-check", "`keel-pr-check.yml`", "a required check"):
             self.assertIn(needle, adoption[second:])
         self.assertIn("reads `keel.toml` from the base", adoption)
 

@@ -123,7 +123,7 @@ class WorkflowTest(unittest.TestCase):
                     self.assertRegex(used, PINNED)
                 for block in run_blocks(lines):
                     for call in re.findall(r"python3 (\S+)", block):
-                        self.assertTrue(call.startswith("keel/scripts/"), call)
+                        self.assertTrue(call.startswith("keel/skills/"), call)
                     if "check_pr.py" in block and "--ticket-number" not in block:
                         self.assertIn('--config-ref "$BASE_SHA"', block)
                         self.assertIn("--repo-dir base", block)

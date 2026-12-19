@@ -15,6 +15,9 @@ import argparse
 import json
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))  # the shared modules live in shared/, beside skills/
 
 SECURITY_INPUTS = ("yes", "no", "unknown")
 
@@ -25,6 +28,9 @@ SEAT_ORDER = (
     "tests_and_simplicity",
     "verifier",
 )
+
+# Seats whose prompt file is named differently from the seat.
+PROMPT_FILES = {"tests_and_simplicity": "tests", "gate_weakening": "rules-weakening"}
 
 SEATS = {
     "docs": {"correctness"},
@@ -204,7 +210,7 @@ def build_plan(config, paths, ticket, security, comments):
 
 def seat_entry(name, model, inputs):
     """Return one seat of the plan."""
-    return {"seat": name, "prompt": f"prompts/{name}.md", "model": model, "inputs": list(inputs)}
+    return {"seat": name, "prompt": f"skills/review/{PROMPT_FILES.get(name, name)}.md", "model": model, "inputs": list(inputs)}
 
 
 def read_text(path, newline=None):

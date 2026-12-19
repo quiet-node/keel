@@ -1,4 +1,4 @@
-"""Structural tests for the Keel review prompts in prompts/.
+"""Structural tests for the Keel review prompts in skills/review/.
 
 These check that each prompt states its rules, not that an agent follows them.
 """
@@ -7,12 +7,12 @@ import re
 import unittest
 from pathlib import Path
 
-PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
+PROMPTS = Path(__file__).resolve().parents[1] / "skills" / "review"
 
 LENS_PROMPTS = (
     "correctness",
-    "tests_and_simplicity",
-    "gate_weakening",
+    "tests",
+    "rules-weakening",
 )
 
 # Every reviewer seat shares the reviewer rules; the verifier does not.
@@ -48,7 +48,7 @@ BANNED = re.compile(r"[\u2013\u2014]|blocker|should.fix|\bnotes?\b|bagang|ADR-|8
 
 
 def read(name):
-    """Return the text of prompts/<name>.md."""
+    """Return the text of skills/review/<name>.md."""
     return (PROMPTS / f"{name}.md").read_text(encoding="utf-8")
 
 
@@ -121,9 +121,9 @@ class PromptTest(unittest.TestCase):
         self.assertEqual(len(steps), 1)
 
     def test_each_lens_is_stated(self):
-        self.assertIn("Does the change weaken a gate? Ask only this.", read("gate_weakening"))
+        self.assertIn("Does the change weaken a gate? Ask only this.", read("rules-weakening"))
         self.assertIn("Ask only this: can input from outside the program reach something it must not?", read("security"))
-        self.assertIn("named test that proves it", read("tests_and_simplicity"))
+        self.assertIn("named test that proves it", read("tests"))
 
     def test_no_old_grade_or_project_value(self):
         for name in REVIEWER_PROMPTS + ("verifier",):

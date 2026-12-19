@@ -1,4 +1,4 @@
-"""Tests for scripts/check_pr.py: the ticket, branch, and title checks and where the config comes from."""
+"""Tests for skills/pr-check/check_pr.py: the ticket, branch, and title checks and where the config comes from."""
 
 import ast
 import contextlib
@@ -14,7 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "shared"))
+sys.path.insert(0, str(ROOT / "skills" / "pr-check"))
 
 import check_commit_title  # noqa: E402
 import check_pr  # noqa: E402
@@ -282,7 +283,7 @@ class TitleCheckTest(unittest.TestCase):
         self.assertTrue(any(line.startswith("FAIL branch:") for line in result), result)
 
     def test_reuses_commit_title_module(self):
-        tree = ast.parse((ROOT / "scripts" / "check_pr.py").read_text(encoding="utf-8"))
+        tree = ast.parse((ROOT / "skills" / "pr-check" / "check_pr.py").read_text(encoding="utf-8"))
         imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         self.assertIn("check_commit_title", imported)
         patterns = [value for value in vars(check_pr).values() if isinstance(value, re.Pattern)]
@@ -294,7 +295,7 @@ class TitleCheckTest(unittest.TestCase):
             self.assertIn("FAIL title: title error: sentinel", lines())
 
     def test_title_functions_use_no_regular_expression_but_the_branch_one(self):
-        tree = ast.parse((ROOT / "scripts" / "check_pr.py").read_text(encoding="utf-8"))
+        tree = ast.parse((ROOT / "skills" / "pr-check" / "check_pr.py").read_text(encoding="utf-8"))
         functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("title_type", "title_problems")]
         self.assertEqual(len(functions), 2)
         for function in functions:
@@ -380,7 +381,7 @@ class OutputTest(TempDirCase):
     def test_script_runs_from_the_command_line(self):
         repo = self.repo_with_config()
         result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "check_pr.py"), "--repo-dir", str(repo), *BASE_FLAGS, *self.inputs()],
+            [sys.executable, str(ROOT / "skills" / "pr-check" / "check_pr.py"), "--repo-dir", str(repo), *BASE_FLAGS, *self.inputs()],
             capture_output=True, text=True, check=False,
         )  # fmt: skip
         self.assertEqual((result.returncode, result.stdout), (0, ALL_UNCONFIGURED))
