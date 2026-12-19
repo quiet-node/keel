@@ -108,6 +108,11 @@ class ParseTest(unittest.TestCase):
         got = ticket_sections.parse(body)
         self.assertEqual(list(got), ["usage example"])
 
+    def test_backticks_after_a_backtick_run_are_inline_code_not_a_fence(self):
+        got = ticket_sections.parse("## Goal\n```make all```\n## Why\nw\n~~~ a`b\n## Out of scope\n~~~\n")
+        self.assertEqual(list(got), ["goal", "why"])
+        self.assertEqual(got["goal"], "```make all```")
+
     def test_names_filter_keeps_other_headings_as_content(self):
         body = "## Acceptance criteria\n### Slice 1\nitem\n## Goal\nA"
         got = ticket_sections.parse(body, names={"acceptance criteria", "goal"})

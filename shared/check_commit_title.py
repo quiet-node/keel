@@ -3,7 +3,7 @@
 
 The allowed types are TYPES, the one list Keel keeps for tickets, branches, and commit titles.
 Allowed scopes come from `commits.scopes` in `.claude/keel.toml` through keel_config.
-Exit 0 when valid, 1 when invalid, 2 when the config cannot be loaded.
+Exit 0 when valid, 1 when invalid, 2 when the config or the message file cannot be read.
 """
 
 import argparse
@@ -99,7 +99,11 @@ def main(argv=None):
     if args.title is not None:
         errors = check_title(args.title, scopes, args.squash)
     else:
-        text = Path(args.message_file).read_text()
+        try:
+            text = Path(args.message_file).read_text()
+        except (OSError, ValueError) as error:
+            print(f"error: {args.message_file}: {error}", file=sys.stderr)
+            return 2
         errors = check_message(text, scopes, args.squash)
     for error in errors:
         print(error, file=sys.stderr)
