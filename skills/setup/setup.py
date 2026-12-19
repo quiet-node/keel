@@ -5,8 +5,10 @@
 
 Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`:
 
-1. repo: the repository gh resolves for --root; refused when it is a fork or the user is not an
-   admin. Every later call names it explicitly.
+1. repo: the GitHub repository that remote origin of --root fetches from and pushes to, after
+   insteadOf, pushInsteadOf and pushurl; refused unless every such URL names that one repository,
+   GitHub answers with that name, it is not a fork, and the user is an admin. Nothing is written
+   before this step passes, and every gh call names the repository explicitly.
 2. policy: in a public repository, the Actions policy that allows pull_request_target for the
    caller workflow only. GitHub blocks that event in public repositories by default.
 3. caller: when the default branch has no caller, commit it pinned at the full hash
@@ -38,6 +40,7 @@ CALLER = ".github/workflows/keel-pr-check.yml"
 TEMPLATE = Path(__file__).resolve().parents[1] / "pr-check" / "keel-pr-check.yml"
 ZEROS = "0" * 40
 FULL_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
+GITHUB_URL = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", re.ASCII)
 BRANCH = "chore/keel-setup"
 TITLE = "chore: add the Keel pull request check"
 CHECK = "pr-check / check"  # the caller's job pr-check, then the reusable workflow's job check
@@ -104,11 +107,11 @@ def gh_json(step, *args, payload=None, missing_ok=False):
     return json.loads(gh(step, *args, payload=payload, missing_ok=missing_ok))
 
 
-def git(root, *args):
+def git(root, *args, step="caller"):
     """Run git in root and return its stdout; raise Stop on failure."""
     done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise Stop(f"FAIL caller: git {args[0]} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
+        raise Stop(f"FAIL {step}: git {args[0]} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
     return done.stdout
 
 
@@ -132,10 +135,28 @@ def caller_text(sha):
     return template.replace(ZEROS, sha)
 
 
-def check_repo():
-    """Return the repository JSON; raise Stop for a fork or a user who is not an admin."""
-    info = gh_json("repo", "api", "repos/{owner}/{repo}")
+def github_repo(url):
+    """Return owner/name, lowercased, of a GitHub URL, or None for any other URL."""
+    found = GITHUB_URL.fullmatch(url)
+    return found.group(1).lower() if found else None
+
+
+def target_repo(root):
+    """Return the owner/name that origin fetches from and pushes to; raise Stop unless every URL names it."""
+    urls = git(root, "remote", "get-url", "--all", "origin", step="repo").split()
+    urls += git(root, "remote", "get-url", "--push", "--all", "origin", step="repo").split()
+    names = {github_repo(url) for url in urls}
+    if len(names) != 1 or None in names:
+        raise Stop("FAIL repo: remote origin must fetch from and push to one GitHub repository (see git remote get-url --all, with and without --push)")
+    return names.pop()
+
+
+def check_repo(target):
+    """Return the repository JSON of target; raise Stop for another name, a fork, or a user who is not an admin."""
+    info = gh_json("repo", "api", f"repos/{target}")
     name = info["full_name"]
+    if name.lower() != target:
+        raise Stop(f"FAIL repo: origin names {target} but GitHub answers {name}; point origin at {name}")
     if info.get("fork"):
         raise Stop(f"FAIL repo: {name} is a fork; run /keel:setup in the repository it was forked from")
     if (info.get("permissions") or {}).get("admin") is not True:
@@ -180,10 +201,7 @@ def open_pull_request(repo):
 
 
 def push_caller(root, repo, text):
-    """Commit the caller on the default branch's tip in a temporary worktree and push it to BRANCH."""
-    url = git(root, "config", "--get", "remote.origin.url").strip()
-    if not re.fullmatch(rf"(https://github\.com/|git@github\.com:|ssh://git@github\.com/){re.escape(repo['full_name'])}(\.git)?/?", url, re.I):
-        raise Stop(f"FAIL caller: remote origin is not {repo['full_name']}")
+    """Commit the caller on the default branch's tip in a temporary worktree and push it to BRANCH of origin."""
     if git(root, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}").strip():
         raise Stop(f"FAIL caller: branch {BRANCH} exists with no open pull request; delete it or open its pull request, then run /keel:setup again")
     git(root, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{repo['default_branch']}")
@@ -269,7 +287,7 @@ def main(argv=None):
     root = ROOT = Path(args.root)
     try:
         sha = keel_sha(root)
-        repo = check_repo()
+        repo = check_repo(target_repo(root))
         ensure_policy(repo)
         ensure_caller(root, repo, sha, args.merge)
         ensure_check(repo)

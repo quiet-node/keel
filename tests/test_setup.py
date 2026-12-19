@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -27,8 +28,18 @@ GIT_ENV = {
     "GIT_AUTHOR_EMAIL": "test@example.com",
     "GIT_COMMITTER_NAME": "Test",
     "GIT_COMMITTER_EMAIL": "test@example.com",
+    "GIT_ALLOW_PROTOCOL": "ssh",
+    "GIT_SSH_VARIANT": "simple",
 }
+# Stands in for ssh: serves git@github.com:<owner>/<name>.git from bare repositories under argv[1].
+FAKE_SSH = """import os, shlex, sys
+github, host, command = sys.argv[1], sys.argv[-2], sys.argv[-1]
+assert host == "git@github.com", host
+verb, path = shlex.split(command)
+os.execvp("git", ["git", verb.removeprefix("git-"), os.path.join(github, path)])
+"""
 REPO = "acme/notes"
+ORIGIN = "git@github.com:acme/notes.git"
 SHA = "1234567890abcdef1234567890abcdef12345678"
 CALLER_PATH = f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=main"
 PR_URL = "https://github.com/acme/notes/pull/5"
@@ -42,7 +53,7 @@ def ok(value):
 
 
 def repo(visibility="public", fork=False, admin=True):
-    """Return the repository JSON as gh api repos/{owner}/{repo} prints it."""
+    """Return the repository JSON as gh api repos/<owner>/<name> prints it."""
     return {"full_name": REPO, "visibility": visibility, "fork": fork, "default_branch": "main", "permissions": {"admin": admin}}
 
 
@@ -89,7 +100,7 @@ class FakeGh:
 def base_routes(visibility="public", policies=(), caller_on_main=True, rules=()):
     """Return routes for a repository in the given state."""
     return {
-        ("GET", "repos/{owner}/{repo}"): ok(repo(visibility)),
+        ("GET", f"repos/{REPO}"): ok(repo(visibility)),
         ("GET", f"repos/{REPO}/actions/policies?per_page=100"): ok({"total_count": len(policies), "policies": list(policies)}),
         ("POST", f"repos/{REPO}/actions/policies"): ok({"id": 1}),
         ("GET", CALLER_PATH): ok(contents(EXPECTED_CALLER)) if caller_on_main else NOT_FOUND,
@@ -111,9 +122,15 @@ class SetupCase(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, GIT_ENV)
         self.env.start()
         self.addCleanup(self.env.stop)
+        self.github = self.tmp / "github"
+        ssh = self.tmp / "fake_ssh.py"
+        ssh.write_text(FAKE_SSH, encoding="utf-8")
+        os.environ["GIT_SSH_COMMAND"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(ssh))} {shlex.quote(str(self.github))}"
         self.root = self.tmp / "work"
         self.root.mkdir()
         self.write_settings(SHA)
+        self.git("init", "-q", "-b", "main")
+        self.git("remote", "add", "origin", ORIGIN)
 
     def write_settings(self, ref):
         settings = {"extraKnownMarketplaces": {"keel": {"source": {"source": "github", "repo": "quiet-node/keel", "ref": ref}}}}
@@ -127,19 +144,21 @@ class SetupCase(unittest.TestCase):
             code = setup.main([*argv, "--root", str(self.root)])
         return code, out.getvalue(), err.getvalue(), fake
 
-    def git(self, *args, cwd=None):
-        done = subprocess.run(["git", *args], cwd=cwd or self.root, capture_output=True, text=True, check=True)
+    def git(self, *args, cwd=None, check=True):
+        done = subprocess.run(["git", *args], cwd=cwd or self.root, capture_output=True, text=True, check=check)
         return done.stdout.strip()
 
-    def make_git_repos(self):
-        """Make the work tree a clone of a bare origin whose main holds one commit."""
-        bare = self.tmp / "origin.git"
+    def bare(self, name):
+        """Make an empty bare repository that the fake ssh serves as git@github.com:<name>.git."""
+        bare = self.github / f"{name}.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
-        self.git("init", "-q", "-b", "main")
+        return bare
+
+    def make_git_repos(self):
+        """Make origin a bare acme/notes whose main holds one commit."""
+        bare = self.bare(REPO)
         self.git("add", ".claude/settings.json")
         self.git("commit", "-q", "-m", "chore: add settings")
-        self.git("remote", "add", "origin", "https://github.com/acme/notes.git")
-        self.git("config", f"url.{bare}.insteadOf", "https://github.com/acme/notes.git")
         self.git("push", "-q", "origin", "main")
         return bare
 
@@ -153,15 +172,15 @@ class RefusalTest(SetupCase):
 
     def test_refuses_a_fork(self):
         routes = base_routes()
-        routes[("GET", "repos/{owner}/{repo}")] = ok(repo(fork=True))
+        routes[("GET", f"repos/{REPO}")] = ok(repo(fork=True))
         code, out, _, fake = self.run_setup(routes)
         self.assert_refused(code, out, fake)
         self.assertIn("fork", out)
-        self.assertEqual(fake.keys(), [("GET", "repos/{owner}/{repo}")])
+        self.assertEqual(fake.keys(), [("GET", f"repos/{REPO}")])
 
     def test_refuses_without_admin(self):
         routes = base_routes()
-        routes[("GET", "repos/{owner}/{repo}")] = ok(repo(admin=False))
+        routes[("GET", f"repos/{REPO}")] = ok(repo(admin=False))
         code, out, _, fake = self.run_setup(routes)
         self.assert_refused(code, out, fake)
         self.assertIn("admin", out)
@@ -178,6 +197,49 @@ class RefusalTest(SetupCase):
         (self.root / ".claude" / "settings.json").unlink()
         code, out, _, fake = self.run_setup(base_routes())
         self.assert_refused(code, out, fake)
+
+    def test_refuses_an_origin_that_does_not_fetch_and_push_one_repository(self):
+        other = "git@github.com:someone/else.git"
+        cases = {
+            "push url": [("remote", "set-url", "--push", "origin", other)],
+            "second push url": [("remote", "set-url", "--push", "origin", ORIGIN), ("remote", "set-url", "--add", "--push", "origin", other)],
+            "pushInsteadOf": [("config", f"url.{other}.pushInsteadOf", ORIGIN)],
+            "second fetch url": [("remote", "set-url", "--add", "origin", other)],
+            "not GitHub": [("remote", "set-url", "origin", "https://gitlab.com/acme/notes.git")],
+            "no origin": [("remote", "remove", "origin")],
+        }
+        for name, commands in cases.items():
+            with self.subTest(name):
+                self.git("remote", "remove", "origin", check=False)
+                self.git("config", "--remove-section", f"url.{other}", check=False)
+                self.git("remote", "add", "origin", ORIGIN)
+                for command in commands:
+                    self.git(*command)
+                code, out, _, fake = self.run_setup(base_routes("public"))
+                self.assert_refused(code, out, fake)
+                self.assertTrue(out.startswith("FAIL repo: "), out)
+                self.assertEqual(fake.calls, [], "refused before any gh call")
+
+    def test_reads_owner_and_name_from_github_urls_only(self):
+        for url in ("https://github.com/Acme/Notes.git", "https://github.com/acme/notes/", "git@github.com:acme/notes.git", "ssh://git@github.com/acme/notes"):
+            with self.subTest(url=url):
+                self.assertEqual(setup.github_repo(url), REPO)
+        for url in ("https://gitlab.com/acme/notes.git", "https://github.com/acme/notes/tree", "https://user:token@github.com/acme/notes.git", "/srv/acme/notes.git"):
+            with self.subTest(url=url):
+                self.assertIsNone(setup.github_repo(url))
+
+    def test_refuses_when_github_answers_another_repository(self):
+        routes = base_routes()
+        routes[("GET", f"repos/{REPO}")] = ok({**repo(), "full_name": "acme/renamed"})
+        code, out, _, fake = self.run_setup(routes)
+        self.assert_refused(code, out, fake)
+        self.assertIn("acme/renamed", out)
+
+    def test_the_target_comes_from_origin_not_upstream(self):
+        self.git("remote", "add", "upstream", "git@github.com:someone/else.git")
+        code, out, _, fake = self.run_setup(base_routes())
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.calls[0][0], ("GET", f"repos/{REPO}"))
 
 
 class PolicyTest(SetupCase):
@@ -251,12 +313,12 @@ class RequiredCheckTest(SetupCase):
         self.assertNotIn("ASK", out)
         self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
-    def test_every_call_after_the_first_names_the_repository(self):
+    def test_every_call_names_the_repository(self):
         _, _, _, fake = self.run_setup(base_routes())
-        for key, args, _ in fake.calls[1:]:
+        for key, args, _ in fake.calls:
             with self.subTest(key=key):
                 if args[0] == "api":
-                    self.assertTrue(key[1].startswith(f"repos/{REPO}/"))
+                    self.assertTrue(key[1] == f"repos/{REPO}" or key[1].startswith(f"repos/{REPO}/"), key)
                 else:
                     self.assertIn(REPO, args)
 
@@ -317,13 +379,15 @@ class CallerPullRequestTest(SetupCase):
         self.assertIn("chore/keel-setup", out)
         self.assertNotIn(("pr", "create"), fake.keys())
 
-    def test_an_origin_that_is_not_the_repository_is_refused(self):
-        self.make_git_repos()
-        self.git("remote", "set-url", "origin", "https://github.com/someone/else.git")
+    def test_a_push_url_to_another_repository_pushes_nothing(self):
+        bare = self.make_git_repos()
+        other = self.bare("someone/else")
+        self.git("remote", "set-url", "--push", "origin", "git@github.com:someone/else.git")
         code, out, _, fake = self.run_setup(self.routes())
-        self.assertEqual(code, 2)
-        self.assertIn("origin", out)
-        self.assertNotIn(("pr", "create"), fake.keys())
+        self.assertEqual(code, 2, out)
+        self.assertEqual(fake.calls, [])
+        for pushed in (bare, other):
+            self.assertNotIn("chore/keel-setup", self.git("--git-dir", str(pushed), "branch", "--list"))
 
 
 class MergeTest(SetupCase):
@@ -393,7 +457,7 @@ class NotFoundTest(SetupCase):
 class SecretsTest(SetupCase):
     def test_gh_errors_are_shown_on_one_line(self):
         routes = base_routes()
-        routes[("GET", "repos/{owner}/{repo}")] = (1, "", "gh: Bad credentials (HTTP 401)\nmore\n")
+        routes[("GET", f"repos/{REPO}")] = (1, "", "gh: Bad credentials (HTTP 401)\nmore\n")
         code, out, _, _ = self.run_setup(routes)
         self.assertEqual(code, 2)
         self.assertEqual(out, "FAIL repo: gh: Bad credentials (HTTP 401)\n")

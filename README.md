@@ -62,7 +62,7 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
 
 3. Add `.claude/keel.toml` (see Settings).
 
-4. After step 1 and step 3 are on the default branch, run `/keel:setup` from the root of the checkout, as an admin of the repository. It never touches organization or account settings, and it never changes your checkout. It runs these steps in order:
+4. After step 1 and step 3 are on the default branch, run `/keel:setup` from the root of the checkout, as an admin of the repository. It acts on the GitHub repository that the remote `origin` fetches from and pushes to, and refuses before changing anything when a fetch or push URL of `origin` (after `pushurl`, `insteadOf`, and `pushInsteadOf`) names another repository. It never touches organization or account settings, and it never changes your checkout. It runs these steps in order:
    1. In a public repository, it allows `pull_request_target` for `.github/workflows/keel-pr-check.yml` only. Since 2 December 2026 GitHub blocks that event in public repositories by default, so without this the caller ends in `startup_failure` and the check never reports. A private or internal repository needs nothing.
    2. It commits the CI caller `skills/pr-check/keel-pr-check.yml`, pinned at the `ref` of step 1, to the branch `chore/keel-setup`, pushes it, and opens a pull request. It asks you once whether to merge it, then squash merges it.
    3. It makes the caller's job a required check on the default branch: a ruleset that requires `pr-check / check` (the caller's job `pr-check`, then the reusable workflow's job `check`) from GitHub Actions.

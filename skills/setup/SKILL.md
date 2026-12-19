@@ -7,7 +7,7 @@ description: Turn on the Keel pull request check in the current repository throu
 
 Turn on the Keel pull request check in the repository of the current checkout. The script prints one line per step: `PASS` (already set), `DONE` (set now), `ASK` (waits for the user's word), `TODO` (waits for the user to act), or `FAIL` (refused or failed). Running it again changes nothing already set.
 
-The user must be an admin of the repository, and `.claude/settings.json` must pin Keel at a full commit hash (README, Install). The script never touches organization or account settings and never changes the user's checkout: it commits the caller in a temporary worktree.
+The script acts on the GitHub repository that the remote `origin` fetches from and pushes to, and refuses before any change when they differ. The user must be an admin of that repository, and `.claude/settings.json` must pin Keel at a full commit hash (README, Install). The script never touches organization or account settings and never changes the user's checkout: it commits the caller in a temporary worktree.
 
 ## Steps
 
