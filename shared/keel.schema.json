@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/quiet-node/keel/schema/keel.schema.json",
+  "$id": "https://github.com/quiet-node/keel/shared/keel.schema.json",
   "title": "Keel project config (.claude/keel.toml)",
   "description": "Every key of a Keel config. TOML has no null: a value not yet decided is a key left out.",
   "type": "object",
