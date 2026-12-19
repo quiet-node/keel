@@ -42,7 +42,7 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertLess(first, second)
         for needle in (".claude/settings.json", ".claude/keel.toml", "`branches.grandfathered`", "rules files", "reviewed by hand"):
             self.assertIn(needle, adoption[first:second])
-        for needle in ("skills/pr-check", "`keel-pr-check.yml`", "required checks"):
+        for needle in ("skills/pr-check", "`keel-pr-check.yml`", "a required check"):
             self.assertIn(needle, adoption[second:])
         self.assertIn("reads `keel.toml` from the base", adoption)
 
