@@ -151,6 +151,22 @@ class PlanRounds(ReviewCase):
         self.assertIn("+a = 4", diff)
         self.assertNotIn("other.py", diff)
 
+    def test_round_3_scope_keeps_a_removed_file(self):
+        first = self.head
+        second = self.repo.commit({"x.py": "x = 1\n"})
+        self.repo.git("rm", "-q", "x.py")
+        self.repo.git("commit", "-q", "-m", "remove x.py")
+        self.head = self.repo.git("rev-parse", "HEAD")
+        self.plan(pull_request(self.head, [marker(1, first), marker(2, second)]))
+        self.assertIn("deleted file mode", (self.out / "diff.patch").read_text())
+
+    def test_round_3_without_change_since_stops(self):
+        first, second = self.head, self.new_head("a = 3\n")
+        self.repo.git("commit", "-q", "--allow-empty", "-m", "empty")
+        self.head = self.repo.git("rev-parse", "HEAD")
+        message = self.assertStops(2, self.plan, pull_request(self.head, [marker(1, first), marker(2, second)]))
+        self.assertIn("nothing to review", message)
+
     def test_rebased_since_falls_back_to_whole(self):
         first = self.head
         self.repo.git("checkout", "-q", "-b", "old")

@@ -175,13 +175,18 @@ def merge_base_of(repo_dir, base, head):
     return bases[0].decode()
 
 
+def diff_paths(repo_dir, base, head):
+    """Return the paths base...head changes, read NUL-separated."""
+    raw = git(repo_dir, "-c", "core.quotePath=false", "diff", "-z", "--no-renames", "--name-only", f"{base}...{head}")
+    return [path for path in raw.stdout.decode("utf-8", "surrogateescape").split("\0") if path]
+
+
 def changed_paths(repo_dir, base, head):
-    """Return the paths base...head changes, read NUL-separated.
+    """Return the paths base...head changes.
 
     Raise ReviewError(2) for no change, or more than MAX_FILES paths.
     """
-    raw = git(repo_dir, "-c", "core.quotePath=false", "diff", "-z", "--no-renames", "--name-only", f"{base}...{head}")
-    paths = [path for path in raw.stdout.decode("utf-8", "surrogateescape").split("\0") if path]
+    paths = diff_paths(repo_dir, base, head)
     if not paths:
         raise ReviewError(2, "the pull request changes nothing")
     if len(paths) > MAX_FILES:
@@ -200,14 +205,16 @@ def scope_of(repo_dir, number, since, head):
 def write_diff(repo_dir, plan, paths, out):
     """Write the diff of the round's scope to out/diff.patch; never truncate.
 
-    Scope "since" diffs since..head only on the paths of base...head, so
-    default-branch commits merged in are left out. Raise ReviewError(2) when
+    Scope "since" diffs since..head only on the paths of base...head and
+    base...since, so default-branch commits merged in are left out and a fix
+    that removes a file, or reverts it to base, stays in. Raise ReviewError(2) when
     the diff is empty or over MAX_DIFF_BYTES. Space O(diff size).
     """
     if plan["scope"] == "whole":
         args = [f"{plan['base']}...{plan['head']}"]
     else:
-        args = [plan["since"], plan["head"], "--", *paths]
+        listed = sorted({*paths, *diff_paths(repo_dir, plan["base"], plan["since"])})
+        args = [plan["since"], plan["head"], "--", *listed]
     data = git(repo_dir, "diff", "--no-color", "--no-ext-diff", *args).stdout
     if not data:
         raise ReviewError(2, "the diff of this round's scope is empty: nothing to review")
