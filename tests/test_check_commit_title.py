@@ -22,7 +22,7 @@ def write_config(root, types=TYPES, scopes=()):
     claude.mkdir(exist_ok=True)
     listing = lambda items: ", ".join(f'"{item}"' for item in items)
     (claude / "keel.toml").write_text(
-        'version = 1\n[project]\nrepo = "acme/app"\ndefault_branch = "main"\nowners = ["acme"]\n'
+        'version = 1\n[project]\nowners = ["acme"]\n'
         f"[commits]\ntypes = [{listing(types)}]\nscopes = [{listing(scopes)}]\n"
     )
 
@@ -144,7 +144,7 @@ class TitleTest(CliCase):
 
     def test_missing_commits_table_exits_2(self):
         (Path(self.root) / ".claude" / "keel.toml").write_text(
-            'version = 1\n[project]\nrepo = "acme/app"\ndefault_branch = "main"\nowners = ["acme"]\n'
+            'version = 1\n[project]\nowners = ["acme"]\n'
         )
         code, _, err = self.title("feat: x")
         self.assertEqual(code, 2)

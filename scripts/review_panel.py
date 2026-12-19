@@ -27,7 +27,7 @@ SEAT_ORDER = (
 )
 
 SEATS = {
-    "docs": set(),
+    "docs": {"correctness"},
     "code": {"correctness", "tests_and_simplicity"},
     "test-first": {"correctness", "tests_and_simplicity"},
     "rules": {"gate_weakening", "correctness"},

@@ -3,8 +3,6 @@ version = 1
 records = ["docs/decisions.md"]
 
 [project]
-repo = "acme/ledger"
-default_branch = "main"
 owners = ["acme-owner"]
 
 [[invariants]]

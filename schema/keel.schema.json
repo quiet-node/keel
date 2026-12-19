@@ -11,10 +11,8 @@
     "project": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["repo", "default_branch", "owners"],
+      "required": ["owners"],
       "properties": {
-        "repo": { "type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$", "description": "owner/name." },
-        "default_branch": { "type": "string", "minLength": 1 },
         "owners": { "$ref": "#/$defs/names", "minItems": 1, "description": "Logins whose issues count as tickets." }
       }
     },

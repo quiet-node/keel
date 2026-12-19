@@ -51,7 +51,7 @@ claude plugin update keel@keel --scope project
 CI reads `keel.toml` from the base commit, never from the pull request, so the pull request that adds `keel.toml` cannot pass Keel's own check. Adopt Keel in two pull requests:
 
 1. Pull request 1: the `.claude/settings.json` pin of step 1, the `.claude/keel.toml` of step 3 with `branches.grandfathered` listing every branch open at adoption, and the project's rules files. It is a harness change; it merges before Keel's CI runs in the project, and it is reviewed by hand, since `/keel:review` reads `keel.toml` from the default branch.
-2. Pull request 2, after pull request 1 merges: the CI callers Copy `keel-pr-check.yml` from `examples/callers` to `.github/workflows/`. Replace the zeros with `<keel-sha>`, and make its jobs required checks on the default branch.
+2. Pull request 2, after pull request 1 merges: copy the CI caller `keel-pr-check.yml` from `examples/callers` to `.github/workflows/`. Replace the zeros with `<keel-sha>`, and make its jobs required checks on the default branch.
 
 Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is in `commits.types`, such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
 
