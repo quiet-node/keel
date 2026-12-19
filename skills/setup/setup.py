@@ -19,7 +19,8 @@ Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`
    once it targets the default branch and holds the caller and nothing else, and deletes the
    remote branch.
 4. check: once the caller is on the default branch, a ruleset that requires the check from the
-   GitHub Actions app; a rule that requires it from any other source does not count. It waits
+   GitHub Actions app and every review conversation resolved before a merge; a ruleset that
+   lacks either, or requires the check from any other source, does not count. It waits
    for the merge because pull_request_target runs the default branch's copy of the caller: the
    pull request that adds the caller cannot report the check, so requiring it earlier would block
    that pull request forever.
@@ -68,7 +69,19 @@ RULESET = {
                 "strict_required_status_checks_policy": False,
                 "required_status_checks": [{"context": CHECK, "integration_id": ACTIONS_APP_ID}],
             },
-        }
+        },
+        {
+            # Every review conversation, such as a Keel review thread, is resolved before a merge.
+            # The other parameters are the ones the REST API requires, left off.
+            "type": "pull_request",
+            "parameters": {
+                "dismiss_stale_reviews_on_push": False,
+                "require_code_owner_review": False,
+                "require_last_push_approval": False,
+                "required_approving_review_count": 0,
+                "required_review_thread_resolution": True,
+            },
+        },
     ],
 }
 
@@ -288,22 +301,38 @@ def ensure_caller(root, repo, sha, merge_now):
         raise Wait(f"TODO caller: not on {default} yet; run /keel:setup again")
 
 
+def pins_check(rule):
+    """Return True when rule requires CHECK from GitHub Actions."""
+    return rule.get("type") == "required_status_checks" and any(
+        check.get("context") == CHECK and check.get("integration_id") == ACTIONS_APP_ID for check in rule["parameters"]["required_status_checks"]
+    )
+
+
+def resolves_threads(rule):
+    """Return True when rule requires every review conversation resolved before a merge."""
+    return rule.get("type") == "pull_request" and rule["parameters"].get("required_review_thread_resolution") is True
+
+
 def ensure_check(repo):
-    """Require CHECK from GitHub Actions on the default branch unless an active rule already does.
+    """Require CHECK from GitHub Actions and resolved review threads on the default branch, unless one active ruleset already does.
 
     A rule that requires CHECK from any source, or from another app, does not count: a commit
-    status with that name from any token would pass it. Such a rule stays, and RULESET is added.
+    status with that name from any token would pass it. A weaker ruleset stays, and RULESET is
+    added beside it, unless it already holds RULESET's name.
     """
     name, default = repo["full_name"], repo["default_branch"]
     rules = gh_json("check", "api", f"repos/{name}/rules/branches/{default}?per_page=100")
+    by_ruleset = {}
     for rule in rules:
-        if rule.get("type") == "required_status_checks":
-            checks = rule["parameters"]["required_status_checks"]
-            if any(check.get("context") == CHECK and check.get("integration_id") == ACTIONS_APP_ID for check in checks):
-                print(f"PASS check: {CHECK} already required from GitHub Actions on {default}")
-                return
+        by_ruleset.setdefault(rule.get("ruleset_id"), []).append(rule)
+    if any(any(map(pins_check, group)) and any(map(resolves_threads, group)) for group in by_ruleset.values()):
+        print(f"PASS check: {CHECK} from GitHub Actions and resolved review threads already required on {default}")
+        return
+    for ruleset in gh_json("check", "api", f"repos/{name}/rulesets?per_page=100&includes_parents=false"):
+        if ruleset["name"].lower() == RULESET["name"].lower():
+            raise Stop(f"FAIL check: ruleset {ruleset['id']} is named {RULESET['name']} but does not require both {CHECK} from GitHub Actions and resolved review threads; check it by hand")
     gh("check", "api", "--method", "POST", f"repos/{name}/rulesets", payload=RULESET)
-    print(f"DONE check: ruleset requires {CHECK} on {default}")
+    print(f"DONE check: ruleset requires {CHECK} and resolved review threads on {default}")
 
 
 def main(argv=None):

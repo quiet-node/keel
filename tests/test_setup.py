@@ -115,6 +115,7 @@ def base_routes(visibility="public", policies=(), caller_on_main=True, rules=())
         ("POST", f"repos/{REPO}/actions/policies"): ok({"id": 1}),
         ("GET", CALLER_PATH): ok(contents(EXPECTED_CALLER)) if caller_on_main else NOT_FOUND,
         ("GET", f"repos/{REPO}/rules/branches/main?per_page=100"): ok(list(rules)),
+        ("GET", f"repos/{REPO}/rulesets?per_page=100&includes_parents=false"): ok([]),
         ("POST", f"repos/{REPO}/rulesets"): ok({"id": 2}),
     }
     for stored in policies:
@@ -122,9 +123,31 @@ def base_routes(visibility="public", policies=(), caller_on_main=True, rules=())
     return routes
 
 
-def required(checks):
+PINNED = [{"context": "pr-check / check", "integration_id": 15368}]
+
+
+def required(checks, ruleset=1):
     """Return a required_status_checks rule as the branch rules API prints it."""
-    return {"type": "required_status_checks", "parameters": {"required_status_checks": checks}}
+    parameters = {"strict_required_status_checks_policy": False, "do_not_enforce_on_create": False, "required_status_checks": checks}
+    return {"type": "required_status_checks", "parameters": parameters, **source(ruleset)}
+
+
+def threads(resolved=True, ruleset=1):
+    """Return a pull_request rule as the branch rules API prints it."""
+    parameters = {
+        "dismiss_stale_reviews_on_push": False,
+        "require_code_owner_review": False,
+        "require_last_push_approval": False,
+        "required_approving_review_count": 0,
+        "required_review_thread_resolution": resolved,
+        "allowed_merge_methods": ["merge", "squash", "rebase"],
+    }
+    return {"type": "pull_request", "parameters": parameters, **source(ruleset)}
+
+
+def source(ruleset):
+    """Return the fields that name the ruleset a branch rule comes from."""
+    return {"ruleset_source_type": "Repository", "ruleset_source": REPO, "ruleset_id": ruleset}
 
 
 def readme_policy():
@@ -346,32 +369,51 @@ class RequiredCheckTest(SetupCase):
         self.assertEqual(sent["target"], "branch")
         self.assertEqual(sent["enforcement"], "active")
         self.assertEqual(sent["conditions"], {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}})
-        (rule,) = sent["rules"]
-        self.assertEqual(rule["type"], "required_status_checks")
-        self.assertEqual(rule["parameters"]["required_status_checks"], [{"context": "pr-check / check", "integration_id": 15368}])
+        check, review = sent["rules"]
+        self.assertEqual(check["type"], "required_status_checks")
+        self.assertEqual(check["parameters"]["required_status_checks"], PINNED)
+        self.assertEqual(review, {
+            "type": "pull_request",
+            "parameters": {
+                "dismiss_stale_reviews_on_push": False,
+                "require_code_owner_review": False,
+                "require_last_push_approval": False,
+                "required_approving_review_count": 0,
+                "required_review_thread_resolution": True,
+            },
+        })
         self.assertNotIn("bypass_actors", sent)
 
-    def test_an_existing_required_check_from_actions_is_kept(self):
-        rule = required([{"context": "build"}, {"context": "pr-check / check", "integration_id": 15368}])
-        # The other fields a live answer carries.
-        rule["parameters"].update({"strict_required_status_checks_policy": False, "do_not_enforce_on_create": False})
-        rule.update({"ruleset_source_type": "Repository", "ruleset_source": REPO, "ruleset_id": 29984001})
-        code, out, _, fake = self.run_setup(base_routes("private", rules=[{"type": "deletion"}, rule]))
-        self.assertEqual(code, 0)
+    def test_an_existing_ruleset_with_the_check_and_thread_resolution_is_kept(self):
+        rules = [{"type": "deletion", **source(29984001)}, required([{"context": "build"}, *PINNED], 29984001), threads(True, 29984001)]
+        code, out, _, fake = self.run_setup(base_routes("private", rules=rules))
+        self.assertEqual(code, 0, out)
         self.assertIn("PASS check:", out)
         self.assertEqual([key for key in fake.keys() if key[0] != "GET"], [])
 
-    def test_a_weaker_required_check_does_not_count(self):
-        for checks in (
-            [{"context": "pr-check / check"}],
-            [{"context": "pr-check / check", "integration_id": 99999}],
-            [{"context": "build", "integration_id": 15368}],
+    def test_a_weaker_ruleset_does_not_count(self):
+        for name, rules in (
+            ("check from any source", [required([{"context": "pr-check / check"}]), threads()]),
+            ("check from another app", [required([{"context": "pr-check / check", "integration_id": 99999}]), threads()]),
+            ("another check", [required([{"context": "build", "integration_id": 15368}]), threads()]),
+            ("no thread resolution", [required(PINNED), threads(False)]),
+            ("check alone", [required(PINNED)]),
+            ("threads alone", [threads()]),
+            ("in two rulesets", [required(PINNED, 1), threads(True, 2)]),
         ):
-            with self.subTest(checks=checks):
-                code, out, _, fake = self.run_setup(base_routes("private", rules=[required(checks)]))
+            with self.subTest(name):
+                code, out, _, fake = self.run_setup(base_routes("private", rules=rules))
                 self.assertEqual(code, 0, out)
                 self.assertIn("DONE check:", out)
                 self.assertIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
+
+    def test_a_weaker_ruleset_with_our_name_is_refused(self):
+        routes = base_routes("private", rules=[required(PINNED, 29984001)])
+        routes[("GET", f"repos/{REPO}/rulesets?per_page=100&includes_parents=false")] = ok([{"id": 29984001, "name": "Keel pull request check", "target": "branch", "enforcement": "active"}])
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.strip().splitlines()[-1], "FAIL check: ruleset 29984001 is named Keel pull request check but does not require both pr-check / check from GitHub Actions and resolved review threads; check it by hand")
+        self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
     def test_a_failed_caller_probe_is_an_error_not_a_wait(self):
         routes = base_routes("private")

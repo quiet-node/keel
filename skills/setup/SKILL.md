@@ -1,11 +1,11 @@
 ---
 name: setup
-description: Turn on the Keel pull request check in the current repository through gh, adding the pinned CI caller in a pull request, allowing pull_request_target in a public repository, and requiring the check once the caller is merged. Use once when a repository adopts Keel, from the root of its checkout.
+description: Turn on the Keel pull request check in the current repository through gh, adding the pinned CI caller in a pull request, allowing pull_request_target in a public repository, and, once the caller is merged, requiring the check and resolved review threads before every merge. Use once when a repository adopts Keel, from the root of its checkout.
 ---
 
 # /keel:setup
 
-Turn on the Keel pull request check in the repository of the current checkout. The script prints one line per step: `PASS` (already set), `DONE` (set now), `ASK` (waits for the user's word), `TODO` (waits for the user to act), or `FAIL` (refused or failed). Running it again changes nothing already set.
+Turn on the Keel pull request check in the repository of the current checkout. The script prints one line per step: `PASS` (already set), `DONE` (set now), `ASK` (waits for the user's word), `TODO` (waits for the user to act), or `FAIL` (refused or failed). Running it again changes nothing already set. Once set up, a pull request merges only when the check passes and every review conversation, each Keel review thread included, is resolved.
 
 The script acts on the GitHub repository that the remote `origin` fetches from and pushes to, and refuses before any change when they differ. The user must be an admin of that repository, and `.claude/settings.json` must pin Keel at a full commit hash (README, Install). The script never touches organization or account settings and never changes the user's checkout: it commits the caller in a temporary worktree.
 
