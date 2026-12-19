@@ -73,6 +73,14 @@ class Matches(unittest.TestCase):
         self.assertTrue(keel_config.matches("\u212aeel.toml", ["keel.toml"]))
         self.assertTrue(keel_config.matches("DOCS/Decisions/1.md", ["docs/decisions/"]))
 
+    def test_matching_reads_names_as_a_checkout_that_ignores_case_does(self):
+        self.assertTrue(keel_config.matches("stra\u00dfe.md", ["STRASSE.md"]))
+        self.assertTrue(keel_config.matches("docs/proce\u00df.md", ["docs/process.md"]))
+        self.assertTrue(keel_config.matches("re\u0300gles.md", ["r\u00e8gles.md"]))
+        self.assertTrue(keel_config.matches("r\u00e8gles/a.md", ["RE\u0300GLES/"]))
+        self.assertTrue(keel_config.matches("\u0390.md", ["\u0399\u0308\u0301.md"]))
+        self.assertFalse(keel_config.matches("strase.md", ["STRASSE.md"]))
+
 
 def record(path, old="100644", new="100644"):
     """Return a raw diff record for path with these modes."""

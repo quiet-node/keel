@@ -2,7 +2,7 @@
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
 ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, read_blobs, tree_links, follow, fold_links, names_of, landings, rules_among, ChangeError).
+diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, names_of, landings, rules_among, ChangeError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
 library only. Python 3.13 or later (PurePosixPath.full_match with case_sensitive) and git 2.40 or
 later (--attr-source).
@@ -13,6 +13,7 @@ import math
 import re
 import subprocess
 import tomllib
+import unicodedata
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -160,18 +161,31 @@ def load(project_dir):
     return load_file(Path(project_dir) / ".claude" / "keel.toml")
 
 
-def matches(path, patterns):
-    """Tell whether the POSIX path matches any glob, ignoring letter case; ** matches any depth.
+def fold(name):
+    """Return name in the one form Keel compares names in, Unicode's canonical caseless form.
 
-    A pattern ending in / names a folder and everything below it. Case is ignored because a
-    checkout on macOS or Windows reads CLAUDE.md and claude.md as one file. O(G x len(path)) time
-    for G globs.
+    A checkout on macOS or Windows reads CLAUDE.md and claude.md as one file, and macOS also reads
+    straße and STRASSE, or an accent written as one character or as two, as one file. This is
+    Unicode's canonical caseless match (D145), NFD(casefold(NFD(name))): the inner NFD gives
+    casefold every character decomposed, and the outer NFD puts its result in one canonical form,
+    so canonically equal spellings compare equal. Every name comparison in this module goes
+    through fold, so no two of them disagree.
+    """
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def matches(path, patterns):
+    """Tell whether the POSIX path matches any glob, comparing folded names; ** matches any depth.
+
+    A pattern ending in / names a folder and everything below it. Path and pattern both go through
+    fold, so every spelling a checkout that ignores case reads as one file matches. O(G x len(path))
+    time for G globs.
     """
     if isinstance(patterns, str):
         raise TypeError("patterns must be a list of globs, not one string")
-    posix = PurePosixPath(path)
+    posix = PurePosixPath(fold(path))
     return any(
-        posix.full_match(pattern + "**" if pattern.endswith("/") else pattern, case_sensitive=False)
+        posix.full_match(fold(pattern + "**" if pattern.endswith("/") else pattern), case_sensitive=True)
         for pattern in patterns
     )
 
@@ -310,8 +324,8 @@ def tree_links(repo_dir, tree):
 def follow(path, links):
     """Return the set of places path may land once the links of links on the way are followed.
 
-    links is {casefolded link path: [targets]}, as fold_links gives. Each folder of the name is
-    read both as a plain folder and through every link whose path equals it ignoring case: git and
+    links is {folded link path: [targets]}, as fold_links gives. Each folder of the name is
+    read both as a plain folder and through every link whose path equals it once folded: git and
     a Linux checkout read the exact path, a checkout that ignores case may read any of them, and
     every place reached counts, so no landing is lost. A way that passes more than MAX_HOPS links
     reads nothing and adds no place. Raise ChangeError when any way meets a target that is absolute
@@ -348,7 +362,7 @@ def follow(path, links):
             continue
         todo.append(((*done, part), rest, hops))
         if hops < MAX_HOPS:
-            for target in links.get("/".join([*done, part]).casefold(), ()):
+            for target in links.get(fold("/".join([*done, part])), ()):
                 if target.startswith("/") or "\0" in target:
                     raise ChangeError(f"{path} reaches a symbolic link target that is absolute or holds a NUL byte, so what it reads cannot be judged")
                 if target:
@@ -357,10 +371,10 @@ def follow(path, links):
 
 
 def fold_links(links):
-    """Return {casefolded link path: [targets]} for links ({path: target}), so no link is lost."""
+    """Return {folded link path: [targets]} for links ({path: target}), so no link is lost."""
     folded = {}
     for path, target in links.items():
-        folded.setdefault(path.casefold(), []).append(target)
+        folded.setdefault(fold(path), []).append(target)
     return folded
 
 
@@ -386,8 +400,8 @@ def names_of(path, landings):
 
 
 def is_under(path, target):
-    """Tell whether path is target or lies below it, ignoring letter case; "" covers every path."""
-    folded, under = path.casefold(), target.casefold()
+    """Tell whether path is target or lies below it, comparing names through fold; "" covers every path."""
+    folded, under = fold(path), fold(target)
     return not under or folded == under or folded.startswith(under + "/")
 
 
@@ -411,7 +425,7 @@ def rules_among(records, config, link_sets=()):
     """Return the paths of records that are rules paths, in record order.
 
     A path is a rules path when either side of its record is a symbolic link or a submodule, or
-    when any name that reads it matches rules_globs(config), ignoring case. The names are the path
+    when any name that reads it matches rules_globs(config), compared through fold. The names are the path
     itself and, for each [(link path, where it lands)] of link_sets, every name names_of gives.
     Raise ChangeError when names_of does. O(P x S x MAX_NAMES x (G + L) x len(path)) time for P
     records, S link sets, G globs, and L links, O(P + MAX_NAMES) space.
@@ -437,8 +451,8 @@ def rules_paths(repo_dir, base, head, config):
     A changed path also counts when it is read under a rules path through the symbolic links of
     base, head, or the landed tree: each link is followed to its end through every further link,
     on any folder of the name, and a link that lands on a folder reads everything below it. Each
-    folder of the name is read as a plain folder and through every link equal to it ignoring case,
-    so a name that differs only by case never hides a landing. So a
+    folder of the name is read as a plain folder and through every link equal to it once folded,
+    so a spelling a checkout reads as the same name never hides a landing. So a
     rules file's content never changes beside code, whether the link is the file, its folder, a
     folder above it, or a chain. A link that passes more than MAX_HOPS links reads nothing here
     and is ignored. Raises ChangeError on an unsafe revision, a conflict, unrelated histories, a
