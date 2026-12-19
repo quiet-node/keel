@@ -163,6 +163,14 @@ class ParseTest(unittest.TestCase):
         got = ticket_sections.parse("## Type\n<!-- one of: feat, fix -->\nchore\n## Why\nw <!-- a\nb --> x\n")
         self.assertEqual(got, {"type": "chore", "why": "w  x"})
 
+    def test_inline_html_comment_that_does_not_close_in_its_paragraph_is_content(self):
+        for text in (
+            "Users lose data <!-- sometimes\n\nbecause the export drops rows -->",
+            "Users lose data <!-- sometimes",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(ticket_sections.parse(f"## Why\n{text}\n")["why"], text)
+
     def test_html_comment_in_code_is_content(self):
         for text in (
             "```\n<!-- shown -->\n```",
