@@ -29,6 +29,12 @@ Public API (Python 3 standard library only; no config is read):
       Required sections the body lacks or leaves blank, as table names in table order. A body with
       no usable Type is checked against the 6 common sections only, so "Type" is reported.
       Raises UnknownTypeError when the Type is not in TYPES.
+- ticket_refs(body) -> list[tuple[str | None, int]]
+      (repository or None, number) for each ticket reference in a pull request body, repeats
+      included. A reference is any phrase GitHub closes an issue with, or Keel's "Part of", before
+      #n, owner/name#n, or an issue URL. The one copy of this rule: pr-check and review read it.
+- ticket_numbers(body) -> list[int]
+      The numbers of ticket_refs(body).
 
 The order of the list returned by required_sections is the template order of COMMON, then the
 extras of the type in EXTRA order.
@@ -58,6 +64,14 @@ EXTRA = {
 }
 
 NO_RESPONSE = "_no response_"
+
+# Every phrase GitHub closes an issue with, plus Keel's `Part of`; a repository-qualified form
+# or issue URL counts too, so no reference closes a ticket a check did not read.
+TICKET_REF = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of)\s*(?::\s*)?"
+    r"(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)?#)(\d{1,9})\b",
+    re.IGNORECASE | re.ASCII,
+)
 KNOWN_NAMES = frozenset(
     name.casefold() for name in (*COMMON, *(n for names in EXTRA.values() for n in names))
 )
@@ -131,3 +145,13 @@ def missing_sections(body):
     ticket_type = "" if is_blank(type_text) else parse_type(type_text)
     required = required_sections(ticket_type) if ticket_type else list(COMMON)
     return [name for name in required if is_blank(sections.get(name.casefold(), ""))]
+
+
+def ticket_refs(body):
+    """Return (repository or None, number) for each ticket reference in body, repeats included. O(n)."""
+    return [(url_repo or repo or None, int(number)) for url_repo, repo, number in TICKET_REF.findall(body)]
+
+
+def ticket_numbers(body):
+    """Return the ticket numbers body references, repeats included."""
+    return [number for _, number in ticket_refs(body)]

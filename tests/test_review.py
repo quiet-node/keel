@@ -209,6 +209,11 @@ class PlanRefusals(ReviewCase):
     def test_ticket_from_body(self):
         self.assertEqual(self.plan(pull_request(self.head, body="Fix it.\n\nPart of #43"))["ticket"], 43)
 
+    def test_ticket_reads_the_shared_rule(self):
+        self.assertEqual(review.ticket_of("Fixes #5"), 5)
+        self.assertIn("2 tickets", self.assertStops(2, review.ticket_of, "Part of #5, closes acme/app#9"))
+        self.assertFalse(hasattr(review, "TICKET_REF"))
+
     def test_body_without_ticket_stops(self):
         for body in ("No ticket.", "Closes #1 and Closes #2"):
             with self.subTest(body=body):

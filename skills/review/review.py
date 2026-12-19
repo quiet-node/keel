@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "shared"))  # the shared modules live in shared/, beside skills/
 
 import keel_config  # noqa: E402
+import ticket_sections  # noqa: E402
 
 REVIEWERS = ("correctness", "security", "tests")
 RULES_SEAT = "rules_weakening"
@@ -42,7 +43,6 @@ MAX_COMMENT_CHARS = 60_000  # GitHub refuses a comment body over 65,536 characte
 MAX_INPUT_BYTES = 2_000_000
 HASH = re.compile(r"[0-9a-f]{40}")
 MARKER = re.compile(r"<!-- keel-review round=([1-4]) head=([0-9a-f]{40}) result=(clean|not_clean|stopped) -->")
-TICKET_REF = re.compile(r"\b(?:closes|part of)\s+#(\d+)\b", re.IGNORECASE | re.ASCII)
 FIELD = re.compile(r"\{([a-z_]+)\}")
 CLAIM = re.compile(
     r"### C\d+\n- Seat: [a-z_]+\n- Where: (?:`(?P<where>[^`\n]+:\d+)`|none)\n"
@@ -139,11 +139,11 @@ def current_series(markers, head):
 
 
 def ticket_of(body):
-    """Return the one ticket number the body names with Closes #n or Part of #n; else ReviewError(2)."""
-    refs = TICKET_REF.findall(body)
+    """Return the one ticket number the body references, as ticket_sections reads it; else ReviewError(2)."""
+    refs = ticket_sections.ticket_numbers(body)
     if len(refs) != 1:
         raise ReviewError(2, f"the pull request body names {len(refs)} tickets; it must name exactly one")
-    return int(refs[0])
+    return refs[0]
 
 
 def check_pr(pr):
