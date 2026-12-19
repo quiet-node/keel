@@ -60,6 +60,21 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
 
 5. Make the caller's job a required check on the default branch (in the repository's ruleset or branch protection, require the check named `pr-check / check`: the caller's job `pr-check`, then the reusable workflow's job `check`).
 
+6. In a public repository, allow `pull_request_target` for `.github/workflows/keel-pr-check.yml` only. Since 2 December 2026 GitHub blocks that event in public repositories by default, so without this step the caller ends in `startup_failure` and the required check never reports. In the UI: Settings, Actions, Policies, create a policy, set enforcement to active, scope it to the workflow path `.github/workflows/keel-pr-check.yml`, and allow the `pull_request_target` event. Through the API (a fine-grained token with the repository permission "Administration" set to write):
+
+   ```bash
+   gh api --method POST repos/<owner>/<repo>/actions/policies --input - <<'JSON'
+   {
+     "name": "Allow pull_request_target for Keel",
+     "enforcement": "active",
+     "conditions": {"workflow_path": {"include": [".github/workflows/keel-pr-check.yml"], "exclude": []}},
+     "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}]
+   }
+   JSON
+   ```
+
+   This is safe because the called workflow runs no pull request code and holds a read-only token. A private or internal repository needs nothing. See [GitHub's changelog](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/), [Governing execution of GitHub Actions workflows](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution), and [REST API endpoints for Actions policies](https://docs.github.com/en/rest/actions/policies).
+
 The caller runs on `pull_request_target`, so GitHub uses the copy on the default branch and a pull request cannot edit its own check. Keel reads `.claude/keel.toml` from the base commit, never from the pull request, so the pull request that first adds `keel.toml` cannot pass the check. Merge `settings.json`, `keel.toml`, and the rules files first, then add the caller in a second pull request.
 
 ### Adopting Keel in a project
@@ -67,7 +82,7 @@ The caller runs on `pull_request_target`, so GitHub uses the copy on the default
 CI reads `keel.toml` from the base commit, never from the pull request, so adopt Keel in two pull requests:
 
 1. Pull request 1: the `.claude/settings.json` pin of step 1, the `.claude/keel.toml` of step 3 with `branches.grandfathered` listing every branch open at adoption, and the project's rules files. It is a rules change (`paths.rules`); it merges before Keel's CI runs in the project, and it is reviewed by hand, since `/keel:review` reads `keel.toml` from the default branch.
-2. Pull request 2, after pull request 1 merges: copy the CI caller `keel-pr-check.yml` from `skills/pr-check` to `.github/workflows/`. Replace the zeros with `<keel-sha>`, and make its job a required check on the default branch.
+2. Pull request 2, after pull request 1 merges: copy the CI caller `keel-pr-check.yml` from `skills/pr-check` to `.github/workflows/`. Replace the zeros with `<keel-sha>`, make its job a required check on the default branch, and in a public repository allow `pull_request_target` for that workflow file (step 6 above).
 
 Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is one of Keel's fixed types (`feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `chore`), such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
 

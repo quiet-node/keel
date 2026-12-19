@@ -65,6 +65,22 @@ class AdoptionDocsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, adoption)
 
+    def test_readme_names_the_pull_request_target_policy_step(self):
+        adoption = section(README, "## Install", deepest=3)
+        for needle in (
+            "In a public repository, allow `pull_request_target` for `.github/workflows/keel-pr-check.yml` only",
+            "Settings, Actions, Policies",
+            "POST repos/<owner>/<repo>/actions/policies",
+            '"allowed_events": ["pull_request_target"]',
+            '"Administration" set to write',
+            "A private or internal repository needs nothing",
+            "runs no pull request code",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, adoption)
+        caller = (ROOT / "skills" / "pr-check" / "keel-pr-check.yml").read_text(encoding="utf-8")
+        self.assertIn("allow pull_request_target for this file only", caller)
+
     def test_readme_has_no_unsettled_markers(self):
         self.assertNotIn("CHECK", README)
         self.assertNotIn("TODO", README)
