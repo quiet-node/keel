@@ -1,0 +1,23 @@
+---
+name: setup
+description: Turn on the Keel pull request check in the current repository through gh, adding the pinned CI caller in a pull request, allowing pull_request_target in a public repository, and requiring the check once the caller is merged. Use once when a repository adopts Keel, from the root of its checkout.
+---
+
+# /keel:setup
+
+Turn on the Keel pull request check in the repository of the current checkout. The script prints one line per step: `PASS` (already set), `DONE` (set now), `ASK` (waits for the user's word), `TODO` (waits for the user to act), or `FAIL` (refused or failed). Running it again changes nothing already set.
+
+The user must be an admin of the repository, and `.claude/settings.json` must pin Keel at a full commit hash (README, Install). The script never touches organization or account settings and never changes the user's checkout: it commits the caller in a temporary worktree.
+
+## Steps
+
+1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/setup/setup.py"` from the root of the checkout.
+2. Show every line of the output, unchanged.
+3. If the last line is `ASK merge: <url>`, the script opened a pull request that adds `.github/workflows/keel-pr-check.yml`. Ask the user once whether to merge it, naming the URL. On a clear yes, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/setup/setup.py" --merge` and show every line again. On anything else, stop: the user can run `/keel:setup` later.
+4. If the last line starts with `TODO`, tell the user what it asks, for example to merge the pull request by hand when a branch rule refuses the merge, and to run `/keel:setup` again after.
+5. Exit 2 means a step was refused or failed: show the `FAIL` line and stop.
+
+## Never
+
+- Never run `--merge` without the user's yes in this conversation.
+- Never change a repository setting by hand to make a step pass.

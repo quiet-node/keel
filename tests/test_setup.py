@@ -1,0 +1,388 @@
+"""Tests for skills/setup/setup.py with gh stubbed and git run on temp repositories."""
+
+import base64
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "skills" / "setup"))
+
+import setup  # noqa: E402
+
+from tests.test_adoption_docs import README  # noqa: E402
+
+GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+REPO = "acme/notes"
+SHA = "1234567890abcdef1234567890abcdef12345678"
+CALLER_PATH = f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=main"
+PR_URL = "https://github.com/acme/notes/pull/5"
+NOT_FOUND = (1, '{"message":"Not Found","status":"404"}', "gh: Not Found (HTTP 404)\n")
+EXPECTED_CALLER = (ROOT / "skills" / "pr-check" / "keel-pr-check.yml").read_text(encoding="utf-8").replace("0" * 40, SHA)
+
+
+def ok(value):
+    """Return a successful gh result printing value as JSON."""
+    return (0, json.dumps(value), "")
+
+
+def repo(visibility="public", fork=False, admin=True):
+    """Return the repository JSON as gh api repos/{owner}/{repo} prints it."""
+    return {"full_name": REPO, "visibility": visibility, "fork": fork, "default_branch": "main", "permissions": {"admin": admin}}
+
+
+def contents(text):
+    """Return the contents API JSON for a file holding text."""
+    return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+
+
+def key_of(args):
+    """Return the route key of one gh argv: (method, path) for gh api, ("pr", verb) for gh pr."""
+    if args[0] == "api":
+        method = args[args.index("--method") + 1] if "--method" in args else "GET"
+        path = next(arg for arg in args[1:] if arg.startswith("repos/"))
+        return (method, path)
+    return (args[0], args[1])
+
+
+class FakeGh:
+    """Answer gh calls from routes and record each call with the JSON it was sent."""
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+
+    def __call__(self, args):
+        payload = None
+        if "--input" in args:
+            payload = json.loads(Path(args[args.index("--input") + 1]).read_text(encoding="utf-8"))
+        key = key_of(args)
+        self.calls.append((key, list(args), payload))
+        answer = self.routes.get(key, (1, "", f"gh: unexpected call {key}\n"))
+        return answer(args) if callable(answer) else answer
+
+    def keys(self):
+        return [key for key, _, _ in self.calls]
+
+    def payload(self, key):
+        (sent,) = [payload for called, _, payload in self.calls if called == key]
+        return sent
+
+
+def base_routes(visibility="public", policies=(), caller_on_main=True, rules=()):
+    """Return routes for a repository in the given state."""
+    return {
+        ("GET", "repos/{owner}/{repo}"): ok(repo(visibility)),
+        ("GET", f"repos/{REPO}/actions/policies?per_page=100"): ok({"total_count": len(policies), "policies": list(policies)}),
+        ("POST", f"repos/{REPO}/actions/policies"): ok({"id": 1}),
+        ("GET", CALLER_PATH): ok(contents(EXPECTED_CALLER)) if caller_on_main else NOT_FOUND,
+        ("GET", f"repos/{REPO}/rules/branches/main"): ok(list(rules)),
+        ("POST", f"repos/{REPO}/rulesets"): ok({"id": 2}),
+    }
+
+
+def readme_policy():
+    """Return the policy JSON block the README documents."""
+    found = re.search(r"actions/policies --input - <<'JSON'\n(.*?)\n\s*JSON", README, re.S)
+    return json.loads(found.group(1))
+
+
+class SetupCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.env = mock.patch.dict(os.environ, GIT_ENV)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.root = self.tmp / "work"
+        self.root.mkdir()
+        self.write_settings(SHA)
+
+    def write_settings(self, ref):
+        settings = {"extraKnownMarketplaces": {"keel": {"source": {"source": "github", "repo": "quiet-node/keel", "ref": ref}}}}
+        (self.root / ".claude").mkdir(exist_ok=True)
+        (self.root / ".claude" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+
+    def run_setup(self, routes, *argv):
+        fake = FakeGh(routes)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(setup, "gh_run", fake), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = setup.main([*argv, "--root", str(self.root)])
+        return code, out.getvalue(), err.getvalue(), fake
+
+    def git(self, *args, cwd=None):
+        done = subprocess.run(["git", *args], cwd=cwd or self.root, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    def make_git_repos(self):
+        """Make the work tree a clone of a bare origin whose main holds one commit."""
+        bare = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".claude/settings.json")
+        self.git("commit", "-q", "-m", "chore: add settings")
+        self.git("remote", "add", "origin", "https://github.com/acme/notes.git")
+        self.git("config", f"url.{bare}.insteadOf", "https://github.com/acme/notes.git")
+        self.git("push", "-q", "origin", "main")
+        return bare
+
+
+class RefusalTest(SetupCase):
+    def assert_refused(self, code, out, fake):
+        self.assertEqual(code, 2)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertTrue(out.startswith("FAIL "), out)
+        self.assertFalse([key for key in fake.keys() if key[0] != "GET"])
+
+    def test_refuses_a_fork(self):
+        routes = base_routes()
+        routes[("GET", "repos/{owner}/{repo}")] = ok(repo(fork=True))
+        code, out, _, fake = self.run_setup(routes)
+        self.assert_refused(code, out, fake)
+        self.assertIn("fork", out)
+        self.assertEqual(fake.keys(), [("GET", "repos/{owner}/{repo}")])
+
+    def test_refuses_without_admin(self):
+        routes = base_routes()
+        routes[("GET", "repos/{owner}/{repo}")] = ok(repo(admin=False))
+        code, out, _, fake = self.run_setup(routes)
+        self.assert_refused(code, out, fake)
+        self.assertIn("admin", out)
+
+    def test_refuses_a_pin_that_is_not_a_full_hash(self):
+        for ref in ("main", SHA[:39], SHA.upper(), f"{SHA}\n", ""):
+            with self.subTest(ref=ref):
+                self.write_settings(ref)
+                code, out, _, fake = self.run_setup(base_routes())
+                self.assert_refused(code, out, fake)
+                self.assertIn(".claude/settings.json", out)
+
+    def test_refuses_without_settings(self):
+        (self.root / ".claude" / "settings.json").unlink()
+        code, out, _, fake = self.run_setup(base_routes())
+        self.assert_refused(code, out, fake)
+
+
+class PolicyTest(SetupCase):
+    def test_private_repository_needs_no_policy(self):
+        for visibility in ("private", "internal"):
+            with self.subTest(visibility=visibility):
+                code, out, _, fake = self.run_setup(base_routes(visibility, rules=[]))
+                self.assertIn(f"PASS policy: {visibility} repository needs none", out)
+                self.assertNotIn(("POST", f"repos/{REPO}/actions/policies"), fake.keys())
+                self.assertNotIn(("GET", f"repos/{REPO}/actions/policies?per_page=100"), fake.keys())
+
+    def test_public_repository_gets_the_readme_policy(self):
+        code, out, _, fake = self.run_setup(base_routes())
+        self.assertIn("DONE policy:", out)
+        self.assertEqual(fake.payload(("POST", f"repos/{REPO}/actions/policies")), readme_policy())
+        self.assertEqual(setup.POLICY, readme_policy())
+
+    def test_an_equal_policy_is_kept(self):
+        existing = {**readme_policy(), "id": 9, "name": "other name", "source_type": "Repository", "created_at": "x"}
+        code, out, _, fake = self.run_setup(base_routes(policies=[existing]))
+        self.assertIn("PASS policy:", out)
+        self.assertNotIn(("POST", f"repos/{REPO}/actions/policies"), fake.keys())
+
+    def test_a_different_policy_does_not_count(self):
+        other = readme_policy()
+        other["enforcement"] = "evaluate"
+        wider = readme_policy()
+        wider["conditions"]["workflow_path"]["include"] = [".github/workflows/*.yml"]
+        code, out, _, fake = self.run_setup(base_routes(policies=[other, wider]))
+        self.assertIn("DONE policy:", out)
+
+    def test_a_failed_policy_stops_before_the_ruleset(self):
+        routes = base_routes()
+        routes[("POST", f"repos/{REPO}/actions/policies")] = (1, "", "gh: Forbidden (HTTP 403)\n")
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL policy:", out)
+        self.assertIn("HTTP 403", out)
+        self.assertNotIn(("GET", CALLER_PATH), fake.keys())
+        self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
+
+
+class RequiredCheckTest(SetupCase):
+    def test_creates_the_ruleset_once_the_caller_is_on_main(self):
+        code, out, _, fake = self.run_setup(base_routes("private"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS caller: on main", out)
+        self.assertIn("DONE check:", out)
+        sent = fake.payload(("POST", f"repos/{REPO}/rulesets"))
+        self.assertEqual(sent["target"], "branch")
+        self.assertEqual(sent["enforcement"], "active")
+        self.assertEqual(sent["conditions"], {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}})
+        (rule,) = sent["rules"]
+        self.assertEqual(rule["type"], "required_status_checks")
+        self.assertEqual(rule["parameters"]["required_status_checks"], [{"context": "pr-check / check", "integration_id": 15368}])
+        self.assertNotIn("bypass_actors", sent)
+
+    def test_an_existing_required_check_is_kept(self):
+        rule = {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "pr-check / check"}]}}
+        code, out, _, fake = self.run_setup(base_routes("private", rules=[{"type": "deletion"}, rule]))
+        self.assertEqual(code, 0)
+        self.assertIn("PASS check:", out)
+        self.assertEqual([key for key in fake.keys() if key[0] != "GET"], [])
+
+    def test_a_failed_caller_probe_is_an_error_not_a_wait(self):
+        routes = base_routes("private")
+        routes[("GET", CALLER_PATH)] = (1, "", "gh: Server Error (HTTP 500)\n")
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL caller:", out)
+        self.assertNotIn("ASK", out)
+        self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
+
+    def test_every_call_after_the_first_names_the_repository(self):
+        _, _, _, fake = self.run_setup(base_routes())
+        for key, args, _ in fake.calls[1:]:
+            with self.subTest(key=key):
+                if args[0] == "api":
+                    self.assertTrue(key[1].startswith(f"repos/{REPO}/"))
+                else:
+                    self.assertIn(REPO, args)
+
+
+class CallerPullRequestTest(SetupCase):
+    def routes(self, prs=()):
+        routes = base_routes("private", caller_on_main=False)
+        routes[("pr", "list")] = ok(list(prs))
+        routes[("pr", "create")] = (0, PR_URL + "\n", "")
+        return routes
+
+    def test_opens_the_caller_pull_request_and_asks(self):
+        bare = self.make_git_repos()
+        before = self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.git("branch", "--list")
+        routes = self.routes()
+        listed = iter([ok([]), ok([{"number": 5, "url": PR_URL, "headRefOid": "x"}])])
+        routes[("pr", "list")] = lambda args: next(listed)
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip().splitlines()[-1], f"ASK merge: {PR_URL}")
+        self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
+        after = self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.git("branch", "--list")
+        self.assertEqual(before, after, "the user's checkout is untouched")
+        self.assertFalse((self.root / ".github").exists())
+        pushed = self.git("--git-dir", str(bare), "show", "chore/keel-setup:.github/workflows/keel-pr-check.yml")
+        self.assertEqual(pushed + "\n", EXPECTED_CALLER)
+        message = self.git("--git-dir", str(bare), "log", "-1", "--format=%B", "chore/keel-setup")
+        self.assertEqual(message, "chore: add the Keel pull request check\n\nSigned-off-by: Test <test@example.com>")
+        files = self.git("--git-dir", str(bare), "diff", "--name-only", "main", "chore/keel-setup")
+        self.assertEqual(files, ".github/workflows/keel-pr-check.yml")
+        (create,) = [args for key, args, _ in fake.calls if key == ("pr", "create")]
+        for flag in ("--repo", "--base", "--head", "--title", "--body-file"):
+            self.assertIn(flag, create)
+        self.assertEqual(create[create.index("--head") + 1], "chore/keel-setup")
+        self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 1)
+
+    def test_an_open_pull_request_is_reused(self):
+        code, out, _, fake = self.run_setup(self.routes([{"url": PR_URL}]))
+        self.assertEqual(code, 1)
+        self.assertIn(f"PASS caller: pull request {PR_URL} open", out)
+        self.assertNotIn(("pr", "create"), fake.keys())
+
+    def test_a_left_over_branch_without_a_pull_request_is_refused(self):
+        bare = self.make_git_repos()
+        self.git("push", "-q", "origin", "main:refs/heads/chore/keel-setup")
+        code, out, _, fake = self.run_setup(self.routes())
+        self.assertEqual(code, 2)
+        self.assertIn("chore/keel-setup", out)
+        self.assertNotIn(("pr", "create"), fake.keys())
+
+    def test_an_origin_that_is_not_the_repository_is_refused(self):
+        self.make_git_repos()
+        self.git("remote", "set-url", "origin", "https://github.com/someone/else.git")
+        code, out, _, fake = self.run_setup(self.routes())
+        self.assertEqual(code, 2)
+        self.assertIn("origin", out)
+        self.assertNotIn(("pr", "create"), fake.keys())
+
+
+class MergeTest(SetupCase):
+    def routes(self, files=(".github/workflows/keel-pr-check.yml",), head_text=EXPECTED_CALLER, merge=(0, "", "")):
+        routes = base_routes("private", caller_on_main=False)
+        routes[("pr", "list")] = ok([{"url": PR_URL}])
+        routes[("pr", "view")] = ok({"headRefOid": "abc", "files": [{"path": path} for path in files]})
+        routes[("GET", f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=abc")] = ok(contents(head_text))
+        merged = []
+
+        def do_merge(args):
+            merged.append(args)
+            return merge
+
+        routes[("pr", "merge")] = do_merge
+        routes[("GET", CALLER_PATH)] = lambda args: ok(contents(EXPECTED_CALLER)) if merged and merge[0] == 0 else NOT_FOUND
+        return routes
+
+    def test_merges_then_requires_the_check(self):
+        code, out, _, fake = self.run_setup(self.routes(), "--merge")
+        self.assertEqual(code, 0, out)
+        (merge,) = [args for key, args, _ in fake.calls if key == ("pr", "merge")]
+        self.assertEqual(merge[:2], ["pr", "merge"])
+        self.assertIn("--squash", merge)
+        self.assertEqual(merge[merge.index("--match-head-commit") + 1], "abc")
+        self.assertIn(f"DONE merge: merged {PR_URL}", out)
+        self.assertIn("DONE check:", out)
+        keys = fake.keys()
+        self.assertLess(keys.index(("pr", "merge")), keys.index(("POST", f"repos/{REPO}/rulesets")))
+
+    def test_a_refused_merge_leaves_one_todo(self):
+        code, out, _, fake = self.run_setup(self.routes(merge=(1, "", "GraphQL: Base branch policy prohibits the merge\n")), "--merge")
+        self.assertEqual(code, 1)
+        self.assertEqual(out.strip().splitlines()[-1], f"TODO merge: merge {PR_URL}, then run /keel:setup again")
+        self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
+
+    def test_a_pull_request_with_more_than_the_caller_is_not_merged(self):
+        for kwargs in ({"files": (".github/workflows/keel-pr-check.yml", "src/x.py")}, {"head_text": "name: other\n"}):
+            with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
+                code, out, _, fake = self.run_setup(self.routes(**kwargs), "--merge")
+                self.assertEqual(code, 2)
+                self.assertIn("FAIL merge:", out)
+                self.assertNotIn(("pr", "merge"), fake.keys())
+
+    def test_merge_without_a_pull_request_does_nothing_extra_on_main(self):
+        code, out, _, fake = self.run_setup(base_routes("private", rules=[]), "--merge")
+        self.assertEqual(code, 0)
+        self.assertNotIn(("pr", "merge"), fake.keys())
+
+
+class SecretsTest(SetupCase):
+    def test_gh_errors_are_shown_on_one_line(self):
+        routes = base_routes()
+        routes[("GET", "repos/{owner}/{repo}")] = (1, "", "gh: Bad credentials (HTTP 401)\nmore\n")
+        code, out, _, _ = self.run_setup(routes)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "FAIL repo: gh: Bad credentials (HTTP 401)\n")
+
+
+class SkillTest(unittest.TestCase):
+    def test_skill_runs_the_script_and_asks_once(self):
+        text = (ROOT / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8")
+        match = re.match(r"---\n(.*?)\n---\n", text, re.S)
+        keys = dict(line.split(": ", 1) for line in match.group(1).splitlines())
+        self.assertEqual(keys["name"], "setup")
+        self.assertNotIn(": ", keys["description"])
+        for needle in ("setup.py", "--merge", "ASK merge", "TODO", "every line"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+        self.assertLess(text.index("ASK merge"), text.index("--merge"))
+
+
+if __name__ == "__main__":
+    unittest.main()

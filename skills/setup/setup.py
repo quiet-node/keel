@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Turn on the Keel pull request check in the repository whose checkout is --root.
+
+    setup.py [--merge] [--root DIR]
+
+Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`:
+
+1. repo: the repository gh resolves for --root; refused when it is a fork or the user is not an
+   admin. Every later call names it explicitly.
+2. policy: in a public repository, the Actions policy that allows pull_request_target for the
+   caller workflow only. GitHub blocks that event in public repositories by default.
+3. caller: when the default branch has no caller, commit it pinned at the full hash
+   `.claude/settings.json` pins Keel at, in a temporary detached worktree, push it to the branch
+   chore/keel-setup, and open a pull request. The user's checkout is never changed. Without
+   --merge the run stops with `ASK merge: <url>`; with --merge it squash merges that pull request
+   once it holds the caller and nothing else.
+4. check: once the caller is on the default branch, a ruleset that requires the check. It waits
+   for the merge because pull_request_target runs the default branch's copy of the caller: the
+   pull request that adds the caller cannot report the check, so requiring it earlier would block
+   that pull request forever.
+
+Running again changes nothing already set. Exit 0 when every step is set, 1 when a step waits for
+the user (ASK or TODO), 2 when a step is refused or fails. JSON reaches gh only through --input
+files. Python 3 standard library only.
+"""
+
+import argparse
+import base64
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+CALLER = ".github/workflows/keel-pr-check.yml"
+TEMPLATE = Path(__file__).resolve().parents[1] / "pr-check" / "keel-pr-check.yml"
+ZEROS = "0" * 40
+FULL_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
+BRANCH = "chore/keel-setup"
+TITLE = "chore: add the Keel pull request check"
+CHECK = "pr-check / check"  # the caller's job pr-check, then the reusable workflow's job check
+ACTIONS_APP_ID = 15368  # the GitHub Actions app, so only an Actions run can report the check
+POLICY = {
+    "name": "Allow pull_request_target for Keel",
+    "enforcement": "active",
+    "conditions": {"workflow_path": {"include": [CALLER], "exclude": []}},
+    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}],
+}
+RULESET = {
+    "name": "Keel pull request check",
+    "target": "branch",
+    "enforcement": "active",
+    "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+    "rules": [
+        {
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": False,
+                "required_status_checks": [{"context": CHECK, "integration_id": ACTIONS_APP_ID}],
+            },
+        }
+    ],
+}
+
+
+class Stop(Exception):
+    """A step that is refused or fails; the message is the line to print."""
+
+
+class NotFound(Exception):
+    """gh answered HTTP 404."""
+
+
+class Wait(Exception):
+    """A step that waits for the user; the message is the line to print."""
+
+
+def gh_run(args):
+    """Run gh with args, no shell; return (exit code, stdout, stderr)."""
+    done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    return done.returncode, done.stdout, done.stderr
+
+
+def gh(step, *args, payload=None):
+    """Run gh and return its stdout; raise NotFound on HTTP 404 and Stop on any other failure."""
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as sent:
+        if payload is not None:
+            json.dump(payload, sent)
+            sent.flush()
+            args = (*args, "--input", sent.name)
+        code, out, err = gh_run(list(args))
+    if code == 0:
+        return out
+    if "(HTTP 404)" in err:
+        raise NotFound()
+    first = err.strip().splitlines()[0] if err.strip() else f"gh exited {code}"
+    raise Stop(f"FAIL {step}: {first}")
+
+
+def gh_json(step, *args, payload=None):
+    """Run gh and parse its stdout as JSON."""
+    return json.loads(gh(step, *args, payload=payload))
+
+
+def git(root, *args):
+    """Run git in root and return its stdout; raise Stop on failure."""
+    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise Stop(f"FAIL caller: git {args[0]} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
+    return done.stdout
+
+
+def keel_sha(root):
+    """Return the full Keel commit .claude/settings.json pins; raise Stop unless it is 40 hex."""
+    try:
+        settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        ref = settings["extraKnownMarketplaces"]["keel"]["source"]["ref"]
+    except (OSError, ValueError, KeyError, TypeError):
+        ref = None
+    if not isinstance(ref, str) or not FULL_SHA.fullmatch(ref):
+        raise Stop("FAIL caller: .claude/settings.json must pin Keel at a full 40-character commit hash (extraKnownMarketplaces.keel.source.ref)")
+    return ref
+
+
+def caller_text(sha):
+    """Return the caller workflow pinned at sha."""
+    template = TEMPLATE.read_text(encoding="utf-8")
+    if template.count(ZEROS) != 1:
+        raise Stop("FAIL caller: the caller template must hold exactly one zero hash")
+    return template.replace(ZEROS, sha)
+
+
+def check_repo():
+    """Return the repository JSON; raise Stop for a fork or a user who is not an admin."""
+    info = gh_json("repo", "api", "repos/{owner}/{repo}")
+    name = info["full_name"]
+    if info.get("fork"):
+        raise Stop(f"FAIL repo: {name} is a fork; run /keel:setup in the repository it was forked from")
+    if (info.get("permissions") or {}).get("admin") is not True:
+        raise Stop(f"FAIL repo: {name} needs an admin to run /keel:setup")
+    print(f"PASS repo: {name}, {info['visibility']}, admin")
+    return info
+
+
+def same_policy(policy):
+    """Return True when policy allows pull_request_target for the caller exactly as POLICY does."""
+    return all(policy.get(key) == POLICY[key] for key in ("enforcement", "conditions", "rules"))
+
+
+def ensure_policy(repo):
+    """Allow pull_request_target for the caller in a public repository."""
+    if repo["visibility"] != "public":
+        print(f"PASS policy: {repo['visibility']} repository needs none")
+        return
+    name = repo["full_name"]
+    listed = gh_json("policy", "api", f"repos/{name}/actions/policies?per_page=100")
+    if any(same_policy(policy) for policy in listed.get("policies", [])):
+        print(f"PASS policy: pull_request_target already allowed for {CALLER}")
+        return
+    gh("policy", "api", "--method", "POST", f"repos/{name}/actions/policies", payload=POLICY)
+    print(f"DONE policy: allowed pull_request_target for {CALLER} only")
+
+
+def caller_on(repo, ref):
+    """Return the caller's text on ref, or None when it is not there."""
+    try:
+        found = gh_json("caller", "api", f"repos/{repo['full_name']}/contents/{CALLER}?ref={ref}")
+    except NotFound:
+        return None
+    return base64.b64decode(found["content"]).decode("utf-8")
+
+
+def open_pull_request(repo):
+    """Return the URL of the open pull request from BRANCH, or None."""
+    found = gh_json("caller", "pr", "list", "--repo", repo["full_name"], "--head", BRANCH, "--state", "open", "--json", "url")
+    return found[0]["url"] if found else None
+
+
+def push_caller(root, repo, text):
+    """Commit the caller on the default branch's tip in a temporary worktree and push it to BRANCH."""
+    url = git(root, "config", "--get", "remote.origin.url").strip()
+    if not re.fullmatch(rf"(https://github\.com/|git@github\.com:|ssh://git@github\.com/){re.escape(repo['full_name'])}(\.git)?/?", url, re.I):
+        raise Stop(f"FAIL caller: remote origin is not {repo['full_name']}")
+    if git(root, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}").strip():
+        raise Stop(f"FAIL caller: branch {BRANCH} exists with no open pull request; delete it or open its pull request, then run /keel:setup again")
+    git(root, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{repo['default_branch']}")
+    tip = git(root, "rev-parse", "FETCH_HEAD").strip()
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp) / "tree"
+        git(root, "worktree", "add", "--quiet", "--detach", str(tree), tip)
+        try:
+            (tree / CALLER).parent.mkdir(parents=True, exist_ok=True)
+            (tree / CALLER).write_text(text, encoding="utf-8")
+            git(tree, "add", CALLER)
+            git(tree, "commit", "--quiet", "-s", "-m", TITLE)
+            git(tree, "push", "--quiet", "origin", f"HEAD:refs/heads/{BRANCH}")
+        finally:
+            git(root, "worktree", "remove", "--force", str(tree))
+
+
+def create_pull_request(repo, sha):
+    """Open the pull request from BRANCH and return its URL."""
+    body = f"Adds `{CALLER}`, the Keel pull request check, pinned at Keel commit `{sha}`. Opened by `/keel:setup`.\n"
+    with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as file:
+        file.write(body)
+        file.flush()
+        out = gh("caller", "pr", "create", "--repo", repo["full_name"], "--base", repo["default_branch"], "--head", BRANCH, "--title", TITLE, "--body-file", file.name)
+    return out.strip().splitlines()[-1]
+
+
+def merge(repo, url, text):
+    """Squash merge the pull request at url once it holds the caller and nothing else; raise Wait when GitHub refuses."""
+    name = repo["full_name"]
+    view = gh_json("merge", "pr", "view", url, "--repo", name, "--json", "headRefOid,files")
+    head = view["headRefOid"]
+    if [file["path"] for file in view["files"]] != [CALLER] or caller_on(repo, head) != text:
+        raise Stop(f"FAIL merge: {url} holds more than the caller; check it by hand")
+    try:
+        gh("merge", "pr", "merge", url, "--repo", name, "--squash", "--match-head-commit", head)
+    except Stop:
+        raise Wait(f"TODO merge: merge {url}, then run /keel:setup again") from None
+    print(f"DONE merge: merged {url}")
+
+
+def ensure_caller(root, repo, sha, merge_now):
+    """Get the caller onto the default branch, through a pull request the user approves."""
+    default = repo["default_branch"]
+    if caller_on(repo, default) is not None:
+        print(f"PASS caller: on {default}")
+        return
+    text = caller_text(sha)
+    url = open_pull_request(repo)
+    if url:
+        print(f"PASS caller: pull request {url} open")
+    else:
+        push_caller(root, repo, text)
+        url = create_pull_request(repo, sha)
+        print(f"DONE caller: opened {url}, pinned at {sha}")
+    if not merge_now:
+        raise Wait(f"ASK merge: {url}")
+    merge(repo, url, text)
+    if caller_on(repo, default) is None:
+        raise Wait(f"TODO caller: not on {default} yet; run /keel:setup again")
+
+
+def ensure_check(repo):
+    """Require CHECK on the default branch unless an active rule already does."""
+    name, default = repo["full_name"], repo["default_branch"]
+    rules = gh_json("check", "api", f"repos/{name}/rules/branches/{default}")
+    for rule in rules:
+        if rule.get("type") == "required_status_checks":
+            if any(check.get("context") == CHECK for check in rule["parameters"]["required_status_checks"]):
+                print(f"PASS check: {CHECK} already required on {default}")
+                return
+    gh("check", "api", "--method", "POST", f"repos/{name}/rulesets", payload=RULESET)
+    print(f"DONE check: ruleset requires {CHECK} on {default}")
+
+
+def main(argv=None):
+    """Run every step in order and return the exit code."""
+    parser = argparse.ArgumentParser(prog="setup.py", description="Turn on the Keel pull request check.")
+    parser.add_argument("--merge", action="store_true", help="the user confirmed: merge the caller pull request")
+    parser.add_argument("--root", default=".", help="the project's checkout (default: .)")
+    args = parser.parse_args(argv)
+    root = Path(args.root)
+    try:
+        sha = keel_sha(root)
+        repo = check_repo()
+        ensure_policy(repo)
+        ensure_caller(root, repo, sha, args.merge)
+        ensure_check(repo)
+    except Wait as wait:
+        print(wait)
+        return 1
+    except Stop as stop:
+        print(stop)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
