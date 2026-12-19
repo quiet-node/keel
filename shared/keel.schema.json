@@ -16,20 +16,6 @@
         "owners": { "$ref": "#/$defs/names", "minItems": 1, "description": "Logins whose issues count as tickets." }
       }
     },
-    "records": { "$ref": "#/$defs/paths", "description": "Records the reviewers read." },
-    "invariants": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "text"],
-        "properties": {
-          "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
-          "text": { "type": "string", "minLength": 1 },
-          "release_blocking": { "type": "boolean", "description": "Left out while the owner has not decided." }
-        }
-      }
-    },
     "labels": {
       "type": "object",
       "additionalProperties": false,
@@ -72,53 +58,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "rules": { "$ref": "#/$defs/paths", "description": "Rules paths: a pull request that changes one changes nothing else. .claude/keel.toml, .gitmodules, every symbolic link, and every submodule always count, and so does a file read under a rules path through symbolic links: a link on the file or on any folder above it, followed through every further link. Matched ignoring case." },
-        "tests": { "$ref": "#/$defs/paths" },
-        "docs": { "$ref": "#/$defs/paths" },
-        "test_first": { "$ref": "#/$defs/pathGroups" },
-        "risky": { "$ref": "#/$defs/pathGroups" }
-      }
-    },
-    "review": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "round_cap": { "type": "integer", "minimum": 1 },
-        "single_source_rules": { "$ref": "#/$defs/names" },
-        "models": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "gate_weakening": { "$ref": "#/$defs/model" },
-            "correctness": { "$ref": "#/$defs/model" },
-            "tests_and_simplicity": { "$ref": "#/$defs/model" }
-          }
-        }
+        "rules": { "$ref": "#/$defs/paths", "description": "Rules paths: a pull request that changes one changes nothing else. .claude/keel.toml, .gitmodules, every symbolic link, and every submodule always count, and so does a file read under a rules path through symbolic links: a link on the file or on any folder above it, followed through every further link. Matched ignoring case." }
       }
     }
   },
   "$defs": {
     "names": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Glob patterns; ** matches any depth." },
-    "pathGroups": {
-      "type": "object",
-      "additionalProperties": { "$ref": "#/$defs/paths" },
-      "description": "Named groups of globs; the project chooses the group names."
-    },
-    "model": {
-      "description": "One model for every class, or a model per class of pull request.",
-      "anyOf": [
-        { "type": "string", "minLength": 1 },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["otherwise"],
-          "properties": {
-            "harness_or_test_first": { "type": "string", "minLength": 1 },
-            "otherwise": { "type": "string", "minLength": 1 }
-          }
-        }
-      ]
-    }
+    "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Glob patterns; ** matches any depth." }
   }
 }

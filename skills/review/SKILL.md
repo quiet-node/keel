@@ -1,88 +1,42 @@
 ---
 name: review
 description: Run one round of Keel review on a pull request and post the round comment.
-allowed-tools: Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(git cat-file -t *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
+allowed-tools: Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
 ---
 
-Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. The lead posts the round comment. Work in these steps, in order.
+Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work in these steps, in order.
 
-**Permissions.** The skill pre-approves only commands that read and can neither write a file nor run code. Every other step asks under the session's own permission rules: each script run, each write to `<tmp>`, the worktree, the fetch, and the post.
+**Who decides.** `review.py` decides everything about the round: the owner check, the round number, the scope, the seats and their models, whether every claim has a verdict, and the result. The lead fetches, starts agents, copies their answers into files unchanged, and posts. The lead never computes a result and never reads the diff, the pull request body, or an agent's answer beyond copying it.
 
-1. **Read the config and the ticket.** Run `mktemp -d` and note the folder it prints as `<tmp>`. It is outside the repository. Every config value below comes from `<tmp>/keel.toml`, the config as it stands on the default branch, never the copy the pull request may change.
-   - Run `gh repo view --json nameWithOwner,defaultBranchRef`; `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. Run `git fetch origin <default>`. The session runs from a clean checkout of the default branch: `git rev-parse --abbrev-ref HEAD` must print `<default>`, `git rev-parse HEAD` must equal `git rev-parse origin/<default>`, and `git status --porcelain` must print nothing. If any check fails, tell the owner and stop. Then `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`.
-   - Then: `gh api user --jq .login` must print a login in `project.owners`, because only an owner's round comment counts; otherwise tell the owner and stop. Run `gh pr view <n> --repo <repo> --json headRefOid,baseRefName,author --jq '[.headRefOid, .baseRefName, .author.login] | @tsv'` for `<head>`, `<baseRefName>`, and `<author>`. Take the ticket number alone, without reading the body: `gh pr view <n> --repo <repo> --json body --jq '.body | capture("(?:Closes|Part of) #(?<t>[0-9]+)") | .t'` prints `<t>`. If it prints nothing, tell the owner the pull request names no ticket, and stop. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `git cat-file -t <head>` must print `commit`. `<base>` is `git rev-parse origin/<baseRefName>`. Never use the pull request's `baseRefOid`: it can lag behind the base branch.
-   - Take `<base>` and `<head>` as full 40-character lowercase hashes: `git rev-parse <base>` and `git rev-parse <head>`.
+**Permissions.** The skill pre-approves only commands that read. Every other step asks under the session's own permission rules: each script run, each fetch, each write to `<tmp>`, the worktree, and the post.
 
-2. **Write the inputs.** Write these to `<tmp>`. The lead never reads the diff, the pull request body, or a comment beyond what a step names: only the agents read the change.
-   - the diff: `git diff --output=<tmp>/diff.patch <base>...<head>`.
-   - the changed paths, NUL-separated, so no path name is quoted or split: `git -c core.quotePath=false diff -z --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`.
-   - the ticket body: `gh issue view <t> --repo <repo> --json body --jq .body > <tmp>/ticket.md`.
-   - the prior comments: `gh pr view <n> --repo <repo> --json comments > <tmp>/comments.json`.
-   Decide the security input from the ticket: `yes` when it marks the change security-sensitive, `no` when it plainly says the change is not, and `unknown` otherwise. When unsure, `unknown`.
+`review.py` is `${CLAUDE_PLUGIN_ROOT}/skills/review/review.py`. Each run exits 0 when done, 1 when an agent answer is invalid, and 2 when the round stops: show its message to the owner and stop. Any other exit: show the error to the owner and stop.
 
-3. **Plan the round.** Run this.
+1. **Preflight.** Run `mktemp -d` and note the folder as `<tmp>`. Run `gh repo view --json nameWithOwner,defaultBranchRef`: `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. Run `git fetch origin <default>`. The checkout must be on `<default>` (`git rev-parse --abbrev-ref HEAD`), equal to `origin/<default>` (`git rev-parse HEAD` and `git rev-parse origin/<default>`), and clean (`git status --porcelain` prints nothing); otherwise tell the owner and stop. Run `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`, and note `gh api user --jq .login` as `<me>`.
+
+2. **Fetch the pull request.** Run `gh pr view <n> --repo <repo> --json number,body,headRefOid,baseRefName,isCrossRepository,comments > <tmp>/pr.json`. Read only `baseRefName` and `headRefOid` from it: `gh pr view <n> --repo <repo> --json baseRefName,headRefOid --jq '[.baseRefName, .headRefOid] | @tsv'`. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `<base>` is `git rev-parse origin/<baseRefName>`, never the pull request's `baseRefOid`, which can lag behind. `<head>` is `headRefOid`.
+
+3. **Plan.** Run this.
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review_panel.py" --config <tmp>/keel.toml --paths-file <tmp>/paths.txt --security <yes|no|unknown> --comments-file <tmp>/comments.json
+   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" plan --config <tmp>/keel.toml --pr <tmp>/pr.json --login <me> --base <base> --repo <repo> --out <tmp>
    ```
 
-   Exit 0 prints the plan as JSON: `round`, `scope`, `since` from round 2 on, `classes`, `seats`, and `security_review` when planned. Exit 2: show the message to the owner and stop.
+   Exit 0 writes `<tmp>/plan.json`, `<tmp>/diff.patch`, and one `<tmp>/prompt-<seat>.md` per reviewer, and prints the plan. If it prints `"done": "clean"`, tell the owner this head is already clean against this base, and stop.
 
-   After exit 0, make the checkout at the head, `<dir>`: `git worktree add --detach <tmp>/head <head>`. The agents run commands there; the session never moves into it. From round 2 on, list the commits since the last round with `git rev-list --reverse --no-merges --first-parent <since>..<head>`: the verifier reads them to find the fixes. A test-only commit, a merge, or a default-branch commit fixes no claim and gets no `fixes` entry.
+4. **Head checkout.** Take `<head>` from the plan's `head`, and run `git worktree add --detach <tmp>/head <head>`. The agents run commands there; the session never moves into it.
 
-4. **Start the reviewers.** For every seat of the plan except `verifier`, start one fresh agent: Agent tool, `subagent_type: general-purpose`, and `model` set explicitly to that seat's `model` in the plan, never a fork and never an inherited model: an agent started without `model` can inherit the lead's. Start them all in one message so they run in parallel, and wait for every result. Each prompt is the file at the seat's `prompt` path under `${CLAUDE_PLUGIN_ROOT}`, with every `{field}` filled:
-   - `{n}`: the pull request number.
-   - `{repo}`: `<repo>`.
-   - `{seat}`: the seat name.
-   - `{dir}`: `<dir>`.
-   - `{head}`: the full head hash.
-   - `{base}`: the full base hash.
-   - `{diff_file}`: `<tmp>/diff.patch`.
-   - `{ticket}`: `#<t>`.
-   - `{scope}`: the plan's `scope`.
-   - `{since}`: the plan's `since`. In round 1: `none: round 1`.
-   - `{records}`: the config's `records` list.
-   - `{single_source_rules}`: `review.single_source_rules`.
-   - `{invariants}`: the config's `invariants` list, each with its id, its text, and whether it is release-blocking.
-   - `{claims}`: the verifier's field, filled in step 7.
+5. **Reviewers.** For each seat in the plan's `seats` except `verifier`, start one fresh agent, all in one message so they run in parallel: Agent tool, `subagent_type: general-purpose`, and `model` set explicitly to the seat's `model` in the plan, never a fork and never an inherited model. The prompt is the whole file `<tmp>/prompt-<seat>.md`, unchanged. Write each answer, unchanged, to `<tmp>/answer-<seat>.md`.
 
-   Add one last line to every prompt: `End your answer with one line: Model ID: <your exact model ID>.`
+6. **Verifier prompt.** Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" verify-prompt --out <tmp>`. Exit 1 names a seat whose answer is malformed: start that seat again once, fresh, with the same model and prompt, write its answer over the old one, and run this step again. A second exit 1 for the same seat: tell the owner which seat failed, and stop.
 
-   Never pass one reviewer's output to another. Each reviewer numbers its claims from 1; keep each claim with its seat.
+7. **Verifier.** Start one fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. The prompt is the whole file `<tmp>/prompt-verifier.md`, unchanged. Write its JSON answer, unchanged, to `<tmp>/verdicts.json`.
 
-   Every planned seat must answer. An agent that errors, answers `Empty diff:`, or answers with neither `No claims.` nor claim blocks has not reviewed: start it again once, fresh, with the same model. If it fails again, stop the round and tell the owner which seat failed. Never count a failed seat as a seat with no claims.
+8. **Finish.** Run `gh pr view <n> --repo <repo> --json headRefOid,comments > <tmp>/pr-now.json`, then `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" finish --out <tmp>`. Exit 1 means the verifier's answer is invalid: start one fresh verifier with the same prompt plus the error line, once, write its answer over `<tmp>/verdicts.json`, and run this step again; a second exit 1: tell the owner, and stop. Exit 2 (the head moved, or a round comment appeared): post nothing, run `git worktree remove --force <tmp>/head`, and tell the owner.
 
-5. **Never load what is under review.** Never let a reviewer or the verifier load a skill, agent, or prompt under review. The session runs from a checkout of the default branch, never from `<dir>`, so the change under review never sets the rules of its own review. Every agent reads the change from the diff file and from `git show <head>:<path>`, and uses `<dir>` only to run commands.
+9. **Post.** Run `gh pr comment <n> --repo <repo> --body-file <tmp>/round.md`. Never pass the comment as inline text, and never use `--edit-last` or `--delete-last`. Then run `git worktree remove --force <tmp>/head`.
 
-6. **Run the security step.** When the plan holds `security_review`, start one more fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. Its prompt is `${CLAUDE_PLUGIN_ROOT}/skills/review/security.md` with its fields filled as in step 4 and `{seat}` set to `security`: the review that `/security-review` makes, of exactly the change in the diff file, under the shared reviewer rules. It never invokes the `/security-review` skill itself: that skill reads the diff of the session's own checkout, which is the default branch, so it would review nothing. The security agent must answer like every planned seat: on an error or any other answer, start it again once with `model: opus`; if it fails again, stop the round and tell the owner. Each finding becomes a claim for the verifier, with seat `security`.
-
-7. **Start the verifier.** Start one more fresh agent: Agent tool, `subagent_type: general-purpose`, with `model: opus` and the prompt `${CLAUDE_PLUGIN_ROOT}/skills/review/verifier.md`, never a fork, its fields filled as in step 4. Its Model ID line comes after the JSON answer. `{claims}` holds:
-   - every claim of every reviewer and of the security step, whatever grade, copied whole and numbered R<round>-C1, R<round>-C2, and so on across all reviewers, such as `R2-C1` in round 2, each with its seat. Ids are unique across the pull request, so a contest, a decision, or a ticket names one claim in any round;
-   - from round 2 on, every claim the last round left unsettled, with its old id: an owned defect still confirmed, a claim graded open, a claim waiting on an owner choice, a confirmed defect that predates the pull request with no ticket, and a claim whose fix has result `fail`, carried with that failed fix commit. Take them only from the round comment that `review_panel.py` counted: the last comment by a listed owner whose first line is the round marker with head `since`;
-   - with each carried claim, the owner's decision or its ticket number when one was given: a comment by a listed owner whose first line is `Decision <id>:` or `Ticket <id>: #<number>`;
-   - from round 2 on, the commits listed in step 3;
-   - every contest: a comment by `<author>` whose first line is `Contest <id>:`, with a test command or a quoted record line. Only the first contest of each claim id counts, and none for a claim that an earlier round comment already lists under Contests.
-
-8. **Build the record.** Check the verifier's answer: its `claims` must hold every id you sent in `{claims}`, once each, and from round 2 on every carried claim with `owned_by_pr` true that it refutes at the head must have a `fixes` entry naming that claim: the fix that cured it, or for a claim carried with a failed fix, that fix again or a newer one. If the answer is `Empty diff:`, is not JSON, or misses an id or a fix entry, start a fresh verifier with the same model, the same fields, and only what is missing, and add its answer to the first. If something is still missing, stop the round and tell the owner.
-
-   Write a draft to `<tmp>/draft.json`: the verifier's four lists (`claims`, `refutations`, `contests`, `fixes`) as it returned them, without its Model ID line, plus `round` from the plan, `round_cap` (`review.round_cap` from `<tmp>/keel.toml`, or 3 when absent), `head` as the full lowercase `<head>`, `classes` from the plan, and `agents`. `agents` has one entry for every agent started this round: each planned seat, the security agent whenever the plan holds `security_review`, every verifier, and every agent started again after a failure. Each entry holds its `seat`, its `model_id` from its Model ID line, and its `tokens`, the total tokens the Agent result reports for it. An agent that failed before a Model ID line has `model_id` `requested: <model>`, the model you started it with, and `tokens` as reported, or 0 when none is. Then check the draft with round_comment.py finish:
-
-   ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/round_comment.py" finish <tmp>/draft.json --out <record>
-   ```
-
-   `<record>` is `<tmp>/record.json`. Exit 0 writes the record with its `result`. Exit 1 names the field. The lead fixes only the fields the lead wrote: `round`, `round_cap`, `head`, `classes`, and `agents`. When the field is in the verifier's lists, start a fresh verifier with the same claims and the error, check its answer as in the first paragraph of this step, then use it whole. Never edit a verdict, a refutation, a contest, or a fix, and never drop a field or a claim to make it pass.
-
-9. **Post the comment.** Render the record with round_comment.py render:
-
-   ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/round_comment.py" render <tmp>/record.json > <tmp>/round.md
-   ```
-
-   Check that the head has not moved: `gh pr view <n> --repo <repo> --json headRefOid --jq .headRefOid` still prints `<head>`. If it moved, post nothing, run `git worktree remove --force <dir>`, and start the round again. Post with `gh pr comment <n> --repo <repo> --body-file <tmp>/round.md`; never pass the comment as inline text, and never use `--edit-last` or `--delete-last`. Then run `git worktree remove --force <dir>`.
-
-10. **Say what the result means.** Read `result` from the record and tell the owner the next step:
-    - `clean`: no owned defect is open and every other defect has its ticket. It counts for `<head>` only: any later push needs a new round, except a push that only merges the default branch with no conflict.
-    - `not_clean`: the author fixes each owned defect, with its reproduction committed as a failing test before the fix. Each open claim is settled by a committed test or by the owner, and each predating defect gets a ticket, recorded by an owner comment whose first line is `Ticket <id>: #<number>`. The author may contest one defect once, with a comment whose first line is `Contest <id>:` followed by a test command that passes at the head or a quoted record line. The next round reads the fix commits.
-    - `split_or_redesign`: an owned defect is still open at or after the round cap. Run no further round on this pull request: it is split or redesigned.
-    - `waiting_on_owner`: put each `owner_choice` question to the owner and wait for the decision. The owner answers with a comment whose first line is `Decision <id>:`, and the next round carries it to the verifier.
+10. **Tell the owner the result** that `finish` printed:
+    - `clean`: the review is done for this head and base. Any later push, or a new base for the pull request, starts a new series at round 1.
+    - `not_clean`: for each proven defect, commit a test that fails first, then the fix, then run the next round. Rounds 1 and 2 review the whole pull request; rounds 3 and 4 review only the commits since the last round.
+    - `stopped`: round 4 was not clean. Keel runs no further round; the owner decides.

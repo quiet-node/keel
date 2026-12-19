@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "skills" / "pr-check"))
 import check_commit_title  # noqa: E402
 import check_pr  # noqa: E402
 import keel_config  # noqa: E402
+import ticket_sections  # noqa: E402
 
 CONFIG = {
     "project": {"owners": ["acme"]},
@@ -267,7 +268,7 @@ class TicketRefTest(unittest.TestCase):
     def test_closing_keyword_forms_count(self):
         for body in ("fixes #184", "Resolved: #184", "close #184", "FIXED #184", "resolve #184", "Closes: #184"):
             with self.subTest(body=body):
-                self.assertEqual(check_pr.ticket_numbers(body), [184])
+                self.assertEqual(ticket_sections.ticket_numbers(body), [184])
                 self.assertIn("PASS ticket-ref", lines(body=body))
 
     def test_fixes_beside_part_of_fails(self):
@@ -277,7 +278,7 @@ class TicketRefTest(unittest.TestCase):
     def test_reference_to_a_repository_fails(self):
         for body in ("Closes acme/other#184", "Fixes https://github.com/acme/other/issues/184"):
             with self.subTest(body=body):
-                self.assertEqual(check_pr.ticket_numbers(body), [184])
+                self.assertEqual(ticket_sections.ticket_numbers(body), [184])
                 self.assertIn(
                     "FAIL ticket-ref: #184 names the repository 'acme/other': write #184 for a ticket of this repository",
                     lines(body=body),
@@ -288,7 +289,7 @@ class TicketRefTest(unittest.TestCase):
 
     def test_long_whitespace_after_a_keyword_is_read_in_linear_time(self):
         body = "fixes" + " " * 60000 + "x"
-        self.assertEqual(check_pr.ticket_numbers(body), [])
+        self.assertEqual(ticket_sections.ticket_numbers(body), [])
 
 
 class BranchTest(unittest.TestCase):
