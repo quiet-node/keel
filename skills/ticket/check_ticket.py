@@ -3,8 +3,9 @@
 check_ticket.py --body-file F
     Prints one "missing: <Section>" line per required section that is absent or blank, or
     "unknown type '<x>'; valid types: ..." when the Type is not one of the types. Exit 1 on any
-    problem, 0 on a complete body. Exit 2 means a usage or input error, reported as one "error:"
-    line on stderr: an unreadable input file, or one longer than MAX_BODY_CHARS. Python 3 standard library only.
+    problem, 0 on a complete body. Exit 2 means a usage error, which argparse reports with a usage
+    line, or an input error, reported as one "error:" line on stderr: an unreadable input file, or
+    one longer than MAX_BODY_CHARS. Python 3 standard library only.
 """
 
 import argparse
