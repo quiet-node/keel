@@ -829,6 +829,15 @@ def open_defects(series, threads, owners):
     return list(still.values())
 
 
+def escaped(text):
+    """Return text with each character that is not printable as its backslash escape.
+
+    A stop message can carry a path name the pull request chose, and the lead shows that message to the owner, so a
+    line break, a terminal escape, or a lone surrogate in it must never start a line of its own or reach the lead raw.
+    """
+    return "".join(char if char.isprintable() else char.encode("unicode_escape").decode("ascii") for char in text)
+
+
 def main(argv=None):
     """Run one command; return the process exit code."""
     parser = argparse.ArgumentParser(prog="review.py", description="Plan, check, and record one round of Keel review.")
@@ -860,7 +869,7 @@ def main(argv=None):
         else:
             shown = {"links": link(args.out, args.comments)}
     except (keel_config.ConfigError, keel_config.ChangeError, ReviewError) as error:
-        print(error, file=sys.stderr)
+        print(escaped(str(error)), file=sys.stderr)
         return getattr(error, "code", 2)
     print(json.dumps(shown, indent=2))
     return 0
