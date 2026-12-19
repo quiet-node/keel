@@ -182,6 +182,14 @@ class MissingSectionsTest(unittest.TestCase):
         body = self.body().replace("## Goal", "<!--\n## Goal").replace("## Size estimate\ntext\n", "## Size estimate\ntext\n-->\n")
         self.assertEqual(ticket_sections.missing_sections(body), COMMON[1:])
 
+    def test_section_whose_only_text_is_an_html_comment_is_blank(self):
+        body = self.body().replace("## Goal\ntext", "## Goal\n<!-- say what\nchanges -->").replace("## Why\ntext", "## Why\n<!-- a --> <!-- b")
+        self.assertEqual(ticket_sections.missing_sections(body), ["Goal", "Why"])
+        body = self.body().replace("## Goal\ntext", "## Goal\n<!-- hint -->\ntext")
+        self.assertEqual(ticket_sections.missing_sections(body), [])
+        body = self.body().replace("## Type\nchore", "## Type\n<!-- chore -->")
+        self.assertEqual(ticket_sections.missing_sections(body), ["Type"])
+
     def test_extras_of_another_type_are_not_required(self):
         self.assertEqual(ticket_sections.missing_sections(self.body("chore")), [])
 

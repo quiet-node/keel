@@ -30,7 +30,8 @@ Public API (Python 3 standard library only; no config is read):
 - is_blank(text) -> bool
       True for empty text, whitespace, and GitHub's "_No response_" placeholder.
 - missing_sections(body) -> list[str]
-      Required sections the body lacks or leaves blank, as table names in table order. A body with
+      Required sections the body lacks or leaves blank, as table names in table order. HTML
+      comments are removed before a section is judged blank, as GitHub never renders them. A body with
       no usable Type is checked against the 6 common sections only, so "Type" is reported.
       Raises UnknownTypeError when the Type is not in TYPES.
 - ticket_refs(body) -> list[tuple[str | None, int]]
@@ -85,6 +86,8 @@ _HEADING = re.compile(r"^ {0,3}#{2,3}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
+# An HTML comment, or one left open to the end of the text.
+_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _TRAILING_PAREN = re.compile(r"(?<=[^\s(])\s*\(.*\)$")
 
 
@@ -150,7 +153,7 @@ def parse(body, names=None):
 
 def missing_sections(body):
     """Return the required sections body lacks or leaves blank, in table order."""
-    sections = parse(body, KNOWN_NAMES)
+    sections = {key: _COMMENT.sub("", text) for key, text in parse(body, KNOWN_NAMES).items()}
     type_text = sections.get("type", "")
     ticket_type = "" if is_blank(type_text) else parse_type(type_text)
     required = required_sections(ticket_type) if ticket_type else list(COMMON)
