@@ -67,7 +67,7 @@ def check_title(title, scopes, squash):
         elif not scopes:
             errors.append(f"title error: scope '{_shown(scope)}' is not allowed; no scopes are configured")
         elif scope not in scopes:
-            errors.append(f"title error: scope '{_shown(scope)}' is not allowed; allowed scopes: {', '.join(scopes)}")
+            errors.append(f"title error: scope '{_shown(scope)}' is not allowed; allowed scopes: {', '.join(_shown(item) for item in scopes)}")
     if rest and not rest.startswith(" "):
         errors.append("title error: a space is required after the colon")
     elif rest[1:2].isspace():
