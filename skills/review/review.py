@@ -574,8 +574,6 @@ def inline(value):
             continue
         text = re.sub(r"([\\`*_\[\]<>~])", r"\\\1", part)
         text = re.sub(r"(www)(?=\.)", "\\1\u200b", text.replace("@", "@\u200b").replace("#", "#\u200b"), flags=re.I)
-        text = re.sub(r"(?<![0-9A-Za-z])(GH)(?=-\d)", "\\1\u200b", text, flags=re.I)
-        text = re.sub(r"(?<![0-9A-Za-z])([0-9a-f])(?=[0-9a-f]{6,39}(?![0-9A-Za-z]))", "\\1\u200b", text, flags=re.I)
         kept.append(text.replace("://", ":\u200b//"))
     return "".join(kept)
 
