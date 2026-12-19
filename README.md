@@ -14,7 +14,7 @@ Example: ask for "a ticket to export notes to CSV". Keel drafts a `feat` ticket 
 
 ### `/keel:pr-check`
 
-Checks a pull request against the Keel rules before you push. CI runs the same checks (see Install). The skill compares your branch with the default branch, as CI does, and prints one line per check: `PASS`, `SKIP`, or `FAIL` with the reason. The rules are in "Pull request rules" below.
+Checks a pull request against the Keel rules before you push. CI runs the same checks (see Install). The skill compares your branch with the pull request's base branch (the default branch when no pull request exists yet), as CI does, and prints one line per check: `PASS`, `SKIP`, or `FAIL` with the reason. The rules are in "Pull request rules" below.
 
 Example: for ticket #12 on `acme/notes`, the branch is `feat/12-export-csv`, the title is `feat: export notes to CSV`, and the body says `Closes #12`. All checks pass.
 
@@ -26,7 +26,7 @@ Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change
 
 ### `/keel:commit`
 
-Commits the staged change with a Conventional Commits 1.0.0 title, a sign-off, and no body. The title type is the branch prefix, and a script checks the title before the commit. Keel never pushes, amends, rebases, or skips hooks.
+Commits the staged change with a Conventional Commits 1.0.0 title, a sign-off, and no body. The title type is the branch prefix, or on a branch listed in `branches.grandfathered` the type that fits the change, and a script checks the title before the commit. Keel never pushes, amends, rebases, or skips hooks.
 
 Example: on `feat/12-export-csv`, Keel commits `feat: export notes to CSV` with `git commit -s -m "feat: export notes to CSV"`. If the ticket type were `fix` while the branch starts with `feat`, Keel stops and names both.
 
@@ -179,7 +179,7 @@ About 80 product lines.
 - **Branch.** The name is `<type>/<n>-<slug>`: a type from the list, the ticket number, and a slug of lowercase letters, digits, and hyphens, as in `feat/12-export-csv`. The number equals the ticket, and the type equals the ticket's Type section. A branch listed in `branches.grandfathered` is exempt.
 - **Title.** A Conventional Commits title, `<type>(<scope>)!: <description>`, whose type equals the branch type. The scope is optional and must be in `commits.scopes`. A `(#n)` suffix fails here; it belongs only on the title of the squash commit, which the merge adds.
 - **Size, optional.** With `pull_requests.size` set, the added lines in `product_paths` (minus `exclude`) must stay at or under `limit`. A pull request over the limit still passes when its ticket carries the `labels.slice_plan` label. The check is skipped when `pull_requests.size` is not set. A file that git reads as binary, or that holds a bare carriage return, counts by its line breaks, and no `.gitattributes` file changes the count.
-- **Rules paths alone.** A pull request that changes any rules path changes nothing else. Rules paths are the `paths.rules` globs, matched without regard to letter case, plus four things that always count: `.claude/keel.toml`, `.gitmodules`, every symbolic link, and every submodule. A link counts when it is added, removed, or retargeted. Keel judges the tree the squash merge would produce, so a branch with more than one merge base cannot hide a rules file change beside code. A branch that does not merge cleanly into the default branch cannot be judged: the check stops with an error, not a `FAIL` line. Rebase or merge first.
+- **Rules paths alone.** A pull request that changes any rules path changes nothing else. Rules paths are the `paths.rules` globs, matched without regard to letter case, plus four things that always count: `.claude/keel.toml`, `.gitmodules`, every symbolic link, and every submodule. A link counts when it is added, removed, or retargeted. A changed file also counts when a symbolic link reads it under a rules path: a link on the file or on any folder above it, followed through every further link, on the base, the head, or the merged tree. A link that is absolute, leaves the repository, or passes more than 40 links reads nothing and is ignored. A file read under more than 256 names, as a link to its own folder gives, cannot be judged: the check stops with an error. Keel judges the tree the squash merge would produce, so a branch with more than one merge base cannot hide a rules file change beside code. A branch that does not merge cleanly into its base branch cannot be judged: the check stops with an error, not a `FAIL` line. Rebase or merge first.
 
 CI reads the title, body, and branch from the event file, never from a shell, and treats them as text only. It needs git 2.40 or later.
 
