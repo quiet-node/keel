@@ -10,14 +10,16 @@ Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`
    GitHub answers with that name, it is not a fork, and the user is an admin. Nothing is written
    before this step passes, and every gh call names the repository explicitly.
 2. policy: in a public repository, the Actions policy that allows pull_request_target for the
-   caller workflow only. GitHub blocks that event in public repositories by default.
+   caller workflow only. GitHub blocks that event in public repositories by default. An equal
+   policy under any name counts; one with POLICY's name and other content is refused.
 3. caller: when the default branch has no caller, commit it pinned at the full hash
    `.claude/settings.json` pins Keel at, in a temporary detached worktree, push it to the branch
    chore/keel-setup, and open a pull request. The user's checkout is never changed. Without
    --merge the run stops with `ASK merge: <url>`; with --merge it squash merges that pull request
    once it targets the default branch and holds the caller and nothing else, and deletes the
    remote branch.
-4. check: once the caller is on the default branch, a ruleset that requires the check. It waits
+4. check: once the caller is on the default branch, a ruleset that requires the check from the
+   GitHub Actions app; a rule that requires it from any other source does not count. It waits
    for the merge because pull_request_target runs the default branch's copy of the caller: the
    pull request that adds the caller cannot report the check, so requiring it earlier would block
    that pull request forever.

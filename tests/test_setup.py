@@ -253,6 +253,18 @@ class RefusalTest(SetupCase):
         self.assert_refused(code, out, fake)
         self.assertIn("acme/renamed", out)
 
+    def test_a_name_in_another_case_is_the_same_repository(self):
+        routes = base_routes()
+        routes[("GET", f"repos/{REPO}")] = ok({**repo(admin=False), "full_name": "Acme/Notes"})
+        code, out, _, fake = self.run_setup(routes)
+        self.assert_refused(code, out, fake)
+        self.assertEqual(out, "FAIL repo: Acme/Notes needs an admin to run /keel:setup\n")
+
+    def test_a_rewrite_of_both_fetch_and_push_names_the_target(self):
+        self.git("config", "url.git@github.com:someone/else.git.insteadOf", ORIGIN)
+        _, _, _, fake = self.run_setup(base_routes())
+        self.assertEqual(fake.calls[0][0], ("GET", "repos/someone/else"))
+
     def test_the_target_comes_from_origin_not_upstream(self):
         self.git("remote", "add", "upstream", "git@github.com:someone/else.git")
         code, out, _, fake = self.run_setup(base_routes())
@@ -304,6 +316,15 @@ class PolicyTest(SetupCase):
         self.assertEqual(out.strip().splitlines()[-1], "FAIL policy: policy 7 is named Allow pull_request_target for Keel but allows something else; check it by hand")
         self.assertFalse([key for key in fake.keys() if key[0] != "GET"])
 
+    def test_our_name_in_another_case_is_refused_too(self):
+        changed = readme_policy()
+        changed["rules"][0]["parameters"]["allowed_events"] = ["workflow_run"]
+        changed["name"] = changed["name"].lower()
+        code, out, _, fake = self.run_setup(base_routes(policies=[stored_policy(changed, 7)]))
+        self.assertEqual(code, 2, out)
+        self.assertIn("FAIL policy: policy 7", out)
+        self.assertNotIn(("POST", f"repos/{REPO}/actions/policies"), fake.keys())
+
     def test_a_failed_policy_stops_before_the_ruleset(self):
         routes = base_routes()
         routes[("POST", f"repos/{REPO}/actions/policies")] = (1, "", "gh: Forbidden (HTTP 403)\n")
@@ -332,6 +353,9 @@ class RequiredCheckTest(SetupCase):
 
     def test_an_existing_required_check_from_actions_is_kept(self):
         rule = required([{"context": "build"}, {"context": "pr-check / check", "integration_id": 15368}])
+        # The other fields a live answer carries.
+        rule["parameters"].update({"strict_required_status_checks_policy": False, "do_not_enforce_on_create": False})
+        rule.update({"ruleset_source_type": "Repository", "ruleset_source": REPO, "ruleset_id": 29984001})
         code, out, _, fake = self.run_setup(base_routes("private", rules=[{"type": "deletion"}, rule]))
         self.assertEqual(code, 0)
         self.assertIn("PASS check:", out)
