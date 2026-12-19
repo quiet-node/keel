@@ -58,21 +58,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "harness": { "$ref": "#/$defs/paths" },
-        "tests": { "$ref": "#/$defs/paths" },
-        "docs": { "$ref": "#/$defs/paths" },
-        "test_first": { "$ref": "#/$defs/pathGroups" },
-        "risky": { "$ref": "#/$defs/pathGroups" }
+        "harness": { "$ref": "#/$defs/paths" }
       }
     }
   },
   "$defs": {
     "names": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Glob patterns; ** matches any depth." },
-    "pathGroups": {
-      "type": "object",
-      "additionalProperties": { "$ref": "#/$defs/paths" },
-      "description": "Named groups of globs; the project chooses the group names."
-    }
+    "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Glob patterns; ** matches any depth." }
   }
 }
