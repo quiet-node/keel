@@ -275,27 +275,27 @@ The summary, written so a reader with no context can follow it, has this form (s
 <!-- keel-review round=2 head=<hash> base=<hash> result=not_clean -->
 ## Keel review - round 2 of 4: ❌ failed
 
-### Round 1 problems
+### Round 1 Issues
 
-| # | Problem | Status |
+| # | Issue | Status |
 |---|---|---|
 | 1 | A tag with a comma splits in two | ❌ Still open |
 | 2 | A note with no title is dropped | ✅ Fixed |
 
-### Problems Found
+### Round 2 Issues
 
-| # | Kind | Where | Problem |
+| # | Kind | Where | Issue |
 |---|---|---|---|
 | 3 | Test | [`src/export.rs:40`](<link to its line comment>) | No test covers the empty export |
 
 Commit reviewed: <full hash of the head>
 ```
 
-The title says `✅ passed` for a clean round and `❌ failed` otherwise. A section with nothing in it is left out: round 1 has no table of the previous round's problems, and a round with no new problem has no Problems Found. Where links to the problem's line comment: Keel posts the review, then sets the links once GitHub has given each comment its id. The Problem cell is the problem's subject, one line; its line comment says the rest. A problem on a line outside the diff gets no line comment; its Where is plain, and its Problem cell folds why it matters, the fix, and the proof under Details. Each row also carries the problem's id, `R<round>-C<claim>`, in a hidden tag, so the next round reads it back.
+The title says `✅ passed` for a clean round and `❌ failed` otherwise. A section with nothing in it is left out: round 1 has no table of the previous round's problems, and a round with no new problem has no table of its own issues. Both tables sit under a `Round <n> Issues` heading, and their columns tell them apart. Where links to the problem's line comment: Keel posts the review, then sets the links once GitHub has given each comment its id. The Issue cell is the problem's subject, one line; its line comment says the rest. A problem on a line outside the diff gets no line comment; its Where is plain, and its Issue cell folds why it matters, the fix, and the proof under Details. Each row also carries the problem's id, `R<round>-C<claim>`, in a hidden tag, so the next round reads it back.
 
 The first line is a marker: the round, the head, the merge base (`base=`), and the result (`clean`, `not_clean`, or `stopped`). Only reviews submitted by listed owners count toward the round number, so a planted marker changes nothing; a round posted as an issue comment, before Keel posted reviews, still counts toward the round number, but its problems are not carried forward, so the round after it reviews the whole pull request. A clean result counts only for its head and the merge base of that head with the base branch, so a new push or a new base starts a new series at round 1. The `#` of a problem runs 1, 2, 3 across the whole pull request, on across rounds and series; a line comment carries no number. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped. Outside code spans, problem text never forms a mention, an issue reference (`#12`, `GH-12`), a commit link, a link, or strikethrough.
 
-From round 2 on, the table of the previous round's problems lists every problem still open after that round, `✅ Fixed` when the checker could not prove it again and `❌ Still open` when it did. A problem stays open, round after round, until a round marks it fixed. Round 1 has no such table. A problem read back from a line comment counts only when the comment starts its thread, is by a listed owner, sits in a counted round's review, and has exactly Keel's form. A summary row Keel cannot read back, or a line comment with no row, stops the next round, and the owner decides.
+From round 2 on, the table of the previous round's issues lists every problem still open after that round, in one line each, `✅ Fixed` when the checker could not prove it again and `❌ Still open` when it did. A problem stays open, round after round, until a round marks it fixed. Round 1 has no such table. A problem read back from a line comment counts only when the comment starts its thread, is by a listed owner, sits in a counted round's review, and has exactly Keel's form. A summary row Keel cannot read back, or a line comment with no row, stops the next round, and the owner decides.
 
 **Replies on the threads.** In the next round, the thread of a fixed problem gets the reply `✅ Fixed in <short hash of the head>` and is resolved. The thread of a problem still open gets the reply `❌ Still open.` with the new proof, and stays open; if someone resolved it by hand, Keel reopens it. Every review, reply, and thread change is posted from a file `review.py` wrote, never from text built in the shell.
 

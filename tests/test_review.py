@@ -864,7 +864,7 @@ class Finish(unittest.TestCase):
                          f"see GH{zwsp}-12, gh{zwsp}-3, a{zwsp}{sha[1:]} and A{zwsp}5C3785, but `GH-1 {sha}` stays")
 
     def test_inline_breaks_html_character_references(self):
-        self.assertEqual(review.inline("&#64;acme &#x23;5 &amp; `&#64;x`"), "\\&#64;acme \\&#x23;5 \\&amp; `&#64;x`")
+        self.assertEqual(review.inline("&#64;acme &#x23;5 &amp; `&#64;x`"), "\\&#\u200b64;acme \\&#\u200bx23;5 \\&amp; `&#64;x`")
 
     def test_inline_leaves_short_hex_and_longer_words(self):
         self.assertEqual(review.inline("a decade, 123456, x1234567, and BIGH-1"), "a decade, 123456, x1234567, and BIGH-1")

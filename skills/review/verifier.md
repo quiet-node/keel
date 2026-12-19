@@ -39,7 +39,7 @@ Give every prior defect a verdict under its old id. Run its reproduction again a
 
 ## Answer
 
-Answer with one JSON object and nothing else, with no code fence and no text before or after it: one entry in `claims` for every id in `claims` and in `prior_defects`, each id once.
+Write your answer with the Write tool to `{answer_file}`, a file outside the repository, and then reply only `Done.`. The answer is one JSON object and nothing else, with no code fence and no text before or after it: one entry in `claims` for every id in `claims` and in `prior_defects`, each id once.
 
 ```json
 {

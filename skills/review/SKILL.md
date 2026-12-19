@@ -36,11 +36,11 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
 4. **Head checkout.** Take `<head>` from the plan's `head`, and run `git worktree add --detach <tmp>/head <head>`. The agents run commands there; the session never moves into it.
 
-5. **Reviewers.** For each seat in the plan's `seats` except `verifier`, start one fresh agent, all in one message so they run in parallel: Agent tool, `subagent_type: general-purpose`, and `model` set explicitly to the seat's `model` in the plan, never a fork and never an inherited model. The prompt is the whole file `<tmp>/prompt-<seat>.md`, unchanged. Write each answer, unchanged, to `<tmp>/answer-<seat>.md`.
+5. **Reviewers.** For each seat in the plan's `seats` except `verifier`, start one fresh agent, all in one message so they run in parallel: Agent tool, `subagent_type: general-purpose`, and `model` set explicitly to the seat's `model` in the plan, never a fork and never an inherited model. The prompt is the whole file `<tmp>/prompt-<seat>.md`, unchanged. Each agent writes its own answer to `<tmp>/answer-<seat>.md`; the session never writes, edits, or converts an answer file.
 
-6. **Verifier prompt.** Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" verify-prompt --out <tmp>`. Exit 1 names a seat whose answer is malformed: start that seat again once, fresh, with the same model and prompt, write its answer over the old one, and run this step again. A second exit 1 for the same seat: tell the owner which seat failed, and stop.
+6. **Verifier prompt.** Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" verify-prompt --out <tmp>`. Exit 1 names a seat whose answer is malformed: start that seat again once, fresh, with the same model and prompt, and run this step again. A second exit 1 for the same seat: tell the owner which seat failed, and stop.
 
-7. **Verifier.** Start one fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. The prompt is the whole file `<tmp>/prompt-verifier.md`, unchanged. Write its JSON answer, unchanged, to `<tmp>/verdicts.json`.
+7. **Verifier.** Start one fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. The prompt is the whole file `<tmp>/prompt-verifier.md`, unchanged. The agent writes its own JSON answer to `<tmp>/verdicts.json`; the session never writes, edits, or converts it.
 
 8. **Finish.** Fetch the pull request again, then finish:
 
@@ -51,7 +51,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
    python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" finish --out <tmp>
    ```
 
-   Exit 1 means the verifier's answer is invalid: start one fresh verifier with the same prompt plus the error line, once, write its answer over `<tmp>/verdicts.json`, and run `finish` again; a second exit 1: tell the owner, and stop. Exit 2 (the head moved, or a round appeared): post nothing, and tell the owner.
+   Exit 1 means the verifier's answer is invalid: start one fresh verifier with the same prompt plus the error line, once, which writes its answer over `<tmp>/verdicts.json`, and run `finish` again; a second exit 1: tell the owner, and stop. Exit 2 (the head moved, or a round appeared): post nothing, and tell the owner.
 
 9. **Post.** Every post sends a file `finish` wrote, with `--input`; never pass a body as inline text or build JSON in the shell.
    - Post the review: `gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id`, and note the id it prints as `<review>`. If it fails, post nothing more, and tell the owner.

@@ -27,7 +27,7 @@ Report only a finding that is provably wrong: a run that fails at the head, or a
 
 ## Answer
 
-Answer with your claims only, numbered from 1, in exactly this format, one blank line between claims, with no code fence and no text before or after them. If you have none, answer exactly `No claims.`
+Write your answer with the Write tool to `{answer_file}`, a file outside the repository, and then reply only `Done.`. The answer is your claims only, numbered from 1, in exactly this format, one blank line between claims, with no code fence and no text before or after them. If you have none, the answer is exactly `No claims.`
 
 ```
 ### C<number>

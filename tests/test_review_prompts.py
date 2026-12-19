@@ -12,7 +12,7 @@ PROMPTS = Path(__file__).resolve().parents[1] / "skills" / "review"
 SEATS = ("correctness", "security", "tests", "rules-weakening")
 
 # The fields review.py fills in a reviewer prompt, and the verifier's extra ones.
-FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round"}
+FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round", "answer_file"}
 VERIFIER_FIELDS = (FIELDS - {"seat"}) | {"claims_file"}
 
 REMOVED = {"records", "invariants", "single_source_rules", "breaker_invariants", "lens_text", "mutation_survivors", "claims"}
@@ -44,7 +44,7 @@ class PromptTest(unittest.TestCase):
         self.assertIn("Report only a finding that is provably wrong", text)
         self.assertIn("a typo in user-facing text, a comment or docstring that contradicts the code, an unused variable", text)
         self.assertIn("An opinion never counts, such as naming taste", text)
-        self.assertIn("answer exactly `No claims.`", text)
+        self.assertIn("the answer is exactly `No claims.`", text)
 
     def test_each_lens_is_stated(self):
         self.assertIn("Is the change correct?", read("correctness"))

@@ -63,12 +63,13 @@ KINDS = "|".join(KIND.values())
 HOW = {"command": "ran a command", "quote": "quoted the file", "rule": "quoted a rule"}
 FIXED, STILL_OPEN = "\u2705 Fixed", "\u274c Still open"
 PASSED, FAILED = "\u2705 passed", "\u274c failed"
-STATUS_HEADING = re.compile(r"### Round \d+ problems")
-FOUND_HEADING = re.compile(r"### Problems Found")
+ROUND_HEADING = re.compile(r"### (?:Round \d+ (?:Issues|problems)|Problems Found)")  # "problems": rounds posted before
+STATUS_HEADERS = ("| # | Issue | Status |", "| # | Problem | Status |")
+FOUND_HEADERS = ("| # | Kind | Where | Issue |", "| # | Kind | Where | Problem |")
 CELL = r"((?:\\\||[^|\n])*?)"  # one table cell: cell() puts a backslash before every pipe
 STATUS_ROW = re.compile(rf"\| (\d+) \| {CELL} \| ({FIXED}|{STILL_OPEN}) \|")
 FOUND_ROW = re.compile(rf"\| (\d+) \| ({KINDS}) \| {CELL} \| {CELL} {TAG} \|")
-FOUND_HEADER = ["| # | Kind | Where | Problem |", "|---|---|---|---|"]
+FOUND_HEADER = [FOUND_HEADERS[0], "|---|---|---|---|"]
 FULL_TEXT = re.compile(  # a problem with no line comment, folded or, before the fold, as one run of text
     r"(.*?) (?:<details><summary>Details</summary>)?\*\*Why:\*\* .*? \*\*Fix:\*\* .*? \*\*Proof:\*\* (.*?)(?:</details>)?")
 LINE_COMMENT = re.compile(
@@ -396,7 +397,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
     values = prompt_values(plan, out)
     shared = prompt_text("shared-rules")
     for seat in seats:
-        text = fill(prompt_text(seat) + "\n" + shared, {**values, "seat": seat})
+        text = fill(prompt_text(seat) + "\n" + shared, {**values, "seat": seat, "answer_file": Path(out) / f"answer-{seat}.md"})
         (Path(out) / f"prompt-{seat}.md").write_text(text, encoding="utf-8")
     write_json(Path(out) / "plan.json", plan)
     return plan
@@ -432,7 +433,7 @@ def verify_prompt(out, repo_dir):
         commits = listed.stdout.decode().split() if listed.returncode == 0 else []
     write_json(Path(out) / "claims.json", {"round": plan["round"], "claims": claims,
                                            "prior_defects": plan["prior_defects"], "commits": commits})
-    values = {**prompt_values(plan, out), "claims_file": Path(out) / "claims.json"}
+    values = {**prompt_values(plan, out), "claims_file": Path(out) / "claims.json", "answer_file": Path(out) / "verdicts.json"}
     (Path(out) / "prompt-verifier.md").write_text(fill(prompt_text("verifier"), values), encoding="utf-8")
     return len(claims)
 
@@ -450,8 +451,8 @@ def verdict_problem(item, claim):
         return "verdict must be proven or not_proven"
     proof = item.get("proof")
     kind = proof.get("kind") if isinstance(proof, dict) else None
-    if not (kind == "command" and text_ok(proof.get("command"))
-            or kind in ("quote", "rule") and text_ok(proof.get("source")) and text_ok(proof.get("text"))):
+    fields = {"command": ("command",), "quote": ("source", "text"), "rule": ("source", "text")}.get(kind)
+    if not fields or set(proof) != {"kind", *fields} or not all(text_ok(proof[field]) for field in fields):
         return "proven needs proof: a command, or a quote or rule with source and text"
     if not isinstance(item.get("owned"), bool) or not text_ok(item.get("text")):
         return "proven needs owned and text"
@@ -559,7 +560,8 @@ def inline(value):
     """Return free text as one line of Markdown that renders as plain text, mentions no one, and links nothing.
 
     A code span, a run of backticks closed by a run of the same length, is kept as it is: GitHub forms no mention,
-    reference, or link inside one. Elsewhere Markdown punctuation, ~ included, is escaped, and a zero-width space
+    reference, or link inside one. Elsewhere Markdown punctuation, ~ and & included, is escaped, so no character
+    reference such as &#64; forms a character, and a zero-width space
     goes after every @ and #, after the colon of ://, after www, after the GH of GH-<digits>, and after the first
     character of a run of 7 to 40 hex digits, which GitHub would read as a commit. A pipe is left for cell() to
     escape.
@@ -572,8 +574,10 @@ def inline(value):
         if index % 3 == 1:
             kept.append(part)
             continue
-        text = re.sub(r"([\\`*_\[\]<>~])", r"\\\1", part)
+        text = re.sub(r"([\\`*_\[\]<>~&])", r"\\\1", part)
         text = re.sub(r"(www)(?=\.)", "\\1\u200b", text.replace("@", "@\u200b").replace("#", "#\u200b"), flags=re.I)
+        text = re.sub(r"(?<![0-9A-Za-z])(GH)(?=-\d)", "\\1\u200b", text, flags=re.I)
+        text = re.sub(r"(?<![0-9A-Za-z])([0-9a-f])(?=[0-9a-f]{6,39}(?![0-9A-Za-z]))", "\\1\u200b", text, flags=re.I)
         kept.append(text.replace("://", ":\u200b//"))
     return "".join(kept)
 
@@ -714,9 +718,9 @@ def render(plan, result, proven, expected, threads):
         f"<!-- keel-review round={plan['round']} head={plan['head']} base={plan['merge_base']} result={result} -->",
         f"## Keel review - round {plan['round']} of {MAX_ROUND}: {PASSED if result == 'clean' else FAILED}",
         "",
-        *([f"### Round {plan['round'] - 1} problems", "", "| # | Problem | Status |", "|---|---|---|", *status, ""]
+        *([f"### Round {plan['round'] - 1} Issues", "", STATUS_HEADERS[0], "|---|---|---|", *status, ""]
           if status else []),
-        *(["### Problems Found", "", *FOUND_HEADER, *found, ""] if found else []),
+        *([f"### Round {plan['round']} Issues", "", *FOUND_HEADER, *found, ""] if found else []),
         f"Commit reviewed: {plan['head']}",
     ]) + "\n"
     review = {"commit_id": plan["head"], "event": "COMMENT", "body": body, "comments": comments}
@@ -734,17 +738,22 @@ def unwrap(where):
     return found[2] if found else where
 
 
-def section(lines, heading):
-    """Return the lines under the first line that heading matches, up to the next heading or the commit line."""
-    starts = [index for index, line in enumerate(lines) if heading.fullmatch(line)]
-    if not starts:
-        return []
-    found = []
-    for line in lines[starts[0] + 1:]:
-        if line.startswith(("#", "Commit reviewed:")):
-            break
-        found.append(line)
-    return found
+def section(lines, headers):
+    """Return the lines under the first round heading whose table has one of headers, up to the next heading.
+
+    Both tables of a summary sit under a "### Round <n> Issues" heading, so the table's header row tells them apart.
+    """
+    for start in (index for index, line in enumerate(lines) if ROUND_HEADING.fullmatch(line)):
+        found = []
+        for line in lines[start + 1:]:
+            if line.startswith(("#", "Commit reviewed:")):
+                break
+            found.append(line)
+        if any(line in headers for line in found):
+            return found
+        if any(line.startswith("|") for line in found) and not any(line in STATUS_HEADERS + FOUND_HEADERS for line in found):
+            raise ReviewError(2, "Keel cannot read a table of a round's review: the owner decides")
+    return []
 
 
 def rows(lines, pattern, number):
@@ -762,7 +771,7 @@ def rows(lines, pattern, number):
 def found_rows(marker):
     """Return the rows of the Problems Found table of one counted round's review."""
     lines = [line.rstrip("\r") for line in marker["body"].split("\n")]
-    return rows(section(lines, FOUND_HEADING), FOUND_ROW, marker["round"])
+    return rows(section(lines, FOUND_HEADERS), FOUND_ROW, marker["round"])
 
 
 def last_number(markers):
@@ -792,9 +801,11 @@ def open_defects(series, threads, owners):
     for marker in (item for item in series if item["review"] is not None):
         lines = [line.rstrip("\r") for line in marker["body"].split("\n")]
         ids = {defect["number"]: id_ for id_, defect in still.items()}
-        for row in rows(section(lines, STATUS_HEADING), STATUS_ROW, marker["round"]):
+        for row in rows(section(lines, STATUS_HEADERS), STATUS_ROW, marker["round"]):
             if row[3] == FIXED:
                 still.pop(ids.get(int(row[1])), None)
+            elif ids.get(int(row[1])) in still:
+                still[ids[int(row[1])]]["text"] = row[2]  # the latest round's words for a problem still open
         placed, listed = by_review.get(marker["review"], {}), set()
         for row in found_rows(marker):
             number, kind, where, text, id_ = int(row[1]), row[2], row[3], row[4], row[5]
