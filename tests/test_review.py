@@ -382,8 +382,8 @@ class PlanReviews(ReviewCase):
         body = (fixtures / "review-round1-summary.md").read_text(encoding="utf-8")
         comment = (fixtures / "review-round1-comment.md").read_text(encoding="utf-8").rstrip("\n")
         threads = [{"thread": "PRRT_x", "resolved": False, "comment": "4988704552", "review": "6424752843",
-                    "login": "quiet-node", "body": comment, "path": "skills/review/review.py"}]
-        found = review.open_defects([{"review": "6424752843", "body": body, "round": 1}], threads, ["Quiet-Node"])
+                    "login": "acme", "body": comment}]
+        found = review.open_defects([{"review": "6424752843", "body": body, "round": 1}], threads, ["Acme"])
         self.assertEqual([(item["id"], item["number"], item["seat"], item["where"], item["thread"], bool(item["proof"]))
                           for item in found],
                          [("R1-C1", 1, "security", "skills/review/review.py:556", None, True),
@@ -394,7 +394,7 @@ class PlanReviews(ReviewCase):
         series = [{"review": str(id_), "body": (fixtures / name).read_text(encoding="utf-8"), "round": number}
                   for number, id_, name in ((1, 6424752843, "review-round1-summary.md"),
                                             (2, 6424881346, "review-round2-summary.md"))]
-        found = review.open_defects(series, [], ["quiet-node"])
+        found = review.open_defects(series, [], ["acme"])
         self.assertEqual([(item["id"], item["number"], item["text"]) for item in found], [
             ("R1-C1", 1, "Reviewer text can turn `GH-1` into a link"),
             ("R2-C1", 3, "A verifier proof with an extra non-text field crashes the round with a traceback"),
