@@ -20,6 +20,7 @@ class SkillTest(unittest.TestCase):
         self.assertNotIn(": ", keys["description"], "an unquoted YAML value cannot hold a colon and a space")
         in_order = (
             "git branch --show-current",
+            "baseRefName",
             "gh repo view",
             "check_pr.py",
             "--ticket-number",
