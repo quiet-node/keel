@@ -429,6 +429,8 @@ class MergeTest(SetupCase):
         (merge,) = [args for key, args, _ in fake.calls if key == ("pr", "merge")]
         self.assertEqual(merge[:2], ["pr", "merge"])
         self.assertIn("--squash", merge)
+        self.assertIn("--delete-branch", merge)
+        self.assertIn("--repo", merge, "with --repo gh deletes only the remote branch, never a local one")
         self.assertEqual(merge[merge.index("--match-head-commit") + 1], "abc")
         self.assertIn(f"DONE merge: merged {PR_URL}", out)
         self.assertIn("DONE check:", out)

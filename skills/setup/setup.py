@@ -15,7 +15,8 @@ Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`
    `.claude/settings.json` pins Keel at, in a temporary detached worktree, push it to the branch
    chore/keel-setup, and open a pull request. The user's checkout is never changed. Without
    --merge the run stops with `ASK merge: <url>`; with --merge it squash merges that pull request
-   once it holds the caller and nothing else.
+   once it targets the default branch and holds the caller and nothing else, and deletes the
+   remote branch.
 4. check: once the caller is on the default branch, a ruleset that requires the check. It waits
    for the merge because pull_request_target runs the default branch's copy of the caller: the
    pull request that adds the caller cannot report the check, so requiring it earlier would block
@@ -239,7 +240,7 @@ def merge(repo, url, text):
     if [file["path"] for file in view["files"]] != [CALLER] or caller_on(repo, head) != text:
         raise Stop(f"FAIL merge: {url} holds more than the caller; check it by hand")
     try:
-        gh("merge", "pr", "merge", url, "--repo", name, "--squash", "--match-head-commit", head)
+        gh("merge", "pr", "merge", url, "--repo", name, "--squash", "--delete-branch", "--match-head-commit", head)
     except Stop:
         raise Wait(f"TODO merge: merge {url}, then run /keel:setup again") from None
     print(f"DONE merge: merged {url}")
