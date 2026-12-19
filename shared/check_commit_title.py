@@ -23,6 +23,17 @@ SUFFIX_PATTERN = re.compile(r"\s\(#\d+\)$")
 SIGNOFF_PATTERN = re.compile(r"^Signed-off-by: \S.* <[^<>\s]+@[^<>\s]+>$")
 
 
+def _shown(text):
+    """Return text with each control character or line separator written as <U+XXXX>.
+
+    Error messages quote parts of the title or message, and a raw escape character there could
+    rewrite what the terminal shows.
+    """
+    return "".join(
+        f"<U+{ord(char):04X}>" if unicodedata.category(char) in ("Cc", "Zl", "Zp") else char for char in text
+    )
+
+
 def check_title(title, scopes, squash):
     """Return a list of error strings for `title`; empty when the title is valid.
 
@@ -49,14 +60,14 @@ def check_title(title, scopes, squash):
         return errors + ["title error: expected '<type>(<scope>)!: <description>'"]
     kind, scope, _, rest = match.groups()
     if kind not in TYPES:
-        errors.append(f"title error: type '{kind}' is not allowed; allowed types: {', '.join(TYPES)}")
+        errors.append(f"title error: type '{_shown(kind)}' is not allowed; allowed types: {', '.join(TYPES)}")
     if scope is not None:
         if not scope:
             errors.append("title error: the scope is empty")
         elif not scopes:
-            errors.append(f"title error: scope '{scope}' is not allowed; no scopes are configured")
+            errors.append(f"title error: scope '{_shown(scope)}' is not allowed; no scopes are configured")
         elif scope not in scopes:
-            errors.append(f"title error: scope '{scope}' is not allowed; allowed scopes: {', '.join(scopes)}")
+            errors.append(f"title error: scope '{_shown(scope)}' is not allowed; allowed scopes: {', '.join(scopes)}")
     if rest and not rest.startswith(" "):
         errors.append("title error: a space is required after the colon")
     elif rest[1:2].isspace():
@@ -83,7 +94,7 @@ def check_message(text, scopes, squash):
                 errors.append("message error: Signed-off-by must have the form 'Name <email>'")
             elif line in seen:
                 name = line[len("Signed-off-by: "):].rsplit(" <", 1)[0]
-                errors.append(f"message error: duplicate Signed-off-by: {name}")
+                errors.append(f"message error: duplicate Signed-off-by: {_shown(name)}")
             seen.add(line)
         else:
             errors.append("message error: a commit has no body")
