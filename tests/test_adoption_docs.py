@@ -42,7 +42,7 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertLess(first, second)
         for needle in (".claude/settings.json", ".claude/keel.toml", "`branches.grandfathered`", "rules files", "reviewed by hand"):
             self.assertIn(needle, adoption[first:second])
-        for needle in ("skills/pr-check", "`keel-pr-check.yml`", "required checks"):
+        for needle in ("skills/pr-check", "`keel-pr-check.yml`", "a required check"):
             self.assertIn(needle, adoption[second:])
         self.assertIn("reads `keel.toml` from the base", adoption)
 
@@ -50,7 +50,8 @@ class AdoptionDocsTest(unittest.TestCase):
         adoption = section(README, "### Adopting Keel in a project")
         self.assertIn("`branches.grandfathered` exempts the branch name only", adoption)
         self.assertIn("retitle", adoption)
-        self.assertIn("`commits.types`", adoption)
+        self.assertIn("one of Keel's fixed types", adoption)
+        self.assertNotIn("commits.types", adoption)
         self.assertIn("`feat: add import`", adoption)
 
     def test_readme_starts_open_pull_requests_at_round_1(self):

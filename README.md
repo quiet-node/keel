@@ -37,7 +37,7 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
 
 3. Add the project's values as `.claude/keel.toml` (the schema is `shared/keel.schema.json`).
 
-4. Add the CI callers from `skills/pr-check/keel-pr-check.yml`. A project that adopts Keel splits these steps across two pull requests, as the next section says.
+4. Add the CI caller `skills/pr-check/keel-pr-check.yml`. A project that adopts Keel splits these steps across two pull requests, as the next section says.
 
 The commit `<keel-sha>` holds a `.claude-plugin/marketplace.json` that pins the plugin by its own full `sha`, so one project pin fixes every Keel file. To move the pin, change `ref` in `.claude/settings.json`, then run:
 
@@ -50,10 +50,10 @@ claude plugin update keel@keel --scope project
 
 CI reads `keel.toml` from the base commit, never from the pull request, so the pull request that adds `keel.toml` cannot pass Keel's own check. Adopt Keel in two pull requests:
 
-1. Pull request 1: the `.claude/settings.json` pin of step 1, the `.claude/keel.toml` of step 3 with `branches.grandfathered` listing every branch open at adoption, and the project's rules files. It is a harness change; it merges before Keel's CI runs in the project, and it is reviewed by hand, since `/keel:review` reads `keel.toml` from the default branch.
-2. Pull request 2, after pull request 1 merges: copy the CI caller `keel-pr-check.yml` from `skills/pr-check` to `.github/workflows/`. Replace the zeros with `<keel-sha>`, and make its jobs required checks on the default branch.
+1. Pull request 1: the `.claude/settings.json` pin of step 1, the `.claude/keel.toml` of step 3 with `branches.grandfathered` listing every branch open at adoption, and the project's rules files. It is a rules change (`paths.rules`); it merges before Keel's CI runs in the project, and it is reviewed by hand, since `/keel:review` reads `keel.toml` from the default branch.
+2. Pull request 2, after pull request 1 merges: copy the CI caller `keel-pr-check.yml` from `skills/pr-check` to `.github/workflows/`. Replace the zeros with `<keel-sha>`, and make its job a required check on the default branch.
 
-Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is in `commits.types`, such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
+Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is one of Keel's fixed types (`feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `chore`), such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
 
 Each pull request open at adoption gets a Keel round 1 that reviews the whole change. Rounds run under the project's earlier review process do not count toward Keel's round number. A pull request that the earlier process sent to split or redesign is split or redesigned before any Keel round.
 

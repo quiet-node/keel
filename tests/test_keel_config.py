@@ -67,6 +67,57 @@ class Matches(unittest.TestCase):
         self.assertTrue(keel_config.matches("CLAUDE.md", ["CLAUDE.md"]))
         self.assertFalse(keel_config.matches("docs/CLAUDE.md", ["CLAUDE.md"]))
 
+    def test_matching_ignores_letter_case(self):
+        self.assertTrue(keel_config.matches(".Claude/Keel.toml", [".claude/keel.toml"]))
+        self.assertTrue(keel_config.matches("CLAUDE.md", ["claude.md"]))
+        self.assertTrue(keel_config.matches("\u212aeel.toml", ["keel.toml"]))
+        self.assertTrue(keel_config.matches("DOCS/Decisions/1.md", ["docs/decisions/"]))
+
+
+def record(path, old="100644", new="100644"):
+    """Return a raw diff record for path with these modes."""
+    return keel_config.Record(old, new, path)
+
+
+class RulesAmong(unittest.TestCase):
+    def rules(self, records, globs=()):
+        """Return the rules paths among records for a config with these rules globs."""
+        return keel_config.rules_among(records, {"paths": {"rules": list(globs)}})
+
+    def test_globs_name_rules_paths_ignoring_case(self):
+        records = [record("CLAUDE.md"), record("src/a.rs"), record(".GitHub/workflows/ci.yml")]
+        self.assertEqual(self.rules(records, ["claude.md", ".github/"]), ["CLAUDE.md", ".GitHub/workflows/ci.yml"])
+
+    def test_config_file_and_gitmodules_are_always_rules(self):
+        records = [record(".claude/keel.toml"), record(".Claude/KEEL.toml"), record(".gitmodules"), record("src/a.rs")]
+        self.assertEqual(self.rules(records), [".claude/keel.toml", ".Claude/KEEL.toml", ".gitmodules"])
+
+    def test_every_link_and_submodule_is_rules(self):
+        records = [
+            record("docs/a", "000000", "120000"),
+            record("docs/b", "120000", "000000"),
+            record("docs/c", "100644", "120000"),
+            record("vendor/lib", "000000", "160000"),
+            record("vendor/old", "160000", "000000"),
+            record("src/a.rs", "100644", "100755"),
+        ]
+        self.assertEqual(self.rules(records), ["docs/a", "docs/b", "docs/c", "vendor/lib", "vendor/old"])
+
+    def test_a_config_without_paths_still_has_the_fixed_rules(self):
+        self.assertEqual(keel_config.rules_among([record(".claude/keel.toml")], {}), [".claude/keel.toml"])
+
+
+class ParseRaw(unittest.TestCase):
+    def test_reads_modes_and_paths_of_raw_records(self):
+        raw = ":100644 100755 aaa aaa M\0b\0:000000 120000 000 bbb A\0a\tb\nc\0"
+        self.assertEqual(
+            keel_config.parse_raw(raw),
+            [keel_config.Record("100644", "100755", "b", "aaa"), keel_config.Record("000000", "120000", "a\tb\nc", "bbb")],
+        )
+
+    def test_empty_output_has_no_records(self):
+        self.assertEqual(keel_config.parse_raw(""), [])
+
 
 class Load(unittest.TestCase):
     def test_returns_the_parsed_config(self):
@@ -86,6 +137,20 @@ class Load(unittest.TestCase):
             with self.assertRaises(keel_config.ConfigError) as caught:
                 keel_config.load(project)
         self.assertIn("cannot read", str(caught.exception))
+
+    def test_loads_names_the_label_in_errors(self):
+        with self.assertRaises(keel_config.ConfigError) as caught:
+            keel_config.loads("[\n", "abc:.claude/keel.toml")
+        self.assertTrue(str(caught.exception).startswith("abc:.claude/keel.toml: invalid TOML"))
+        self.assertEqual(keel_config.loads(VALID, "x")["project"]["owners"], ["acme"])
+
+    def test_rules_key_is_a_glob_list(self):
+        with self.assertRaises(keel_config.ConfigError) as caught:
+            keel_config.loads(VALID + '\n[paths]\nrules = "CLAUDE.md"\n', "x")
+        self.assertEqual(str(caught.exception), "paths.rules: expected array, got string")
+        with self.assertRaises(keel_config.ConfigError) as caught:
+            keel_config.loads(VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n', "x")
+        self.assertEqual(str(caught.exception), "paths.harness: unknown key")
 
     def test_config_error_is_an_exception_carrying_a_string(self):
         self.assertTrue(issubclass(keel_config.ConfigError, Exception))
