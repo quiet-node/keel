@@ -242,7 +242,7 @@ A new push after a clean round starts a new series at round 1.
 
 **Fixing.** A proven defect gets a failing test before its fix: commit the test, then the fix, then run the next round. A fix to text only, such as a typo or a wrong comment, needs no test.
 
-**Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is not posted and does not block a clean result. `finish` prints it for the owner, who can open a ticket for it.
+**Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is not posted and does not block a clean result. `finish` prints it for the owner, who can open a ticket for it. A problem an earlier round posted is never one of these: proven again, it blocks.
 
 **The round review.** Each round is one GitHub pull request review on the head commit, of type "Comment" (GitHub refuses an approval from the pull request's author). Each new proven problem is a comment on its lines of the file, on the head side of the diff. A reviewer names a line the pull request changes, one line, `path:N`, or a range, `path:N-M`. GitHub accepts a line comment on any line of the diff, an added line or an unchanged line shown around a change; a range that one part of the diff shows whole gets one comment on the range, and otherwise the comment goes on line `N` alone. The comment follows Conventional Comments:
 
