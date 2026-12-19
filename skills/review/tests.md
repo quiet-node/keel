@@ -14,7 +14,7 @@ Are the acceptance criteria met, and do the tests prove them?
 
 - Map each acceptance criterion of the ticket to the code that meets it and to the named test that proves it. A criterion with no test, or with a test that would still pass if the change were reverted, is a claim.
 - No test is ignored, skipped, or weakened, and no assertion is loosened, unless the ticket says so.
-- When the ticket's Test first section says yes, the tests come in a commit before the code: check `git log --reverse {base}..{head}`.
+- When the change touches a path under `paths.test_first`, the tests come in a commit before the code: check `git log --reverse {base}..{head}`.
 - Nothing needless is added: dead code, an unused option, an abstraction with one caller, or a second way to do what the project already does.
 - The records are followed.
 

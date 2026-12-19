@@ -234,7 +234,7 @@ class SkillTest(unittest.TestCase):
         (block,) = command_blocks(body(), "review_panel.py")
         used = set(re.findall(r"--[a-z][a-z-]*", block))
         accepted = set(re.findall(r"--[a-z][a-z-]*", help_text(review_panel, ["--help"])))
-        self.assertEqual(used, {"--config", "--paths-file", "--ticket-file", "--security", "--comments-file"})
+        self.assertEqual(used, {"--config", "--paths-file", "--security", "--comments-file"})
         self.assertLessEqual(used, accepted)
 
     def test_writing_rules(self):

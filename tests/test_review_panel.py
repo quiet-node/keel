@@ -1,7 +1,6 @@
 """Tests for skills/review/review_panel.py.
 
-The config loader and glob matcher of #5 and the ticket section parser of #7
-are used as they are.
+The config loader and glob matcher of #5 are used as they are.
 """
 
 import contextlib
@@ -49,9 +48,9 @@ def config(**overrides):
     return base
 
 
-def plan(paths, cfg=None, ticket=None, security="no", comments=None):
+def plan(paths, cfg=None, security="no", comments=None):
     """Build a plan with the default config."""
-    return review_panel.build_plan(cfg or config(), paths, ticket=ticket, security=security, comments=comments or [])
+    return review_panel.build_plan(cfg or config(), paths, security=security, comments=comments or [])
 
 
 def seats(result):
@@ -81,51 +80,41 @@ class PanelTest(unittest.TestCase):
 
 class ClassTest(PanelTest):
     def test_docs(self):
-        self.assertEqual(review_panel.classes_of(config(), ["README.md"], None), {"docs"})
+        self.assertEqual(review_panel.classes_of(config(), ["README.md"]), {"docs"})
 
     def test_harness_beats_docs(self):
-        self.assertEqual(review_panel.classes_of(config(), ["CLAUDE.md"], None), {"rules"})
+        self.assertEqual(review_panel.classes_of(config(), ["CLAUDE.md"]), {"rules"})
 
     def test_workflow_is_rules(self):
         self.assertEqual(
-            review_panel.classes_of(config(), [".github/workflows/ci.yml"], None), {"rules"}
+            review_panel.classes_of(config(), [".github/workflows/ci.yml"]), {"rules"}
         )
 
     def test_code(self):
-        self.assertEqual(review_panel.classes_of(config(), ["src/a.rs"], None), {"code"})
+        self.assertEqual(review_panel.classes_of(config(), ["src/a.rs"]), {"code"})
 
     def test_keel_config_is_always_rules(self):
         cfg = config(paths={"rules": []})
-        self.assertEqual(review_panel.classes_of(cfg, [".claude/keel.toml"], None), {"rules"})
+        self.assertEqual(review_panel.classes_of(cfg, [".claude/keel.toml"]), {"rules"})
 
     def test_test_paths_are_code(self):
-        self.assertEqual(review_panel.classes_of(config(), ["tests/a.rs"], None), {"code"})
+        self.assertEqual(review_panel.classes_of(config(), ["tests/a.rs"]), {"code"})
 
     def test_harness_beats_tests(self):
         cfg = config(paths={"tests": ["tests/**", ".github/**"]})
-        self.assertEqual(review_panel.classes_of(cfg, [".github/workflows/ci.yml"], None), {"rules"})
+        self.assertEqual(review_panel.classes_of(cfg, [".github/workflows/ci.yml"]), {"rules"})
 
     def test_tests_beat_docs(self):
-        self.assertEqual(review_panel.classes_of(config(), ["tests/README.md"], None), {"code"})
+        self.assertEqual(review_panel.classes_of(config(), ["tests/README.md"]), {"code"})
 
     def test_test_first_by_path(self):
         self.assertEqual(
-            review_panel.classes_of(config(), ["src/money.rs"], None), {"code", "test-first"}
+            review_panel.classes_of(config(), ["src/money.rs"]), {"code", "test-first"}
         )
-
-    def test_test_first_by_ticket(self):
-        ticket = "## Goal\n\nX.\n\n## Test first\n\nYes for the parser.\n\n## Out of scope\n\nNone.\n"
-        self.assertEqual(
-            review_panel.classes_of(config(), ["src/a.rs"], ticket), {"code", "test-first"}
-        )
-
-    def test_ticket_that_says_no_adds_nothing(self):
-        ticket = "## Test first\n\nNo: a rename. Yes would be wrong.\n"
-        self.assertEqual(review_panel.classes_of(config(), ["src/a.rs"], ticket), {"code"})
 
     def test_mixed_paths_give_every_class(self):
         self.assertEqual(
-            review_panel.classes_of(config(), ["README.md", "src/a.rs", "CLAUDE.md"], None),
+            review_panel.classes_of(config(), ["README.md", "src/a.rs", "CLAUDE.md"]),
             {"docs", "code", "rules"},
         )
 
@@ -322,16 +311,13 @@ class PlanOutputTest(PanelTest):
 
 
 class MainTest(PanelTest):
-    def run_main(self, toml, paths, ticket=None, comments=None, security="no"):
+    def run_main(self, toml, paths, comments=None, security="no"):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "keel.toml").write_text(toml, encoding="utf-8")
             (tmp / "paths").write_text("\0".join(paths) + "\0", encoding="utf-8")
             argv = ["--config", str(tmp / "keel.toml"), "--paths-file", str(tmp / "paths"),
                     "--security", security]
-            if ticket is not None:
-                (tmp / "ticket.md").write_text(ticket, encoding="utf-8")
-                argv += ["--ticket-file", str(tmp / "ticket.md")]
             if comments is not None:
                 (tmp / "comments.json").write_text(json.dumps({"comments": comments}), encoding="utf-8")
                 argv += ["--comments-file", str(tmp / "comments.json")]
@@ -386,11 +372,6 @@ tests_and_simplicity = "sonnet"
         code, out, err = self.run_main(self.TOML, ["README.md", ""])
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(seats(json.loads(out)), ["correctness", "verifier"])
-
-    def test_reads_the_ticket(self):
-        code, out, err = self.run_main(self.TOML, ["src/a.rs"], ticket="## Test first\n\nYes.\n")
-        self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, "no model configured for seat 'correctness'\n")
 
     def test_reads_the_comments(self):
         code, out, err = self.run_main(
