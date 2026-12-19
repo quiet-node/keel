@@ -2,7 +2,7 @@
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
 ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, read_blobs, tree_links, follow, names_of, landings, rules_among, ChangeError).
+diff, parse_raw, read_blobs, tree_links, follow, fold_links, names_of, landings, rules_among, ChangeError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
 library only. Python 3.13 or later (PurePosixPath.full_match with case_sensitive) and git 2.40 or
 later (--attr-source).
@@ -283,10 +283,13 @@ def read_blobs(repo_dir, oids):
     return blobs
 
 
-# The most links one name may pass through, as Linux's MAXSYMLINKS, and the most names one path may
-# be read under; a name past either limit cannot be judged.
+# The most links one name may pass through, as Linux's MAXSYMLINKS; the most names one path may be
+# read under, and the most places one link may land; and the most segments one name may hold while
+# it is resolved. Resolving one name takes at most MAX_HOPS x MAX_NAMES steps. A name past a limit
+# other than MAX_HOPS cannot be judged.
 MAX_HOPS = 40
 MAX_NAMES = 256
+MAX_SEGMENTS = 256
 
 
 def tree_links(repo_dir, tree):
@@ -305,31 +308,54 @@ def tree_links(repo_dir, tree):
 
 
 def follow(path, links):
-    """Return where path lands once every link in links on the way is followed, or None.
+    """Return the set of places path may land once the links of links on the way are followed.
 
-    Names are compared ignoring case, as links is keyed. None means the name leaves the
-    repository, is absolute, or passes more than MAX_HOPS links, so it reads nothing in the
-    repository. O(MAX_HOPS x len(path)) time.
+    links is {casefolded link path: [targets]}, as fold_links gives. Each folder of the name is
+    read both as a plain folder and through every link whose path equals it ignoring case: git and
+    a Linux checkout read the exact path, a checkout that ignores case may read any of them, and
+    every place reached counts, so no landing is lost. A way that leaves the repository, is
+    absolute, or passes more than MAX_HOPS links reads nothing and adds no place. Raise ChangeError
+    past MAX_NAMES places, MAX_SEGMENTS segments in one step, or MAX_HOPS x MAX_NAMES steps.
+    O(MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) time and space.
     """
-    parts, done, hops = path.split("/"), [], 0
-    while parts:
-        part = parts.pop(0)
+    places, seen, todo = set(), set(), [((), tuple(path.split("/")), 0)]
+    while todo:
+        state = todo.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        if len(seen) > MAX_HOPS * MAX_NAMES:
+            raise ChangeError(f"more than {MAX_HOPS * MAX_NAMES} steps resolve {path} through symbolic links")
+        done, parts, hops = state
+        if len(done) + len(parts) > MAX_SEGMENTS:
+            raise ChangeError(f"more than {MAX_SEGMENTS} segments resolve {path} through symbolic links")
+        if not parts:
+            places.add("/".join(done))
+            if len(places) > MAX_NAMES:
+                raise ChangeError(f"more than {MAX_NAMES} places {path} lands through symbolic links")
+            continue
+        part, rest = parts[0], parts[1:]
         if part in ("", "."):
+            todo.append((done, rest, hops))
             continue
         if part == "..":
-            if not done:
-                return None
-            done.pop()
+            if done:
+                todo.append((done[:-1], rest, hops))
             continue
-        target = links.get("/".join([*done, part]).casefold())
-        if target is None:
-            done.append(part)
-            continue
-        hops += 1
-        if hops > MAX_HOPS or not target or target.startswith("/"):
-            return None
-        parts = target.split("/") + parts
-    return "/".join(done)
+        todo.append(((*done, part), rest, hops))
+        if hops < MAX_HOPS:
+            for target in links.get("/".join([*done, part]).casefold(), ()):
+                if target and not target.startswith("/"):
+                    todo.append((done, tuple(target.split("/")) + rest, hops + 1))
+    return places
+
+
+def fold_links(links):
+    """Return {casefolded link path: [targets]} for links ({path: target}), so no link is lost."""
+    folded = {}
+    for path, target in links.items():
+        folded.setdefault(path.casefold(), []).append(target)
+    return folded
 
 
 def names_of(path, landings):
@@ -365,11 +391,14 @@ def rules_globs(config):
 
 
 def landings(repo_dir, tree):
-    """Return [(link path, where it lands)] for the links of tree that land inside the repository."""
+    """Return [(link path, a place it lands)] for each place follow gives for each link of tree.
+
+    A link with no place inside the repository is left out; one with several places gives a pair
+    for each. Raise ChangeError when follow does.
+    """
     links = tree_links(repo_dir, tree)
-    folded = {path.casefold(): target for path, target in links.items()}
-    found = ((path, follow(path, folded)) for path in links)
-    return [(path, landing) for path, landing in found if landing is not None]
+    folded = fold_links(links)
+    return [(path, landing) for path in sorted(links) for landing in sorted(follow(path, folded))]
 
 
 def rules_among(records, config, link_sets=()):
@@ -401,17 +430,21 @@ def rules_paths(repo_dir, base, head, config):
     base cannot hide a rules change, and a rename on the base side into a rules path counts.
     A changed path also counts when it is read under a rules path through the symbolic links of
     base, head, or the landed tree: each link is followed to its end through every further link,
-    on any folder of the name, and a link that lands on a folder reads everything below it. So a
+    on any folder of the name, and a link that lands on a folder reads everything below it. Each
+    folder of the name is read as a plain folder and through every link equal to it ignoring case,
+    so a name that differs only by case never hides a landing. So a
     rules file's content never changes beside code, whether the link is the file, its folder, a
     folder above it, or a chain. A link that is absolute, leaves the repository, or passes more
     than MAX_HOPS links reads nothing here and is ignored. Raises ChangeError on an unsafe
     revision, a conflict, unrelated histories, a git failure, or a path read under more than
-    MAX_NAMES names, as a link to its own folder gives.
+    MAX_NAMES names, as a link to its own folder gives, or a link that lands in more than MAX_NAMES
+    places, holds more than MAX_SEGMENTS segments while it is resolved, or takes more than
+    MAX_HOPS x MAX_NAMES steps to resolve.
 
     Time: one git rev-parse per revision, one git merge-tree (proportional to the trees changed on
     either side), one git ls-tree and one cat-file of the link blobs per tree (O(N) for N tree
-    entries), O(L x MAX_HOPS x len(path)) to follow L links, and one git diff over the changed
-    trees, then rules_among's time for P changed paths. Space: O(N + P + MAX_NAMES) beyond git's own.
+    entries), O(L x MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) to follow L links, and one git diff over the changed
+    trees, then rules_among's time for P changed paths. Space: O(N + P + MAX_NAMES + MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) beyond git's own.
     """
     base_hash, head_hash = commit_hash(repo_dir, base), commit_hash(repo_dir, head)
     tree = squash_tree(repo_dir, base_hash, head_hash)

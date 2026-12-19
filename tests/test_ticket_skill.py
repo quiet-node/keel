@@ -61,6 +61,13 @@ class SkillTest(unittest.TestCase):
         self.assertIn("You are given two paths", (SKILL.parent / "checker.md").read_text(encoding="utf-8"))
         self.assertNotIn("CLAUDE_PROJECT_DIR", step3)
 
+    def test_exit_2_names_every_cause(self):
+        _, body = split(SKILL)
+        step2 = re.search(r"^2\. .*?(?=^3\. )", body, re.S | re.M).group(0)
+        for cause in ("usage error", "could not be read", "longer than 65536 characters"):
+            with self.subTest(cause=cause):
+                self.assertIn(cause, step2)
+
     def test_filing_waits_for_the_owner(self):
         _, body = split(SKILL)
         self.assertRegex(body, r"(?i)only when the owner asks")

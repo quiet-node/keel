@@ -41,7 +41,9 @@ MAX_FILES = 150
 MAX_COMMENT_CHARS = 60_000  # GitHub refuses a comment body over 65,536 characters
 MAX_INPUT_BYTES = 2_000_000
 HASH = re.compile(r"[0-9a-f]{40}")
-MARKER = re.compile(r"<!-- keel-review round=([1-4]) head=([0-9a-f]{40}) result=(clean|not_clean|stopped) -->")
+MARKER = re.compile(  # base is the merge base of the base branch and head; markers written before it have none
+    r"<!-- keel-review round=([1-4]) head=([0-9a-f]{40})(?: base=([0-9a-f]{40}))? result=(clean|not_clean|stopped) -->"
+)
 FIELD = re.compile(r"\{([a-z_]+)\}")
 CLAIM = re.compile(
     r"### C\d+\n- Seat: [a-z_]+\n- Where: (?:`(?P<where>[^`\n]+:\d+)`|none)\n"
@@ -101,7 +103,7 @@ def write_json(path, value):
 
 
 def counted_markers(pr, owners):
-    """Return (round, head, result, body) for each counted round comment, oldest first.
+    """Return (round, head, result, body, base) for each counted round comment, oldest first.
 
     A comment counts only when its author is an owner, compared without regard
     to case, and its first line is the marker, so a quoted or planted marker
@@ -114,21 +116,22 @@ def counted_markers(pr, owners):
         body = comment.get("body") or ""
         marker = MARKER.fullmatch(body.split("\n", 1)[0].rstrip("\r"))
         if marker and login in owners:
-            found.append((int(marker[1]), marker[2], marker[3], body))
+            found.append((int(marker[1]), marker[2], marker[4], body, marker[3]))
     return found
 
 
-def current_series(markers, head):
+def current_series(markers, head, merge_base):
     """Return the counted rounds of the current series, or None when head is already clean.
 
-    A clean result counts for its head only, so a later push starts a new
-    series at round 1. Raise ReviewError(2) after a stopped result, or when the
+    A clean result counts for its head and merge base only, so a later push or
+    a retarget starts a new series at round 1; a marker without a base never
+    matches. Raise ReviewError(2) after a stopped result, or when the
     rounds of the series skip or repeat a number.
     """
     if markers and markers[-1][2] == "stopped":
         raise ReviewError(2, f"round {markers[-1][0]} stopped the review: Keel runs no further round, the owner decides")
     if markers and markers[-1][2] == "clean":
-        return None if markers[-1][1] == head else []
+        return None if markers[-1][1] == head and markers[-1][4] == merge_base else []
     cleans = [index for index, marker in enumerate(markers) if marker[2] == "clean"]
     series = markers[cleans[-1] + 1:] if cleans else markers
     rounds = [marker[0] for marker in series]
@@ -164,16 +167,26 @@ def refuse(config, pr, login, base):
         raise ReviewError(2, "--base: expected a full lowercase commit hash")
 
 
-def changed_paths(repo_dir, base, head):
-    """Return the paths base...head changes, read NUL-separated, after checking its one merge base.
-
-    Raise ReviewError(2) for zero or several merge bases, no change, or more than MAX_FILES paths.
-    """
+def merge_base_of(repo_dir, base, head):
+    """Return the one merge base of base and head; raise ReviewError(2) for zero or several."""
     bases = git(repo_dir, "merge-base", "--all", base, head, check=False).stdout.split()
     if len(bases) != 1:
         raise ReviewError(2, f"base and head have {len(bases)} merge bases; Keel reviews a branch with exactly one")
+    return bases[0].decode()
+
+
+def diff_paths(repo_dir, base, head):
+    """Return the paths base...head changes, read NUL-separated."""
     raw = git(repo_dir, "-c", "core.quotePath=false", "diff", "-z", "--no-renames", "--name-only", f"{base}...{head}")
-    paths = [path for path in raw.stdout.decode("utf-8", "surrogateescape").split("\0") if path]
+    return [path for path in raw.stdout.decode("utf-8", "surrogateescape").split("\0") if path]
+
+
+def changed_paths(repo_dir, base, head):
+    """Return the paths base...head changes.
+
+    Raise ReviewError(2) for no change, or more than MAX_FILES paths.
+    """
+    paths = diff_paths(repo_dir, base, head)
     if not paths:
         raise ReviewError(2, "the pull request changes nothing")
     if len(paths) > MAX_FILES:
@@ -192,14 +205,16 @@ def scope_of(repo_dir, number, since, head):
 def write_diff(repo_dir, plan, paths, out):
     """Write the diff of the round's scope to out/diff.patch; never truncate.
 
-    Scope "since" diffs since..head only on the paths of base...head, so
-    default-branch commits merged in are left out. Raise ReviewError(2) when
+    Scope "since" diffs since..head only on the paths of base...head and
+    base...since, so default-branch commits merged in are left out and a fix
+    that removes a file, or reverts it to base, stays in. Raise ReviewError(2) when
     the diff is empty or over MAX_DIFF_BYTES. Space O(diff size).
     """
     if plan["scope"] == "whole":
         args = [f"{plan['base']}...{plan['head']}"]
     else:
-        args = [plan["since"], plan["head"], "--", *paths]
+        listed = sorted({*paths, *diff_paths(repo_dir, plan["base"], plan["since"])})
+        args = [plan["since"], plan["head"], "--", *listed]
     data = git(repo_dir, "diff", "--no-color", "--no-ext-diff", *args).stdout
     if not data:
         raise ReviewError(2, "the diff of this round's scope is empty: nothing to review")
@@ -243,7 +258,8 @@ def plan_round(config, pr, login, base, repo, out, repo_dir):
     head, owners = pr["headRefOid"], config["project"]["owners"]
     ticket = ticket_of(pr["body"])
     markers = counted_markers(pr, owners)
-    series = current_series(markers, head)
+    merge_base = merge_base_of(repo_dir, base, head)
+    series = current_series(markers, head, merge_base)
     if series is None:
         return {"done": "clean", "head": head}
     number = len(series) + 1
@@ -256,7 +272,7 @@ def plan_round(config, pr, login, base, repo, out, repo_dir):
     seats = list(REVIEWERS) + ([RULES_SEAT] if keel_config.rules_paths(repo_dir, base, head, config) else [])
     plan = {
         "round": number, "scope": scope_of(repo_dir, number, since, head), "since": since, "head": head,
-        "base": base, "n": pr["number"], "repo": repo, "ticket": ticket, "owners": owners,
+        "base": base, "merge_base": merge_base, "n": pr["number"], "repo": repo, "ticket": ticket, "owners": owners,
         "seats": [{"seat": seat, "model": MODELS[seat]} for seat in [*seats, "verifier"]],
         "prior_defects": parse_defects(series[-1][3]) if series else [], "markers": len(markers),
     }
@@ -324,7 +340,8 @@ def verdict_problem(item, claim):
         return "proven needs owned and text"
     line = item.get("line")
     has_place = text_ok(item.get("file")) and isinstance(line, int) and not isinstance(line, bool) and line > 0
-    if not has_place and (claim.get("where") or "file" in item or "line" in item):
+    placed = claim.get("where") or claim.get("text", "").startswith(f"{claim['id']} `")  # a prior defect's place
+    if not has_place and (placed or "file" in item or "line" in item):
         return "proven needs file and line"
     return None
 
@@ -338,8 +355,9 @@ def check_verdicts(verdicts, expected):
     wrong = sorted(set(expected) ^ set(counts)) + sorted(id_ for id_, count in counts.items() if count > 1)
     if wrong:
         named = [id_ for id_ in wrong if CLAIM_ID.fullmatch(id_)]
-        unnamed = f" and {len(wrong) - len(named)} malformed" if len(named) < len(wrong) else ""
-        raise ReviewError(1, f"verdicts.json: ids missing, extra, or repeated: {', '.join(named)}{unnamed}")
+        unnamed = f"{len(wrong) - len(named)} malformed" if len(named) < len(wrong) else ""
+        listed = " and ".join(part for part in (", ".join(named), unnamed) if part)
+        raise ReviewError(1, f"verdicts.json: ids missing, extra, or repeated: {listed}")
     for item in items:
         problem = verdict_problem(item, expected[item["id"]])
         if problem:
@@ -411,7 +429,7 @@ def render(plan, result, defects, notes):
     """Return the round comment: the marker line first, then the result, the defects, and the notes."""
     scope = "whole PR" if plan["scope"] == "whole" else f"commits since `{plan['since']}`"
     return "\n".join([
-        f"<!-- keel-review round={plan['round']} head={plan['head']} result={result} -->",
+        f"<!-- keel-review round={plan['round']} head={plan['head']} base={plan['merge_base']} result={result} -->",
         f"**Keel review round {plan['round']} of {MAX_ROUND}: {RESULT_TEXT[result]}.** "
         f"Head `{plan['head']}`, scope {scope}.",
         "",
