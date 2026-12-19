@@ -7,7 +7,7 @@ Keel is a Claude Code plugin that gives an agent-built repository one consistent
 - `/keel:review`: prove-it review, where a finding counts only when a run proves it.
 - `/keel:commit`: Conventional Commits 1.0.0 titles with a sign-off.
 
-Each project keeps its own values (invariants, risky paths, size limit, models) in `.claude/keel.toml`.
+Each project keeps its own values (owners, rules paths, size limit, commit scopes) in `.claude/keel.toml`.
 
 Keel is under construction; see the open issues.
 

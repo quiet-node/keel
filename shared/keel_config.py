@@ -64,30 +64,14 @@ def join(path, key):
     return f"{path}.{name}" if path else name
 
 
-def validate_any_of(value, schema, root, path):
-    """Check value against the one anyOf branch whose type it has."""
-    branches = [resolve(branch, root) for branch in schema["anyOf"]]
-    for branch in branches:
-        if has_type(value, branch.get("type")):
-            return validate(value, branch, root, path)
-    expected = " or ".join(dict.fromkeys(branch["type"] for branch in branches))
-    return [f"{path or 'config'}: expected {expected}, got {type_name(value)}"]
-
-
 def validate(value, schema, root, path=""):
     """Return the problems of value against schema, each as "key: problem"."""
     schema = resolve(schema, root)
     label = path or "config"
-    if "anyOf" in schema:
-        return validate_any_of(value, schema, root, path)
     if "type" in schema and not has_type(value, schema["type"]):
         return [f"{label}: expected {schema['type']}, got {type_name(value)}"]
     if "const" in schema and value != schema["const"]:
         return [f"{label}: expected {schema['const']!r}, got {value!r}"]
-    if "enum" in schema and value not in schema["enum"]:
-        choices = [repr(choice) for choice in schema["enum"]]
-        listed = " or ".join(choices) if len(choices) < 3 else ", ".join(choices[:-1]) + ", or " + choices[-1]
-        return [f"{label}: expected {listed}, got {value!r}"]
     if isinstance(value, dict):
         return validate_object(value, schema, root, path)
     if isinstance(value, list):
@@ -103,14 +87,12 @@ def validate_object(value, schema, root, path):
         if key not in value
     ]
     properties = schema.get("properties", {})
-    extra = schema.get("additionalProperties", True)
+    closed = schema.get("additionalProperties", True) is False
     for key, item in value.items():
         if key in properties:
             errors += validate(item, properties[key], root, join(path, key))
-        elif extra is False:
+        elif closed:
             errors.append(f"{join(path, key)}: unknown key")
-        elif isinstance(extra, dict):
-            errors += validate(item, extra, root, join(path, key))
     return errors
 
 
@@ -126,21 +108,16 @@ def validate_array(value, schema, root, path):
 
 
 def validate_scalar(value, schema, label):
-    """Check the length, pattern, and bounds of a string or number."""
+    """Check the length of a string and the bounds of a number."""
     errors = []
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{label}: expected at least {schema['minLength']} character(s)")
-        pattern = schema.get("pattern")
-        if pattern and not re.fullmatch(pattern, value):
-            errors.append(f"{label}: {value!r} does not match {pattern}")
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         if isinstance(value, float) and not math.isfinite(value):
             return [f"{label}: expected a finite number, got {value}"]
         if "minimum" in schema and value < schema["minimum"]:
             errors.append(f"{label}: expected at least {schema['minimum']}, got {value}")
-        if "maximum" in schema and value > schema["maximum"]:
-            errors.append(f"{label}: expected at most {schema['maximum']}, got {value}")
     return errors
 
 
