@@ -102,6 +102,25 @@ class TitleTest(CliCase):
     def test_multiline_title_rejected(self):
         self.assert_fails(self.title("feat: x\nmore"), "the title must be one line")
 
+    def test_control_characters_and_line_separators_rejected(self):
+        for char, name in [
+            ("\t", "U+0009"),
+            ("\x0b", "U+000B"),
+            ("\x0c", "U+000C"),
+            ("\x1b", "U+001B"),
+            ("\x7f", "U+007F"),
+            ("\x85", "U+0085"),
+            ("\u2028", "U+2028"),
+            ("\u2029", "U+2029"),
+        ]:
+            with self.subTest(char=name):
+                code, _, err = self.title(f"feat: a{char}b")
+                self.assertEqual(code, 1, err)
+                self.assertIn(
+                    f"title error: the title must not contain control characters or line separators: {name}", err
+                )
+                self.assertNotIn(char, err)
+
     def test_shell_special_characters_rejected(self):
         for char in ("`", "$", '"', "\\"):
             with self.subTest(char=char):
