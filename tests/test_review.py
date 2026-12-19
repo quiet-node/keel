@@ -462,6 +462,14 @@ class Finish(unittest.TestCase):
         self.write(number=2, prior=["R1-C4"], claims=(), verdicts=[])
         self.assertIn("R1-C4", str(self.assertStops(1)))
 
+    def test_reproven_prior_defect_keeps_its_place(self):
+        self.write(number=2, prior=["R1-C1"], claims=(),
+                   verdicts=[{k: v for k, v in proven("R1-C1").items() if k not in ("file", "line")}])
+        plan = json.loads((self.out / "plan.json").read_text())
+        plan["prior_defects"] = [{"id": "R1-C1", "text": "R1-C1 `src/acme.py:2`: old"}]
+        (self.out / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        self.assertIn("R1-C1: proven needs file and line", str(self.assertStops(1)))
+
     def test_proven_needs_proof(self):
         for broken in ({"proof": None}, {"proof": {"kind": "quote", "source": "a.py:1"}}, {"owned": "yes"},
                        {"line": 0}):

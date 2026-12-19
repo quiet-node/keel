@@ -340,7 +340,8 @@ def verdict_problem(item, claim):
         return "proven needs owned and text"
     line = item.get("line")
     has_place = text_ok(item.get("file")) and isinstance(line, int) and not isinstance(line, bool) and line > 0
-    if not has_place and (claim.get("where") or "file" in item or "line" in item):
+    placed = claim.get("where") or claim.get("text", "").startswith(f"{claim['id']} `")  # a prior defect's place
+    if not has_place and (placed or "file" in item or "line" in item):
         return "proven needs file and line"
     return None
 
