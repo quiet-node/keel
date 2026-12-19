@@ -185,7 +185,7 @@ CI reads the title, body, and branch from the event file, never from a shell, an
 
 ## Review rules
 
-`/keel:review <n>` runs one round on pull request `n`. Run it from a clean checkout of the default branch, as a login listed in `project.owners`. Keel refuses pull requests from forks, because the verifier runs the head code on your machine.
+`/keel:review <n>` runs one round on pull request `n`. Run it from a clean checkout of the default branch that equals `origin/<default>`, as a login listed in `project.owners`. Keel refuses a pull request that comes from a fork (the verifier runs the head code on your machine), that does not name exactly one ticket of this repository, that changes nothing or more than 150 files, or whose base and head do not have exactly one merge base, or whose diff is over 300000 bytes. After round 4, or when nothing new was pushed since the last round, it runs no round.
 
 **Reviewers.** Every round runs three reviewers:
 
@@ -208,11 +208,13 @@ A fourth reviewer, Rules-weakening, joins when the pull request changes a rules 
 3. The loop stops at the first clean round.
 4. After a fourth round that is not clean, Keel stops and tells the owner. The owner decides what happens next.
 
+A round 3 or 4 whose previous head is no longer an ancestor of the new head (after a rebase) reviews the whole pull request instead. The verifier also checks each defect of the previous round: it is resolved only when a test that failed before the fix passes at the head.
+
 A new push after a clean round starts a new series at round 1.
 
 **Fixing.** A proven defect gets a failing test before its fix: commit the test, then the fix, then run the next round.
 
-**Pre-existing defects.** A confirmed defect that also exists on the default branch is listed as a note. A note does not block a clean result.
+**Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is listed as a note. A note does not block a clean result.
 
 **The round comment.** One short comment, always in this form:
 

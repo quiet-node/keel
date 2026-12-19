@@ -38,13 +38,6 @@ import check_commit_title  # noqa: E402
 import keel_config  # noqa: E402
 import ticket_sections  # noqa: E402
 
-# Every phrase GitHub closes an issue with, plus Keel's `Part of`; a repository-qualified form
-# or issue URL counts too, so no reference closes a ticket the check did not read.
-TICKET_REF = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of)\s*(?::\s*)?"
-    r"(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)?#)(\d{1,9})\b",
-    re.IGNORECASE | re.ASCII,
-)
 BRANCH = re.compile(r"(?P<type>[^/]+)/(?P<number>\d+)-(?P<slug>.+)", re.ASCII)
 SLUG = re.compile(r"[a-z0-9-]+", re.ASCII)
 CONFIG_FILE = ".claude/keel.toml"
@@ -72,16 +65,6 @@ class Diff:
     added: dict
     paths: list
     rules: list
-
-
-def ticket_refs(body):
-    """Return (repository or None, number) for each ticket reference in body, repeats included. O(n)."""
-    return [(url_repo or repo or None, int(number)) for url_repo, repo, number in TICKET_REF.findall(body)]
-
-
-def ticket_numbers(body):
-    """Return the ticket numbers body references, repeats included."""
-    return [number for _, number in ticket_refs(body)]
 
 
 def author_of(issue, number):
@@ -249,7 +232,7 @@ def format_line(name, result):
 
 def run_checks(title, body, branch, issue, config, change):
     """Run every check; return one line each."""
-    refs = ticket_refs(body)
+    refs = ticket_sections.ticket_refs(body)
     number = refs[0][1] if len(refs) == 1 else None
     results = [
         ("ticket-ref", ticket_ref_problems(refs, issue, config["project"]["owners"])),
@@ -370,7 +353,7 @@ def main(argv=None):
         title, body, branch = pull_request_fields(args)
         if args.ticket_number:
             require(body=body)
-            numbers = ticket_numbers(body)
+            numbers = ticket_sections.ticket_numbers(body)
             if len(numbers) != 1:
                 print(f"found {len(numbers)} ticket references", file=sys.stderr)
                 return 1
