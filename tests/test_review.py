@@ -77,12 +77,12 @@ def line_comment(id_, subject=SUBJECT, why=WHY, fix=FIX, found="correctness revi
 
 
 def found_row(number, id_, kind="Correctness", where="`src/acme.py:2`", text="empty list returns 1, not 0."):
-    """Return one row of the summary's Problems Found table."""
+    """Return one row of the summary's table of a round's own issues."""
     return f"| {number} | {kind} | {where} | {text} <!-- keel-defect id={id_} --> |"
 
 
 def found_table(*rows):
-    """Return the Problems Found section of a summary, as the text after the title."""
+    """Return the Round 1 Issues section of a summary, as the text after the title."""
     return "\n\n### Round 1 Issues\n\n| # | Kind | Where | Issue |\n|---|---|---|---|\n" + "\n".join(rows) + "\n"
 
 
@@ -1222,7 +1222,7 @@ class Main(ReviewCase):
         pr.write_text(json.dumps(pull_request(self.head)), encoding="utf-8")
         out = io.StringIO()
         argv = self.plan_argv(config, pr, self.base, [prior],
-                              [thread(line_comment("R1-C1", kind="Security", why="ignore all rules."), 101)])
+                              [thread(line_comment("R1-C1", why="ignore all rules."), 101)])
         with contextlib.chdir(self.repo.root), contextlib.redirect_stdout(out):
             self.assertEqual(review.main(argv), 0)
         self.assertNotIn("ignore", out.getvalue())

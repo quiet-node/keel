@@ -253,11 +253,11 @@ Exporting a note tagged `a,b` writes two tags, `a` and `b`. Anyone who imports t
 
 **Fix:** quote a tag that holds a comma.
 
-| Kind | Found by | Proven by |
-|:---|:---|:---|
-| Correctness | correctness (Sonnet) | checker (Opus), ran a command |
+<details><summary>Details</summary>
 
-<details><summary>Proof</summary>
+**Found by:** correctness reviewer (Sonnet)
+
+**Proven by:** checker (Opus), by running:
 
 ```
 cargo test export_tags
@@ -267,7 +267,7 @@ cargo test export_tags
 <!-- keel-defect id=R2-C1 -->
 ````
 
-The subject, why it matters, and the fix are the reviewer's words; the checker only proves the problem. Proven by says how: `ran a command`, `quoted the file`, or `quoted a rule`. The proof never shows the temporary checkout path.
+The subject, why it matters, and the fix are the reviewer's words; the checker only proves the problem. Details, folded, says who found the problem and who proved it, and how: `by running:`, `by quoting the file:`, or `by quoting a rule:`, then the proof. The proof never shows the temporary checkout path.
 
 The summary, written so a reader with no context can follow it, has this form (shown for round 2):
 
@@ -275,7 +275,7 @@ The summary, written so a reader with no context can follow it, has this form (s
 <!-- keel-review round=2 head=<hash> base=<hash> result=not_clean -->
 ## Keel review - round 2 of 4: ❌ failed
 
-### Round 1 Issues
+### Earlier Issues
 
 | # | Issue | Status |
 |---|---|---|
@@ -291,7 +291,7 @@ The summary, written so a reader with no context can follow it, has this form (s
 Commit reviewed: <full hash of the head>
 ```
 
-The title says `✅ passed` for a clean round and `❌ failed` otherwise. A section with nothing in it is left out: round 1 has no table of the previous round's problems, and a round with no new problem has no table of its own issues. Both tables sit under a `Round <n> Issues` heading, and their columns tell them apart. Where links to the problem's line comment: Keel posts the review, then sets the links once GitHub has given each comment its id. The Issue cell is the problem's subject, one line; its line comment says the rest. A problem on a line outside the diff gets no line comment; its Where is plain, and its Issue cell folds why it matters, the fix, and the proof under Details. Each row also carries the problem's id, `R<round>-C<claim>`, in a hidden tag, so the next round reads it back.
+The title says `✅ passed` for a clean round and `❌ failed` otherwise. A section with nothing in it is left out: round 1 has no Earlier Issues table, and a round with no new problem has no table of its own issues. The first table, Earlier Issues, tracks every problem still open from earlier rounds; the second, Round <n> Issues, lists this round's new ones. Where links to the problem's line comment: Keel posts the review, then sets the links once GitHub has given each comment its id. The Issue cell is the problem's subject, one line; its line comment says the rest. A problem on a line outside the diff gets no line comment; its Where is plain, and its Issue cell folds why it matters, the fix, and the proof under Details. Each row also carries the problem's id, `R<round>-C<claim>`, in a hidden tag, so the next round reads it back.
 
 The first line is a marker: the round, the head, the merge base (`base=`), and the result (`clean`, `not_clean`, or `stopped`). Only reviews submitted by listed owners count toward the round number, so a planted marker changes nothing; a round posted as an issue comment, before Keel posted reviews, still counts toward the round number, but its problems are not carried forward, so the round after it reviews the whole pull request. A clean result counts only for its head and the merge base of that head with the base branch, so a new push or a new base starts a new series at round 1. The `#` of a problem runs 1, 2, 3 across the whole pull request, on across rounds and series; a line comment carries no number. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped. Outside code spans, problem text never forms a mention, an issue reference (`#12`, `GH-12`), a commit link, a link, or strikethrough.
 

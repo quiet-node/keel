@@ -60,10 +60,10 @@ TAG_AT_END = re.compile(TAG + r"\Z")
 KIND = {"correctness": "Correctness", "security": "Security", "tests": "Test", RULES_SEAT: "Rule change"}
 SEAT_OF = {kind: seat for seat, kind in KIND.items()}
 KINDS = "|".join(KIND.values())
-HOW = {"command": "ran a command", "quote": "quoted the file", "rule": "quoted a rule"}
+HOW = {"command": "by running:", "quote": "by quoting the file:", "rule": "by quoting a rule:"}
 FIXED, STILL_OPEN = "\u2705 Fixed", "\u274c Still open"
 PASSED, FAILED = "\u2705 passed", "\u274c failed"
-ROUND_HEADING = re.compile(r"### (?:Round \d+ (?:Issues|problems)|Problems Found)")  # "problems": rounds posted before
+ROUND_HEADING = re.compile(r"### (?:Earlier Issues|Round \d+ (?:Issues|problems)|Problems Found)")  # "problems", "Problems Found": rounds posted before
 STATUS_HEADERS = ("| # | Issue | Status |", "| # | Problem | Status |")
 FOUND_HEADERS = ("| # | Kind | Where | Issue |", "| # | Kind | Where | Problem |")
 CELL = r"((?:\\\||[^|\n])*?)"  # one table cell: cell() puts a backslash before every pipe
@@ -74,8 +74,8 @@ FULL_TEXT = re.compile(  # a problem with no line comment, folded or, before the
     r"(.*?) (?:<details><summary>Details</summary>)?\*\*Why:\*\* .*? \*\*Fix:\*\* .*? \*\*Proof:\*\* (.*?)(?:</details>)?")
 LINE_COMMENT = re.compile(
     r"\*\*issue \(blocking\): [^\n]*\*\*\n\n[^\n]*\n\n\*\*Fix:\*\* [^\n]*\n\n"
-    rf"\| Kind \| Found by \| Proven by \|\n\|:---\|:---\|:---\|\n\| ({KINDS}) \| [^\n]* \|\n\n"
-    rf"<details><summary>Proof</summary>\n\n((?s:.*))\n</details>\n\n{TAG}"
+    r"<details><summary>Details</summary>\n\n\*\*Found by:\*\* [^\n]* reviewer \([^\n]*\)\n\n\*\*Proven by:\*\* [^\n]*\n\n"
+    rf"((?s:.*))\n</details>\n\n{TAG}"
 )
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 THREAD_MUTATION = "mutation($threadId: ID!) {{ {}(input: {{threadId: $threadId}}) {{ thread {{ isResolved }} }} }}"
@@ -451,7 +451,8 @@ def verdict_problem(item, claim):
         return "verdict must be proven or not_proven"
     proof = item.get("proof")
     kind = proof.get("kind") if isinstance(proof, dict) else None
-    fields = {"command": ("command",), "quote": ("source", "text"), "rule": ("source", "text")}.get(kind)
+    fields = {"command": ("command",), "quote": ("source", "text"), "rule": ("source", "text")}.get(kind) \
+        if isinstance(kind, str) else None
     if not fields or set(proof) != {"kind", *fields} or not all(text_ok(proof[field]) for field in fields):
         return "proven needs proof: a command, or a quote or rule with source and text"
     if not isinstance(item.get("owned"), bool) or not text_ok(item.get("text")):
@@ -659,10 +660,9 @@ def line_comment(item, claim, spot, seats):
     seat, (first, last) = claim["seat"], spot
     body = (f"**issue (blocking): {inline(claim['subject'])}**\n\n{inline(sentence(claim['why']))}\n\n"
             f"**Fix:** {inline(sentence(claim['fix']))}\n\n"
-            "| Kind | Found by | Proven by |\n|:---|:---|:---|\n"
-            f"| {KIND[seat]} | {seat.replace('_', '-')} ({models[seat]}) | "
-            f"checker ({models['verifier']}), {HOW[item['proof']['kind']]} |\n\n"
-            f"<details><summary>Proof</summary>\n\n{proof_block(item['proof'])}\n</details>\n\n"
+            f"<details><summary>Details</summary>\n\n**Found by:** {seat.replace('_', '-')} reviewer ({models[seat]})\n\n"
+            f"**Proven by:** checker ({models['verifier']}), {HOW[item['proof']['kind']]}\n\n"
+            f"{proof_block(item['proof'])}\n</details>\n\n"
             f"<!-- keel-defect id={item['id']} -->")
     comment = {"path": item["file"], "line": last, "side": "RIGHT", "body": body}
     if last > first:
@@ -718,7 +718,7 @@ def render(plan, result, proven, expected, threads):
         f"<!-- keel-review round={plan['round']} head={plan['head']} base={plan['merge_base']} result={result} -->",
         f"## Keel review - round {plan['round']} of {MAX_ROUND}: {PASSED if result == 'clean' else FAILED}",
         "",
-        *([f"### Round {plan['round'] - 1} Issues", "", STATUS_HEADERS[0], "|---|---|---|", *status, ""]
+        *(["### Earlier Issues", "", STATUS_HEADERS[0], "|---|---|---|", *status, ""]
           if status else []),
         *([f"### Round {plan['round']} Issues", "", *FOUND_HEADER, *found, ""] if found else []),
         f"Commit reviewed: {plan['head']}",
@@ -769,7 +769,7 @@ def rows(lines, pattern, number):
 
 
 def found_rows(marker):
-    """Return the rows of the Problems Found table of one counted round's review."""
+    """Return the rows of the table of a counted round's own new issues."""
     lines = [line.rstrip("\r") for line in marker["body"].split("\n")]
     return rows(section(lines, FOUND_HEADERS), FOUND_ROW, marker["round"])
 
@@ -783,11 +783,11 @@ def last_number(markers):
 def open_defects(series, threads, owners):
     """Return the problems still open after the last round of the series, oldest first, as plan.json holds them.
 
-    Walk the rounds in order: a problem the round's status table marks fixed is dropped; the round's Problems Found
-    rows are added, each with its number, kind, place, and text. Its proof comes from its line comment, or, with
-    none, from the row's own full text; a row whose line comment is gone has no proof. A line comment counts only
-    on the first comment of a thread, by an owner, on a counted round's review, in Keel's exact form, so a tag
-    written anywhere else is never a problem. A line comment with no row raises ReviewError(2). A round posted as an
+    Walk the rounds in order: a problem the round's Earlier Issues table marks fixed is dropped; the rows of the
+    round's own issues table are added, each with its number, kind, place, and text. Its proof comes from its line
+    comment, or, with none, from the row's own full text; a row whose line comment is gone has no proof. A line
+    comment counts only on the first comment of a thread, by an owner, on a counted round's review, in Keel's exact
+    form, so a tag written anywhere else is never a problem. A line comment with no row raises ReviewError(2). A round posted as an
     issue comment, before Keel posted reviews, counts toward the round number only.
     """
     owners = {owner.casefold() for owner in owners}
@@ -795,8 +795,8 @@ def open_defects(series, threads, owners):
     for thread in threads:
         found = LINE_COMMENT.fullmatch(thread["body"].replace("\r\n", "\n"))
         if found and thread["login"].casefold() in owners:
-            by_review.setdefault(thread["review"], {})[found[3]] = {
-                "proof": found[2], "comment": thread["comment"], "thread": thread["thread"]}
+            by_review.setdefault(thread["review"], {})[found[2]] = {
+                "proof": found[1], "comment": thread["comment"], "thread": thread["thread"]}
     still = {}
     for marker in (item for item in series if item["review"] is not None):
         lines = [line.rstrip("\r") for line in marker["body"].split("\n")]
