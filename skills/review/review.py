@@ -48,7 +48,8 @@ CLAIM = re.compile(
     r"### C\d+\n- Seat: [a-z_]+\n- Where: (?:`(?P<where>[^`\n]+:\d+)`|none)\n"
     r"- Claim: (?P<claim>[^\n]+)\n- Reproduce: (?P<reproduce>[^\n]+)"
 )
-DEFECT = re.compile(r"- (R\d+-C\d+)[ :].*")
+CLAIM_ID = re.compile(r"R\d+-C\d+")
+DEFECT = re.compile(rf"- ({CLAIM_ID.pattern})[ :].*")
 DEFECTS_HEADING = "Proven defects:"
 RESULT_TEXT = {"clean": "clean", "not_clean": "not clean", "stopped": "stopped, the owner decides"}
 
@@ -339,7 +340,9 @@ def check_verdicts(verdicts, expected):
     counts = Counter(item.get("id") if isinstance(item.get("id"), str) else "" for item in items)
     wrong = sorted(set(expected) ^ set(counts)) + sorted(id_ for id_, count in counts.items() if count > 1)
     if wrong:
-        raise ReviewError(1, f"verdicts.json: ids missing, extra, or repeated: {', '.join(map(repr, wrong[:20]))}")
+        named = [id_ for id_ in wrong if CLAIM_ID.fullmatch(id_)]
+        unnamed = f" and {len(wrong) - len(named)} malformed" if len(named) < len(wrong) else ""
+        raise ReviewError(1, f"verdicts.json: ids missing, extra, or repeated: {', '.join(named)}{unnamed}")
     for item in items:
         problem = verdict_problem(item, expected[item["id"]])
         if problem:
@@ -456,7 +459,8 @@ def main(argv=None):
     try:
         if args.command == "plan":
             config = keel_config.load_file(args.config)
-            shown = plan_round(config, read_json(args.pr, 2), args.login, args.base, args.repo, args.out, Path.cwd())
+            planned = plan_round(config, read_json(args.pr, 2), args.login, args.base, args.repo, args.out, Path.cwd())
+            shown = {key: planned[key] for key in ("done", "round", "scope", "head", "seats") if key in planned}
         elif args.command == "verify-prompt":
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
         else:
