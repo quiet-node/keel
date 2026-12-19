@@ -22,7 +22,7 @@ Example: for ticket #12 on `acme/notes`, the branch is `feat/12-export-csv`, the
 
 Runs one round of review on a pull request and posts it as one GitHub pull request review, with a comment on the line of each problem it proves. Independent reviewers read the change, a verifier proves or refutes every claim by running it or quoting the line it is about, and a script computes the result. A round never changes the branch. The rules are in "Review rules" below.
 
-Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change. If the review says `not clean` and has one comment on `src/export.rs` line 31, you commit a failing test, then the fix, and run `/keel:review 31` again for round 2.
+Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change. If the review says `❌ failed` and has one comment on `src/export.rs` line 31, you commit a failing test, then the fix, and run `/keel:review 31` again for round 2.
 
 ### `/keel:commit`
 
