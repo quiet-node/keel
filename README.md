@@ -1,10 +1,10 @@
 # Keel
 
-Keel is a Claude Code plugin that gives a repository one way to write tickets, check pull requests, review changes, and write commits. Agents and people follow the same format, so every change traces to one ticket, arrives on a named branch, carries a standard title, and passes the same review. Keel has four commands, one settings file (`.claude/keel.toml`), one reusable CI workflow, and this manual.
+Keel is a Claude Code plugin that gives a repository one way to write tickets, check pull requests, review changes, and write commits. Agents and people follow the same format, so every change traces to one ticket, arrives on a named branch, carries a standard title, and passes the same review. Keel has five commands, one settings file (`.claude/keel.toml`), one reusable CI workflow, and this manual.
 
 The examples use a project called `acme/notes` and its ticket #12, "export notes to CSV".
 
-## The four commands
+## The five commands
 
 ### `/keel:ticket`
 
@@ -29,6 +29,12 @@ Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change
 Commits the staged change with a Conventional Commits 1.0.0 title, a sign-off, and no body. The title type is the branch prefix, or on a branch listed in `branches.grandfathered` the type that fits the change, and a script checks the title before the commit. Keel never pushes, amends, rebases, or skips hooks.
 
 Example: on `feat/12-export-csv`, Keel commits `feat: export notes to CSV` with `git commit -s -m "feat: export notes to CSV"`. If the ticket type were `fix` while the branch starts with `feat`, Keel stops and names both.
+
+### `/keel:setup`
+
+Turns on the pull request check in the current repository through `gh`, so nobody visits a GitHub settings page by hand. Run it once, from the root of the project's checkout, as an admin of the repository. It prints one line per step (`PASS` when already set, `DONE` when set now), and running it again changes nothing already set. See Install for the steps.
+
+Example: in `acme/notes`, `/keel:setup` allows `pull_request_target` for the caller, opens a pull request that adds `.github/workflows/keel-pr-check.yml`, and asks once whether to merge it. On yes, it merges, requires the check `pr-check / check` on the default branch, and makes every merge wait until each review conversation, Keel's review threads included, is resolved.
 
 ## Install
 
@@ -56,11 +62,17 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
 
 3. Add `.claude/keel.toml` (see Settings).
 
-4. Copy the CI caller `skills/pr-check/keel-pr-check.yml` from the Keel repository to `.github/workflows/keel-pr-check.yml` in the project. Replace the zeros in its `uses:` line with `<keel-sha>`.
+4. After step 1 and step 3 are on the default branch, run `/keel:setup` from the root of the checkout, as an admin of the repository. It acts on the GitHub repository that the remote `origin` fetches from and pushes to, and refuses before changing anything when a fetch or push URL of `origin` (after `pushurl`, `insteadOf`, and `pushInsteadOf`) names another repository. It never touches organization or account settings, and it never changes your checkout. It runs these steps in order:
+   1. In a public repository, it allows `pull_request_target` for `.github/workflows/keel-pr-check.yml` only. Since 2 December 2026 GitHub blocks that event in public repositories by default, so without this the caller ends in `startup_failure` and the check never reports. A private or internal repository needs nothing. A policy that already allows exactly this counts, under any name; a policy named `Allow pull_request_target for Keel` that allows anything else stops `/keel:setup` until you check it.
+   2. It commits the CI caller `skills/pr-check/keel-pr-check.yml`, pinned at the `ref` of step 1, to the branch `chore/keel-setup`, pushes it, and opens a pull request. It asks you once whether to merge it, then squash merges it, only when the pull request targets the default branch and adds the caller and does nothing else, and deletes the branch `chore/keel-setup` on GitHub.
+   3. It makes the caller's job a required check on the default branch: a ruleset that requires `pr-check / check` (the caller's job `pr-check`, then the reusable workflow's job `check`) from GitHub Actions, and a `pull_request` rule with `required_review_thread_resolution: true` and `required_approving_review_count: 0`, so a pull request merges only once every review conversation, Keel's review threads included, is resolved; it requires no approving review ([REST API endpoints for rulesets](https://docs.github.com/en/rest/repos/rules)). This ruleset also blocks direct pushes to the default branch, for everyone, because every change must go through a pull request. An existing ruleset counts only when it holds both rules. A rule that requires the check from any source, or from another app, does not count, because a commit status of that name from any token would pass it: a weaker ruleset stays, and `/keel:setup` adds its own, or stops when the weaker ruleset is already named `Keel pull request check`.
 
-5. Make the caller's job a required check on the default branch (in the repository's ruleset or branch protection, require the check named `pr-check / check`: the caller's job `pr-check`, then the reusable workflow's job `check`).
+   The check is required only after the caller is on the default branch. `pull_request_target` runs the default branch's copy of the caller, so the pull request that adds the caller cannot report the check, and requiring it earlier would block that pull request forever. If a branch rule refuses the merge, for example a required review, `/keel:setup` prints the pull request to merge by hand: merge it, then run `/keel:setup` again to finish.
 
-6. In a public repository, allow `pull_request_target` for `.github/workflows/keel-pr-check.yml` only. Since 2 December 2026 GitHub blocks that event in public repositories by default, so without this step the caller ends in `startup_failure` and the required check never reports. In the UI: Settings, Actions, Policies, create a policy, set enforcement to active, scope it to the workflow path `.github/workflows/keel-pr-check.yml`, and allow the `pull_request_target` event. Through the API (a fine-grained token with the repository permission "Administration" set to write):
+Without `/keel:setup`, do the same by hand, in this order:
+
+1. Copy `skills/pr-check/keel-pr-check.yml` to `.github/workflows/keel-pr-check.yml`, replace the zeros in its `uses:` line with `<keel-sha>`, and merge it in its own pull request.
+2. In a public repository, allow `pull_request_target` for `.github/workflows/keel-pr-check.yml` only. In the UI: Settings, Actions, Policies, create a policy, set enforcement to active, scope it to the workflow path `.github/workflows/keel-pr-check.yml`, and allow the `pull_request_target` event. Through the API (a fine-grained token with the repository permission "Administration" set to write):
 
    ```bash
    gh api --method POST repos/<owner>/<repo>/actions/policies --input - <<'JSON'
@@ -73,16 +85,17 @@ Keel installs per project, pinned to one exact commit. `<keel-sha>` below is the
    JSON
    ```
 
-   This is safe because the called workflow runs no pull request code and holds a read-only token. A private or internal repository needs nothing. See [GitHub's changelog](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/), [Governing execution of GitHub Actions workflows](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution), and [REST API endpoints for Actions policies](https://docs.github.com/en/rest/actions/policies).
+   This is safe because the called workflow runs no pull request code and holds a read-only token. See [GitHub's changelog](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/), [Governing execution of GitHub Actions workflows](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution), and [REST API endpoints for Actions policies](https://docs.github.com/en/rest/actions/policies).
+3. Once the caller is on the default branch, add a ruleset on it that requires `pr-check / check` from GitHub Actions and requires conversation resolution before merging.
 
-The caller runs on `pull_request_target`, so GitHub uses the copy on the default branch and a pull request cannot edit its own check. Keel reads `.claude/keel.toml` from the base commit, never from the pull request, so the pull request that first adds `keel.toml` cannot pass the check. Merge `settings.json`, `keel.toml`, and the rules files first, then add the caller in a second pull request.
+The caller runs on `pull_request_target`, so GitHub uses the copy on the default branch and a pull request cannot edit its own check. Keel reads `.claude/keel.toml` from the base commit, never from the pull request, so the pull request that first adds `keel.toml` cannot pass the check. Merge `settings.json`, `keel.toml`, and the rules files first, then run `/keel:setup`, which adds the caller in a second pull request.
 
 ### Adopting Keel in a project
 
 CI reads `keel.toml` from the base commit, never from the pull request, so adopt Keel in two pull requests:
 
 1. Pull request 1: the `.claude/settings.json` pin of step 1, the `.claude/keel.toml` of step 3 with `branches.grandfathered` listing every branch open at adoption, and the project's rules files. It is a rules change (`paths.rules`); it merges before Keel's CI runs in the project, and it is reviewed by hand, since `/keel:review` reads `keel.toml` from the default branch.
-2. Pull request 2, after pull request 1 merges: copy the CI caller `keel-pr-check.yml` from `skills/pr-check` to `.github/workflows/`. Replace the zeros with `<keel-sha>`, make its job a required check on the default branch, and in a public repository allow `pull_request_target` for that workflow file (step 6 above).
+2. Pull request 2, after pull request 1 merges: run `/keel:setup`. It opens the pull request that adds the CI caller `keel-pr-check.yml` from `skills/pr-check`, merges it on your word, and then makes its job a required check on the default branch (Install, step 4).
 
 Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is one of Keel's fixed types (`feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `chore`), such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
 
