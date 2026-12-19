@@ -2,13 +2,15 @@
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
 ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, names_of, landings, rules_among, ChangeError,
-CheckoutError).
+diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, landing_index, names_of, landings, rules_among,
+ChangeError, CheckoutError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
-library only. Python 3.13 or later (PurePosixPath.full_match) and git 2.40 or
+library only. Python 3.13 or later (glob.translate) and git 2.40 or
 later (--attr-source).
 """
 
+import functools
+import glob
 import json
 import re
 import subprocess
@@ -190,14 +192,39 @@ def matches(path, patterns):
     A pattern ending in / names a folder and everything below it. A path matches when its folded
     form matches the folded glob, so every spelling a checkout that ignores case reads as one file
     matches, or when it matches the glob as written ignoring case, since fold turns a letter such as
-    ß or İ into two, which a glob's ? or [ß] no longer matches once. O(G x len(path)) time for G
-    globs.
+    ß or İ into two, which a glob's ? or [ß] no longer matches once. The globs are compiled once per
+    list, so each later call costs one fold of the path and two regex matches. O(G x len(path))
+    time for G globs.
     """
     if isinstance(patterns, str):
         raise TypeError("patterns must be a list of globs, not one string")
-    posix, folded = PurePosixPath(path), PurePosixPath(fold(path))
-    globs = (pattern + "**" if pattern.endswith("/") else pattern for pattern in patterns)
-    return any(folded.full_match(fold(glob)) or posix.full_match(glob, case_sensitive=False) for glob in globs)
+    folded, plain = compile_globs(tuple(patterns))
+    return bool(folded.match(posix_text(fold(path))) or plain.match(posix_text(path)))
+
+
+@functools.lru_cache(maxsize=16)
+def compile_globs(patterns):
+    """Return (folded, plain) regexes, each matching a path any glob of the tuple patterns matches.
+
+    Each glob is read as PurePosixPath.full_match reads it, through glob.translate with hidden files
+    and ** across folders: folded matches folded paths against the folded globs, and plain matches
+    paths ignoring case against the globs as written. Cached, as a run matches many names against
+    a few glob lists. O(G x len(glob)) time for G globs.
+    """
+    globs = [pattern + "**" if pattern.endswith("/") else pattern for pattern in patterns]
+
+    def regex(texts, flags):
+        """Return one regex matching any of the globs texts; never matching when there are none."""
+        parts = [glob.translate(posix_text(text), recursive=True, include_hidden=True, seps="/") for text in texts]
+        return re.compile("|".join(parts) or "(?!)", flags)
+
+    return regex([fold(text) for text in globs], re.NOFLAG), regex(globs, re.IGNORECASE)
+
+
+def posix_text(name):
+    """Return name as PurePosixPath.full_match reads a path or a glob: normalized, and "" for "."."""
+    text = str(PurePosixPath(name))
+    return "" if text == "." else text
 
 
 class ChangeError(Exception):
@@ -396,38 +423,50 @@ def fold_links(links):
     return folded
 
 
-def names_of(path, landings):
+def landing_index(landings):
+    """Return landings ([(link path, where it lands)]) as a tree of folded segments, built once per tree.
+
+    Each node is {folded segment: child node}, and its None key lists the links that land on the
+    node's folder; the root is the landing "", which covers every path. So names_of finds the links
+    whose landing lies above a name by walking the name's segments once, instead of testing every
+    link for every name. Segments are compared, not string prefixes, because fold may change a
+    name's length (straße folds to strasse), so the walk's depth is where the rest of the name
+    starts. O(total length of the landings) time and space.
+    """
+    root = {}
+    for link, landing in landings:
+        node = root
+        for part in landing.split("/") if landing else ():
+            node = node.setdefault(fold(part), {})
+        node.setdefault(None, []).append(link)
+    return root
+
+
+def names_of(path, index):
     """Return every name that reads path through the links of one tree, path included.
 
-    landings is [(link path, where it lands)]. A name below a link's landing is also read below the
-    link: the alias is the link followed by the name's segments below the landing, counted by
-    segment since fold may change a name's length. Raise ChangeError past MAX_NAMES names, as a
-    link to its own folder gives endless names. O(MAX_NAMES x L x len(path)) time for L links.
+    index is the landing_index of the tree's landings. A name below a link's landing is also read
+    below the link: the alias is the link followed by the name's segments below the landing. Raise
+    ChangeError past MAX_NAMES names, as a link to its own folder gives endless names.
+    O((MAX_NAMES + A) x len(path)) time for A (name, link) pairs whose landing lies above the name,
+    at most MAX_NAMES x L for L links.
     """
     names, todo = {path}, [path]
     while todo:
         name = todo.pop()
-        for link, landing in landings:
-            if is_under(name, landing):
-                depth = len(landing.split("/")) if landing else 0
-                alias = "/".join([link, *name.split("/")[depth:]])
+        parts = name.split("/")
+        node, depth = index, 0
+        while node is not None:
+            for link in node.get(None, ()):
+                alias = "/".join([link, *parts[depth:]])
                 if alias not in names:
                     if len(names) == MAX_NAMES:
                         raise ChangeError(f"more than {MAX_NAMES} names read {path} through symbolic links, as a link to its own folder gives")
                     names.add(alias)
                     todo.append(alias)
+            node = node.get(fold(parts[depth])) if depth < len(parts) else None
+            depth += 1
     return names
-
-
-def is_under(path, target):
-    """Tell whether path is target or lies below it, comparing segment by segment through fold.
-
-    "" covers every path. Segments are compared, not string prefixes, because fold may change a
-    name's length (straße folds to strasse), so a caller can count the landing's segments to find
-    the rest of the name.
-    """
-    under = [fold(part) for part in target.split("/")] if target else []
-    return [fold(part) for part in path.split("/")[: len(under)]] == under
 
 
 def rules_globs(config):
@@ -461,17 +500,21 @@ def rules_among(records, config, link_sets=()):
 
     A path is a rules path when either side of its record is a symbolic link or a submodule, or
     when any name that reads it matches rules_globs(config), compared through fold. The names are the path
-    itself and, for each [(link path, where it lands)] of link_sets, every name names_of gives.
-    Raise ChangeError when names_of does. O(P x S x MAX_NAMES x (G + L) x len(path)) time for P
-    records, S link sets, G globs, and L links, O(P + MAX_NAMES) space.
+    itself and, for each [(link path, where it lands)] of link_sets, every name names_of gives;
+    each link set is indexed once, and a name the sets share is matched once. Raise ChangeError
+    when names_of does. O(S x L x len(path)) time to index S link sets of L links, then for P
+    records O(P x S x (MAX_NAMES + A) x len(path)) to find names (A as names_of gives) and
+    O(P x S x MAX_NAMES x G x len(path)) to match them against G globs; O(S x L x len(path) + P +
+    S x MAX_NAMES) space.
     """
     globs = rules_globs(config)
+    indexes = [landing_index(links) for links in link_sets if links]
 
     def is_rules(record):
         """Tell whether record's path is a rules path."""
         if record.old_mode in LINK_MODES or record.new_mode in LINK_MODES or matches(record.path, globs):
             return True
-        return any(matches(name, globs) for links in link_sets if links for name in names_of(record.path, links))
+        return any(matches(name, globs) for name in set().union(*(names_of(record.path, index) for index in indexes)))
 
     return [record.path for record in records if is_rules(record)]
 

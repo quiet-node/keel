@@ -3,7 +3,8 @@
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "shared"))
@@ -94,6 +95,16 @@ class Matches(unittest.TestCase):
         self.assertTrue(keel_config.matches("\u0130.md", ["?.md"]))
         self.assertFalse(keel_config.matches("ab.md", ["?.md"]))
 
+    def test_compiled_globs_match_as_full_match_does(self):
+        globs = ["CLAUDE.md", "docs/**", "docs/", "src/**/tests.rs", "*.md", "docs/*.md", ".github/**", "a/?/b", "[ab].md", "[!a].md", "**", "**/x.md", "./a.md", "docs//x.md", "stra\u00dfe/"]
+        paths = ["CLAUDE.md", "claude.md", "docs/a.md", "docs", "docs/x/y.md", "src/tests.rs", "src/a/b/tests.rs", ".github/ci.yml", "a/b/b", "b.md", "x.md", "q/x.md", "a.md", "Docs/X.md", "STRASSE/a", ""]
+        for pattern in globs:
+            written = pattern + "**" if pattern.endswith("/") else pattern
+            for path in paths:
+                with self.subTest(pattern=pattern, path=path):
+                    expected = PurePosixPath(keel_config.fold(path)).full_match(keel_config.fold(written)) or PurePosixPath(path).full_match(written, case_sensitive=False)
+                    self.assertEqual(keel_config.matches(path, [pattern]), expected)
+
 
 def record(path, old="100644", new="100644"):
     """Return a raw diff record for path with these modes."""
@@ -126,11 +137,21 @@ class RulesAmong(unittest.TestCase):
 
     def test_alias_below_a_landing_whose_folded_length_differs_keeps_its_folders(self):
         landing = [("docs/rules", "STRASSE")]
-        self.assertEqual(keel_config.names_of("stra\u00dfe/x", landing), {"stra\u00dfe/x", "docs/rules/x"})
-        self.assertEqual(keel_config.names_of("STRASSE", landing), {"STRASSE", "docs/rules"})
-        self.assertEqual(keel_config.names_of("strassex/y", landing), {"strassex/y"})
+        index = keel_config.landing_index(landing)
+        self.assertEqual(keel_config.names_of("stra\u00dfe/x", index), {"stra\u00dfe/x", "docs/rules/x"})
+        self.assertEqual(keel_config.names_of("STRASSE", index), {"STRASSE", "docs/rules"})
+        self.assertEqual(keel_config.names_of("strassex/y", index), {"strassex/y"})
         records = [record("stra\u00dfe/x"), record("src/a.rs")]
         self.assertEqual(keel_config.rules_among(records, {"paths": {"rules": ["docs/rules/"]}}, [landing]), ["stra\u00dfe/x"])
+
+    def test_work_grows_with_the_names_read_not_with_every_link_per_name(self):
+        links, files = 100, 100
+        landing = [(f"link{i}", "docs") for i in range(links)]
+        records = [record(f"docs/f{i}") for i in range(files)]
+        globs = {"paths": {"rules": [f"g{i}/**" for i in range(30)]}}
+        with mock.patch.object(keel_config, "fold", wraps=keel_config.fold) as fold:
+            self.assertEqual(keel_config.rules_among(records, globs, [landing] * 3), [])
+        self.assertLess(fold.call_count, 8 * files * (links + 1))
 
     def test_a_config_without_paths_still_has_the_fixed_rules(self):
         self.assertEqual(keel_config.rules_among([record(".claude/keel.toml")], {}), [".claude/keel.toml"])
