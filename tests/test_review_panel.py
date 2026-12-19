@@ -27,7 +27,7 @@ HEAD_C = "c" * 40
 def config(**overrides):
     """Return a config with every review model set, updated by overrides."""
     base = {
-        "project": {"repo": "acme/app", "default_branch": "main", "owners": ["owner"]},
+        "project": {"owners": ["owner"]},
         "paths": {
             "harness": [".github/**", "CLAUDE.md"],
             "tests": ["tests/**"],
@@ -132,7 +132,7 @@ class ClassTest(PanelTest):
 
 class SeatsTest(PanelTest):
     def test_docs(self):
-        self.assertEqual(seats(plan(["README.md"])), ["verifier"])
+        self.assertEqual(seats(plan(["README.md"])), ["correctness", "verifier"])
 
     def test_code(self):
         self.assertEqual(
@@ -344,8 +344,6 @@ class MainTest(PanelTest):
 version = 1
 
 [project]
-repo = "acme/app"
-default_branch = "main"
 owners = ["owner"]
 
 [paths]
@@ -387,7 +385,7 @@ tests_and_simplicity = "sonnet"
     def test_prints_the_plan(self):
         code, out, err = self.run_main(self.TOML, ["README.md", ""])
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(seats(json.loads(out)), ["verifier"])
+        self.assertEqual(seats(json.loads(out)), ["correctness", "verifier"])
 
     def test_reads_the_ticket(self):
         code, out, err = self.run_main(self.TOML, ["src/a.rs"], ticket="## Test first\n\nYes.\n")

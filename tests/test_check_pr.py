@@ -30,8 +30,6 @@ CONFIG_TOML = """\
 version = 1
 
 [project]
-repo = "quiet-node/keel"
-default_branch = "main"
 owners = ["quiet-node"]
 
 [commits]
@@ -69,11 +67,11 @@ def ticket(number=184, author="quiet-node", labels=(), body=""):
     return {"number": number, "user": {"login": author}, "labels": [{"name": n} for n in labels], "body": body}
 
 
-def diff(added=None, paths=None, repo_dir="."):
+def diff(added=None, paths=None):
     """Return what a pull request changes, as read_diff would read it."""
     added = added or {}
     return check_pr.Diff(
-        repo_dir=str(repo_dir), base="BASE", head="HEAD", added=added,
+        added=added,
         paths=list(added if paths is None else paths),
     )
 
@@ -554,7 +552,7 @@ class SizeTest(TempDirCase):
 class HarnessTest(TempDirCase):
     def harness(self, paths, config=FULL):
         """Return the harness-alone line for a pull request that changes these paths."""
-        result = lines(config=config, change=diff(paths=paths, repo_dir=self.tmp))
+        result = lines(config=config, change=diff(paths=paths))
         return [line for line in result if "harness-alone" in line][0]
 
     def test_mixed_paths_fail_naming_both_groups(self):
@@ -582,7 +580,7 @@ class HarnessTest(TempDirCase):
         self.assertEqual(self.harness([".claude/keel.toml", "README.md"], CONFIG)[:4], "FAIL")
 
     def test_control_characters_in_a_path_are_escaped(self):
-        result = lines(config=FULL, change=diff(paths=[".github/a\nb.yml", "src/x\r.rs"], repo_dir=self.tmp))
+        result = lines(config=FULL, change=diff(paths=[".github/a\nb.yml", "src/x\r.rs"]))
         self.assertIn(
             "FAIL harness-alone: changed harness paths [.github/a\\u000ab.yml] together with other paths [src/x\\u000d.rs]",
             result,
@@ -591,19 +589,19 @@ class HarnessTest(TempDirCase):
             self.assertEqual(line.splitlines(), [line])
 
     def test_config_file_named_by_config_path_is_the_harness_path(self):
-        change = diff(paths=["conf/keel.toml", "README.md"], repo_dir=self.tmp)
+        change = diff(paths=["conf/keel.toml", "README.md"])
         result = lines(config=CONFIG, change=change, config_path="conf/keel.toml")
         self.assertIn(
             "FAIL harness-alone: changed harness paths [conf/keel.toml] together with other paths [README.md]", result
         )
 
     def test_config_path_is_compared_normalized(self):
-        change = diff(paths=["conf/keel.toml", "README.md"], repo_dir=self.tmp)
+        change = diff(paths=["conf/keel.toml", "README.md"])
         result = lines(config=CONFIG, change=change, config_path="./conf//keel.toml")
         self.assertTrue(any(line.startswith("FAIL harness-alone") for line in result), result)
 
     def test_default_config_file_is_not_harness_when_config_path_differs(self):
-        change = diff(paths=[".claude/keel.toml", "README.md"], repo_dir=self.tmp)
+        change = diff(paths=[".claude/keel.toml", "README.md"])
         result = lines(config=CONFIG, change=change, config_path="conf/keel.toml")
         self.assertIn("PASS harness-alone", result)
 

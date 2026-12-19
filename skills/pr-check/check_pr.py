@@ -62,9 +62,6 @@ class Skip:
 class Diff:
     """What a pull request changes between base and head."""
 
-    repo_dir: str
-    base: str
-    head: str
     added: dict
     paths: list
 
@@ -293,7 +290,7 @@ def read_diff(repo_dir, base, head):
     options = ["--no-renames", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
     added = parse_numstat(git_output(repo_dir, "diff", *options, "--numstat", "-z", span))
     names = git_output(repo_dir, "diff", *options, "--name-only", "-z", span)
-    return Diff(repo_dir, base, head, added, [path for path in names.split("\0") if path])
+    return Diff(added, [path for path in names.split("\0") if path])
 
 
 def parse_args(argv):
