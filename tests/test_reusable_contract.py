@@ -31,16 +31,11 @@ class ContractTest(unittest.TestCase):
             with self.subTest(workflow=name):
                 self.assertEqual(wt.child_keys(wt.top_block(text, "on"), 2), ["workflow_call"])
 
-    def test_config_path_input_is_optional_and_defaults_to_keel_toml(self):
+    def test_takes_no_inputs_so_a_caller_cannot_move_the_config(self):
         for name, text in self.workflows():
             with self.subTest(workflow=name):
-                on = wt.top_block(text, "on")
-                inputs = wt.block_under(wt.block_under(on, "workflow_call:"), "inputs:")
-                self.assertIn("config_path", wt.child_keys(inputs, 6))
-                config_path = wt.mapping(wt.block_under(inputs, "config_path:"))
-                self.assertEqual(config_path["required"], "false")
-                self.assertEqual(config_path["type"], "string")
-                self.assertEqual(config_path["default"], ".claude/keel.toml")
+                nested = wt.block_under(wt.top_block(text, "on"), "workflow_call:")
+                self.assertEqual([line for line in nested if line.strip()], [])
 
     def test_checks_out_keel_at_the_workflow_commit_never_a_branch(self):
         for name, text in self.workflows():

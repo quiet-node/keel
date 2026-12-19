@@ -16,14 +16,14 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. The l
 2. **Write the inputs.** Write these to `<tmp>`. The lead never reads the diff, the pull request body, or a comment beyond what a step names: only the agents read the change.
    - the diff: `git diff --output=<tmp>/diff.patch <base>...<head>`.
    - the changed paths, NUL-separated, so no path name is quoted or split: `git -c core.quotePath=false diff -z --no-renames --name-only --output=<tmp>/paths.txt <base>...<head>`.
-   - the ticket body: `gh issue view <t> --repo <repo> --json body --jq .body > <tmp>/ticket.md`. Call this file `<ticket file>`.
+   - the ticket body: `gh issue view <t> --repo <repo> --json body --jq .body > <tmp>/ticket.md`.
    - the prior comments: `gh pr view <n> --repo <repo> --json comments > <tmp>/comments.json`.
-   Decide the security input from the ticket's Test first section: `yes` when it marks the change security-sensitive, `no` when it plainly says the change is not, and `unknown` otherwise. When unsure, `unknown`.
+   Decide the security input from the ticket: `yes` when it marks the change security-sensitive, `no` when it plainly says the change is not, and `unknown` otherwise. When unsure, `unknown`.
 
 3. **Plan the round.** Run this.
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review_panel.py" --config <tmp>/keel.toml --paths-file <tmp>/paths.txt --ticket-file <ticket file> --security <yes|no|unknown> --comments-file <tmp>/comments.json
+   python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review_panel.py" --config <tmp>/keel.toml --paths-file <tmp>/paths.txt --security <yes|no|unknown> --comments-file <tmp>/comments.json
    ```
 
    Exit 0 prints the plan as JSON: `round`, `scope`, `since` from round 2 on, `classes`, `seats`, and `security_review` when planned. Exit 2: show the message to the owner and stop.

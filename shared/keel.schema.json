@@ -16,7 +16,7 @@
         "owners": { "$ref": "#/$defs/names", "minItems": 1, "description": "Logins whose issues count as tickets." }
       }
     },
-    "records": { "$ref": "#/$defs/paths", "description": "Records the ticket checker and reviewers read." },
+    "records": { "$ref": "#/$defs/paths", "description": "Records the reviewers read." },
     "invariants": {
       "type": "array",
       "items": {
@@ -27,28 +27,6 @@
           "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
           "text": { "type": "string", "minLength": 1 },
           "release_blocking": { "type": "boolean", "description": "Left out while the owner has not decided." }
-        }
-      }
-    },
-    "tickets": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["types"],
-      "properties": {
-        "types": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["feature", "bug", "docs", "tidy-up", "rules", "test", "perf"],
-          "description": "Each ticket type and the commit type it maps to.",
-          "properties": {
-            "feature": { "type": "string", "minLength": 1 },
-            "bug": { "type": "string", "minLength": 1 },
-            "docs": { "type": "string", "minLength": 1 },
-            "tidy-up": { "type": "string", "minLength": 1 },
-            "rules": { "type": "string", "minLength": 1 },
-            "test": { "type": "string", "minLength": 1 },
-            "perf": { "type": "string", "minLength": 1 }
-          }
         }
       }
     },
@@ -63,9 +41,7 @@
     "commits": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["types"],
       "properties": {
-        "types": { "$ref": "#/$defs/names", "minItems": 1 },
         "scopes": { "$ref": "#/$defs/names", "description": "An empty list means no scope is used." }
       }
     },
@@ -96,7 +72,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "harness": { "$ref": "#/$defs/paths" },
+        "rules": { "$ref": "#/$defs/paths", "description": "Rules paths: a pull request that changes one changes nothing else. .claude/keel.toml, .gitmodules, every symbolic link, and every submodule always count, and so does a file read under a rules path through symbolic links: a link on the file or on any folder above it, followed through every further link. Matched ignoring case." },
         "tests": { "$ref": "#/$defs/paths" },
         "docs": { "$ref": "#/$defs/paths" },
         "test_first": { "$ref": "#/$defs/pathGroups" },

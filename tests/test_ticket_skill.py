@@ -34,7 +34,7 @@ class SkillTest(unittest.TestCase):
         fields, _ = split(SKILL)
         self.assertEqual(
             fields["allowed-tools"],
-            "Bash(python3 *check_ticket.py* *), Bash(diff -u *), Bash(gh issue create *), Read, Write, Agent",
+            "Bash(python3 *check_ticket.py* *), Bash(gh issue create *), Read, Write, Agent",
         )
 
     def test_at_most_three_passes(self):
@@ -44,11 +44,29 @@ class SkillTest(unittest.TestCase):
         self.assertIn("When the third pass still answers `REWRITE`, start no fourth pass", step4)
         self.assertIn("files it as is or asks for a rewrite", step4)
 
-    def test_recheck_passes_previous_answer_and_diff(self):
+    def test_no_config_and_no_recheck_protocol(self):
+        fields, body = split(SKILL)
+        for needle in ("--config", "keel.toml", "diff -u", "OWNER", "previous answer"):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, body + fields["allowed-tools"])
+
+    def test_checker_gets_the_body_and_the_section_table_paths_only(self):
         _, body = split(SKILL)
         step3 = re.search(r"^3\. .*?(?=^4\. )", body, re.S | re.M).group(0)
-        self.assertIn("diff -u", step3)
-        self.assertIn("the checker's previous answer", step3)
+        self.assertIn("subagent_type: Explore", step3)
+        self.assertIn(
+            "followed by the path BODY and the path `${CLAUDE_PLUGIN_ROOT}/shared/ticket_sections.py`, and nothing else",
+            step3,
+        )
+        self.assertIn("You are given two paths", (SKILL.parent / "checker.md").read_text(encoding="utf-8"))
+        self.assertNotIn("CLAUDE_PROJECT_DIR", step3)
+
+    def test_exit_2_names_every_cause(self):
+        _, body = split(SKILL)
+        step2 = re.search(r"^2\. .*?(?=^3\. )", body, re.S | re.M).group(0)
+        for cause in ("usage error", "could not be read", "longer than 65536 characters"):
+            with self.subTest(cause=cause):
+                self.assertIn(cause, step2)
 
     def test_filing_waits_for_the_owner(self):
         _, body = split(SKILL)

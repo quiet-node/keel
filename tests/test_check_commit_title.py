@@ -14,16 +14,14 @@ sys.path.insert(0, str(SHARED))
 import check_commit_title  # noqa: E402
 import keel_config  # noqa: E402
 
-TYPES = ["feat", "fix", "docs", "refactor", "chore", "test", "perf"]
 
-
-def write_config(root, types=TYPES, scopes=()):
+def write_config(root, scopes=()):
     claude = Path(root) / ".claude"
     claude.mkdir(exist_ok=True)
     listing = lambda items: ", ".join(f'"{item}"' for item in items)
     (claude / "keel.toml").write_text(
         'version = 1\n[project]\nowners = ["acme"]\n'
-        f"[commits]\ntypes = [{listing(types)}]\nscopes = [{listing(scopes)}]\n"
+        f"[commits]\nscopes = [{listing(scopes)}]\n"
     )
 
 
@@ -61,7 +59,7 @@ class TitleTest(CliCase):
     def test_rejects_unknown_type(self):
         self.assert_fails(
             self.title("wip: stuff"),
-            "title error: type 'wip' is not allowed; allowed types: feat, fix, docs, refactor, chore, test, perf",
+            "title error: type 'wip' is not allowed; allowed types: feat, fix, docs, refactor, test, perf, chore",
         )
 
     def test_scope_rejected_when_none_configured(self):
@@ -127,8 +125,8 @@ class TitleTest(CliCase):
 
     def test_function_returns_error_list(self):
         check = check_commit_title.check_title
-        self.assertEqual(check("feat: x", TYPES, [], False), [])
-        errors = check("wip: x", TYPES, [], False)
+        self.assertEqual(check("feat: x", [], False), [])
+        errors = check("wip: x", [], False)
         self.assertIsInstance(errors, list)
         self.assertEqual(len(errors), 1)
         self.assertTrue(errors[0].startswith("title error: "))
@@ -141,14 +139,53 @@ class TitleTest(CliCase):
         self.assertEqual(code, 2)
         self.assertIn(str(caught.exception), err)
 
+    def test_unreadable_message_file_exits_2_with_one_error_line(self):
+        missing = str(Path(self.root) / "missing")
+        for path in (missing, self.root):
+            with self.subTest(path=path):
+                code, out, err = self.run_cli("--message-file", path)
+                self.assertEqual((code, out), (2, ""))
+                self.assertEqual(len(err.splitlines()), 1)
+                self.assertTrue(err.startswith(f"error: {path}: "), err)
 
-    def test_missing_commits_table_exits_2(self):
+
+    def test_every_type_is_accepted(self):
+        for kind in check_commit_title.TYPES:
+            with self.subTest(type=kind):
+                self.assertEqual(self.title(f"{kind}: x")[0], 0)
+
+    def test_old_ticket_type_names_are_rejected(self):
+        for kind in ("feature", "bug", "tidy-up", "rules"):
+            with self.subTest(type=kind):
+                self.assert_fails(self.title(f"{kind}: x"), f"type '{kind}' is not allowed")
+
+    def test_types_are_the_seven_in_order(self):
+        self.assertEqual(
+            check_commit_title.TYPES, ("feat", "fix", "docs", "refactor", "test", "perf", "chore")
+        )
+
+    def test_missing_commits_table_is_not_an_error(self):
         (Path(self.root) / ".claude" / "keel.toml").write_text(
             'version = 1\n[project]\nowners = ["acme"]\n'
         )
+        self.assertEqual(self.title("feat: x")[0], 0)
+        self.assert_fails(self.title("feat(core): x"), "no scopes are configured")
+
+    def test_commits_types_key_is_rejected_as_unknown(self):
+        (Path(self.root) / ".claude" / "keel.toml").write_text(
+            'version = 1\n[project]\nowners = ["acme"]\n[commits]\ntypes = ["feat"]\n'
+        )
         code, _, err = self.title("feat: x")
         self.assertEqual(code, 2)
-        self.assertIn("commits", err)
+        self.assertIn("commits.types", err)
+
+    def test_tickets_table_is_rejected_as_unknown(self):
+        (Path(self.root) / ".claude" / "keel.toml").write_text(
+            'version = 1\n[project]\nowners = ["acme"]\n[tickets.types]\nfeature = "feat"\n'
+        )
+        code, _, err = self.title("feat: x")
+        self.assertEqual(code, 2)
+        self.assertIn("tickets", err)
 
 
 class MessageTest(CliCase):

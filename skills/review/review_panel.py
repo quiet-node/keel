@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan one round of Keel review for a pull request.
 
-Reads the project's keel.toml, the changed paths, the ticket, and the prior
+Reads the project's keel.toml, the changed paths, and the prior
 round comments, and prints the plan as JSON: the round and its scope, the
 classes, and for each seat its prompt, model, and inputs.
 
@@ -48,7 +48,7 @@ SECURITY_MODEL = "opus"
 REVIEWER_INPUTS = ["diff", "ticket", "records", "single_source_rules"]
 VERIFIER_INPUTS = ["diff", "ticket", "records", "single_source_rules", "invariants", "claims"]
 
-# The project's Keel config is a harness path whatever paths.harness lists.
+# The project's Keel config is a harness path whatever paths.rules lists.
 ALWAYS_HARNESS = [".claude/keel.toml"]
 
 MARKER = re.compile(r"<!-- keel-review-round: (\d+) head: ([0-9a-f]{40}) -->")
@@ -83,30 +83,21 @@ def matches(path, globs):
     return keel_config.matches(path, globs)
 
 
-def test_first_section(body):
-    """Return the ticket's Test first text or None, through the parser of #7."""
-    import ticket_sections
-
-    return ticket_sections.parse(body).get("test first")
-
-
 def flatten(groups):
     """Return every glob of a table of named glob lists."""
     return [glob for globs in groups.values() for glob in globs]
 
 
-def classes_of(config, paths, ticket):
-    """Return the classes of a change from its paths and its ticket.
+def classes_of(config, paths):
+    """Return the classes of a change from its paths.
 
     Each path takes the class of the first list that names it: harness (rules,
     always including .claude/keel.toml), then tests (code), then docs; any
-    other path is code. A path under
-    paths.test_first, or a ticket whose Test first section starts with Yes,
-    adds test-first.
+    other path is code. A path under paths.test_first adds test-first.
     """
     globs = config.get("paths", {})
     ordered = (
-        (ALWAYS_HARNESS + globs.get("harness", []), "rules"),
+        (ALWAYS_HARNESS + globs.get("rules", []), "rules"),
         (globs.get("tests", []), "code"),
         (globs.get("docs", []), "docs"),
     )
@@ -115,9 +106,6 @@ def classes_of(config, paths, ticket):
         found.add(next((name for listed, name in ordered if matches(path, listed)), "code"))
     test_first_globs = flatten(globs.get("test_first", {}))
     if any(matches(path, test_first_globs) for path in paths):
-        found.add("test-first")
-    text = test_first_section(ticket) if ticket else None
-    if text and re.match(r"yes\b", text.strip(), re.I):
         found.add("test-first")
     return found
 
@@ -173,7 +161,7 @@ def round_of(comments, owners):
     return len(heads) + 1, heads[-1] if heads else None
 
 
-def build_plan(config, paths, ticket, security, comments):
+def build_plan(config, paths, security, comments):
     """Return the plan of one review round as a JSON-ready dict."""
     paths = [path for path in paths if path]
     if not paths:
@@ -182,7 +170,7 @@ def build_plan(config, paths, ticket, security, comments):
         raise PanelError(2, f"security: expected 'yes', 'no', or 'unknown', got {security!r}")
     review = config.get("review", {})
     number, since = round_of(comments, config.get("project", {}).get("owners", []))
-    classes = classes_of(config, paths, ticket)
+    classes = classes_of(config, paths)
     risky = any(matches(path, flatten(config.get("paths", {}).get("risky", {}))) for path in paths)
     names = set().union(*(SEATS[name] for name in classes))
     conditions = {"correctness": "harness_or_test_first" if classes & {"rules", "test-first"} else None}
@@ -241,7 +229,6 @@ def main(argv=None):
     parser.add_argument(
         "--paths-file", required=True, help="changed paths, NUL-separated, as `git diff -z --no-renames --name-only` prints them"
     )
-    parser.add_argument("--ticket-file", help="the ticket body, as Markdown")
     parser.add_argument(
         "--security",
         choices=SECURITY_INPUTS,
@@ -255,14 +242,13 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         paths = read_paths(args.paths_file)
-        ticket = read_text(args.ticket_file) if args.ticket_file else None
         comments = []
         if args.comments_file:
             try:
                 comments = json.loads(read_text(args.comments_file))["comments"]
             except (ValueError, KeyError, TypeError) as error:
                 raise PanelError(2, f"{args.comments_file}: expected {{\"comments\": [...]}}") from error
-        plan = build_plan(config, paths, ticket, args.security, comments)
+        plan = build_plan(config, paths, args.security, comments)
     except PanelError as error:
         print(error, file=sys.stderr)
         return error.code
