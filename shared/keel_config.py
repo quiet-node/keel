@@ -159,12 +159,14 @@ def load(project_dir):
 
 
 def fold(name):
-    """Return name in the one form Keel compares names in: Unicode NFC, then casefolded.
+    """Return name in the one form Keel compares names in: Unicode NFC, casefolded, then NFC again.
 
     A checkout on macOS or Windows reads CLAUDE.md and claude.md as one file, and macOS also reads
-    straße and STRASSE, or an accent written as one character or as two, as one file.
+    straße and STRASSE, or an accent written as one character or as two, as one file. The second
+    NFC joins spellings that casefold leaves in different forms, such as U+0390 and U+0399 U+0308
+    U+0301.
     """
-    return unicodedata.normalize("NFC", name).casefold()
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
 def matches(path, patterns):

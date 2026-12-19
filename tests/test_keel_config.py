@@ -77,6 +77,7 @@ class Matches(unittest.TestCase):
         self.assertTrue(keel_config.matches("straße.md", ["STRASSE.md"]))
         self.assertTrue(keel_config.matches("re\u0300gles.md", ["r\u00e8gles.md"]))
         self.assertTrue(keel_config.matches("r\u00e8gles/a.md", ["RE\u0300GLES/"]))
+        self.assertTrue(keel_config.matches("\u0390.md", ["\u0399\u0308\u0301.md"]))
 
 
 class LinkNames(unittest.TestCase):
@@ -85,6 +86,9 @@ class LinkNames(unittest.TestCase):
 
     def test_a_landing_spelled_in_another_normal_form_reads_the_file(self):
         self.assertEqual(keel_config.names_of("docs/rul\u00e9s.md", [("CLAUDE.md", "docs/rule\u0301s.md")]), {"docs/rul\u00e9s.md", "CLAUDE.md"})
+
+    def test_a_landing_that_meets_the_name_only_once_casefolded_reads_it(self):
+        self.assertEqual(keel_config.names_of("\u1fd2/x", [("rules", "\u0399\u0308\u0300")]), {"\u1fd2/x", "rules/x"})
 
     def test_a_link_found_in_another_normal_form_is_followed(self):
         links = keel_config.fold_links({"Docs\u0301": "real"})
