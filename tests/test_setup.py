@@ -109,6 +109,11 @@ def base_routes(visibility="public", policies=(), caller_on_main=True, rules=())
     }
 
 
+def required(checks):
+    """Return a required_status_checks rule as the branch rules API prints it."""
+    return {"type": "required_status_checks", "parameters": {"required_status_checks": checks}}
+
+
 def readme_policy():
     """Return the policy JSON block the README documents."""
     found = re.search(r"actions/policies --input - <<'JSON'\n(.*?)\n\s*JSON", README, re.S)
@@ -297,12 +302,24 @@ class RequiredCheckTest(SetupCase):
         self.assertEqual(rule["parameters"]["required_status_checks"], [{"context": "pr-check / check", "integration_id": 15368}])
         self.assertNotIn("bypass_actors", sent)
 
-    def test_an_existing_required_check_is_kept(self):
-        rule = {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "pr-check / check"}]}}
+    def test_an_existing_required_check_from_actions_is_kept(self):
+        rule = required([{"context": "build"}, {"context": "pr-check / check", "integration_id": 15368}])
         code, out, _, fake = self.run_setup(base_routes("private", rules=[{"type": "deletion"}, rule]))
         self.assertEqual(code, 0)
         self.assertIn("PASS check:", out)
         self.assertEqual([key for key in fake.keys() if key[0] != "GET"], [])
+
+    def test_a_weaker_required_check_does_not_count(self):
+        for checks in (
+            [{"context": "pr-check / check"}],
+            [{"context": "pr-check / check", "integration_id": 99999}],
+            [{"context": "build", "integration_id": 15368}],
+        ):
+            with self.subTest(checks=checks):
+                code, out, _, fake = self.run_setup(base_routes("private", rules=[required(checks)]))
+                self.assertEqual(code, 0, out)
+                self.assertIn("DONE check:", out)
+                self.assertIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
     def test_a_failed_caller_probe_is_an_error_not_a_wait(self):
         routes = base_routes("private")

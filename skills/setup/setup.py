@@ -265,13 +265,18 @@ def ensure_caller(root, repo, sha, merge_now):
 
 
 def ensure_check(repo):
-    """Require CHECK on the default branch unless an active rule already does."""
+    """Require CHECK from GitHub Actions on the default branch unless an active rule already does.
+
+    A rule that requires CHECK from any source, or from another app, does not count: a commit
+    status with that name from any token would pass it. Such a rule stays, and RULESET is added.
+    """
     name, default = repo["full_name"], repo["default_branch"]
     rules = gh_json("check", "api", f"repos/{name}/rules/branches/{default}?per_page=100")
     for rule in rules:
         if rule.get("type") == "required_status_checks":
-            if any(check.get("context") == CHECK for check in rule["parameters"]["required_status_checks"]):
-                print(f"PASS check: {CHECK} already required on {default}")
+            checks = rule["parameters"]["required_status_checks"]
+            if any(check.get("context") == CHECK and check.get("integration_id") == ACTIONS_APP_ID for check in checks):
+                print(f"PASS check: {CHECK} already required from GitHub Actions on {default}")
                 return
     gh("check", "api", "--method", "POST", f"repos/{name}/rulesets", payload=RULESET)
     print(f"DONE check: ruleset requires {CHECK} on {default}")
