@@ -2,17 +2,20 @@
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
 ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, read_blobs, tree_links, follow, fold_links, names_of, landings, rules_among, ChangeError).
+diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, landing_index, names_of, landings, rules_among,
+ChangeError, CheckoutError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
-library only. Python 3.13 or later (PurePosixPath.full_match with case_sensitive) and git 2.40 or
+library only. Python 3.13 or later (glob.translate) and git 2.40 or
 later (--attr-source).
 """
 
+import functools
+import glob
 import json
-import math
 import re
 import subprocess
 import tomllib
+import unicodedata
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -41,8 +44,7 @@ def type_name(value):
 
 def has_type(value, name):
     """Tell whether value is of the JSON Schema type name."""
-    actual = type_name(value)
-    return actual == name or (name == "number" and actual == "integer")
+    return type_name(value) == name
 
 
 def resolve(schema, root):
@@ -108,14 +110,17 @@ def validate_array(value, schema, root, path):
 
 
 def validate_scalar(value, schema, label):
-    """Check the length of a string and the bounds of a number."""
+    """Check the length and pattern of a string and the bounds of an integer, the schema's one numeric type.
+
+    A pattern's error quotes the description beside it, since a bare regex tells a person little.
+    """
     errors = []
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{label}: expected at least {schema['minLength']} character(s)")
-    elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        if isinstance(value, float) and not math.isfinite(value):
-            return [f"{label}: expected a finite number, got {value}"]
+        elif "pattern" in schema and not re.search(schema["pattern"], value):
+            errors.append(f"{label}: expected {schema['description']}, got {value!r}")
+    elif isinstance(value, int):
         if "minimum" in schema and value < schema["minimum"]:
             errors.append(f"{label}: expected at least {schema['minimum']}, got {value}")
     return errors
@@ -130,20 +135,25 @@ class ConfigError(Exception):
 
 
 def load_file(path):
-    """Read, parse, and validate the keel.toml at path; return it as a dict."""
+    """Read, parse, and validate the keel.toml at path; return it as a dict.
+
+    The bytes go to loads untouched, so a file reads exactly as the same blob read from git does.
+    """
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        data = Path(path).read_bytes()
     except OSError as error:
         raise ConfigError(f"{path}: cannot read: {error.strerror}") from error
-    except ValueError as error:
-        raise ConfigError(f"{path}: invalid TOML: {error}") from error
-    return loads(text, path)
+    return loads(data, path)
 
 
-def loads(text, label):
-    """Parse and validate keel.toml text; label names its source in a one-line error."""
+def loads(data, label):
+    """Parse and validate keel.toml bytes; label names their source in a one-line error.
+
+    This is the one place a config is decoded: strictly as UTF-8, as TOML requires, and with no
+    newline translation, so a file and a git blob holding the same bytes are judged alike.
+    """
     try:
-        config = tomllib.loads(text)
+        config = tomllib.loads(data.decode("utf-8"))
     except ValueError as error:
         raise ConfigError(f"{label}: invalid TOML: {error}") from error
     except RecursionError as error:
@@ -160,24 +170,73 @@ def load(project_dir):
     return load_file(Path(project_dir) / ".claude" / "keel.toml")
 
 
-def matches(path, patterns):
-    """Tell whether the POSIX path matches any glob, ignoring letter case; ** matches any depth.
+def fold(name):
+    """Return name in the one form Keel compares names in, Unicode's canonical caseless form.
 
-    A pattern ending in / names a folder and everything below it. Case is ignored because a
-    checkout on macOS or Windows reads CLAUDE.md and claude.md as one file. O(G x len(path)) time
-    for G globs.
+    A checkout on macOS or Windows reads CLAUDE.md and claude.md as one file, and macOS also reads
+    straße and STRASSE, or an accent written as one character or as two, as one file. This is
+    Unicode's canonical caseless match (D145) is NFD(casefold(NFD(name))): the inner NFD gives
+    casefold every character decomposed, and the outer form puts its result in one canonical form,
+    so canonically equal spellings compare equal. The outer form here is NFC, which joins the same
+    spellings as NFD but keeps a composed letter one character, so a glob's ? or [...] still
+    matches it once. Every name comparison in this module goes through fold, so no two disagree;
+    matches also tries the plain caseless glob, as a letter that folds to two (ß to ss) is still one
+    character to ? and [...].
+    """
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold())
+
+
+def matches(path, patterns):
+    """Tell whether the POSIX path matches any glob, comparing folded names; ** matches any depth.
+
+    A pattern ending in / names a folder and everything below it. A path matches when its folded
+    form matches the folded glob, so every spelling a checkout that ignores case reads as one file
+    matches, or when it matches the glob as written ignoring case, since fold turns a letter such as
+    ß or İ into two, which a glob's ? or [ß] no longer matches once. The globs are compiled once per
+    list, so each later call costs one fold of the path and two regex matches. O(G x len(path))
+    time for G globs.
     """
     if isinstance(patterns, str):
         raise TypeError("patterns must be a list of globs, not one string")
-    posix = PurePosixPath(path)
-    return any(
-        posix.full_match(pattern + "**" if pattern.endswith("/") else pattern, case_sensitive=False)
-        for pattern in patterns
-    )
+    folded, plain = compile_globs(tuple(patterns))
+    return bool(folded.match(posix_text(fold(path))) or plain.match(posix_text(path)))
+
+
+@functools.lru_cache(maxsize=16)
+def compile_globs(patterns):
+    """Return (folded, plain) regexes, each matching a path any glob of the tuple patterns matches.
+
+    Each glob is read as PurePosixPath.full_match reads it, through glob.translate with hidden files
+    and ** across folders: folded matches folded paths against the folded globs, and plain matches
+    paths ignoring case against the globs as written. Cached, as a run matches many names against
+    a few glob lists. O(G x len(glob)) time for G globs.
+    """
+    globs = [pattern + "**" if pattern.endswith("/") else pattern for pattern in patterns]
+
+    def regex(texts, flags):
+        """Return one regex matching any of the globs texts; never matching when there are none."""
+        parts = [glob.translate(posix_text(text), recursive=True, include_hidden=True, seps="/") for text in texts]
+        return re.compile("|".join(parts) or "(?!)", flags)
+
+    return regex([fold(text) for text in globs], re.NOFLAG), regex(globs, re.IGNORECASE)
+
+
+def posix_text(name):
+    """Return name as PurePosixPath.full_match reads a path or a glob: normalized, and "" for "."."""
+    text = str(PurePosixPath(name))
+    return "" if text == "." else text
 
 
 class ChangeError(Exception):
     """A revision, a merge, or a git command that cannot be used to judge a change; one line."""
+
+
+class CheckoutError(ChangeError):
+    """A symbolic link whose reading depends on where the checkout lies, so no landing can be proven.
+
+    A type of its own so rules_paths can leave such a link of the base out while every other
+    ChangeError, such as a limit passed, still stops the check.
+    """
 
 
 class Record(NamedTuple):
@@ -310,12 +369,15 @@ def tree_links(repo_dir, tree):
 def follow(path, links):
     """Return the set of places path may land once the links of links on the way are followed.
 
-    links is {casefolded link path: [targets]}, as fold_links gives. Each folder of the name is
-    read both as a plain folder and through every link whose path equals it ignoring case: git and
+    links is {folded link path: [targets]}, as fold_links gives. Each folder of the name is
+    read both as a plain folder and through every link whose path equals it once folded: git and
     a Linux checkout read the exact path, a checkout that ignores case may read any of them, and
-    every place reached counts, so no landing is lost. A way that leaves the repository, is
-    absolute, or passes more than MAX_HOPS links reads nothing and adds no place. Raise ChangeError
-    past MAX_NAMES places, MAX_SEGMENTS segments in one step, or MAX_HOPS x MAX_NAMES steps.
+    every place reached counts, so no landing is lost. A way that passes more than MAX_HOPS links
+    reads nothing and adds no place. Raise CheckoutError when any way meets a target that is absolute
+    or holds a NUL byte, or climbs with .. above the repository, even to come back in: what such a
+    way reads depends on where the checkout lies (git checks out a target only up to its NUL), so
+    no landing can be proven. Raise ChangeError past MAX_NAMES places, MAX_SEGMENTS segments
+    in one step, or MAX_HOPS x MAX_NAMES steps.
     O(MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) time and space.
     """
     places, seen, todo = set(), set(), [((), tuple(path.split("/")), 0)]
@@ -339,50 +401,72 @@ def follow(path, links):
             todo.append((done, rest, hops))
             continue
         if part == "..":
-            if done:
-                todo.append((done[:-1], rest, hops))
+            if not done:
+                raise CheckoutError(f"{path} climbs above the repository, so what it reads cannot be judged")
+            todo.append((done[:-1], rest, hops))
             continue
         todo.append(((*done, part), rest, hops))
         if hops < MAX_HOPS:
-            for target in links.get("/".join([*done, part]).casefold(), ()):
-                if target and not target.startswith("/"):
+            for target in links.get(fold("/".join([*done, part])), ()):
+                if target.startswith("/") or "\0" in target:
+                    raise CheckoutError(f"{path} reaches a symbolic link target that is absolute or holds a NUL byte, so what it reads cannot be judged")
+                if target:
                     todo.append((done, tuple(target.split("/")) + rest, hops + 1))
     return places
 
 
 def fold_links(links):
-    """Return {casefolded link path: [targets]} for links ({path: target}), so no link is lost."""
+    """Return {folded link path: [targets]} for links ({path: target}), so no link is lost."""
     folded = {}
     for path, target in links.items():
-        folded.setdefault(path.casefold(), []).append(target)
+        folded.setdefault(fold(path), []).append(target)
     return folded
 
 
-def names_of(path, landings):
+def landing_index(landings):
+    """Return landings ([(link path, where it lands)]) as a tree of folded segments, built once per tree.
+
+    Each node is {folded segment: child node}, and its None key lists the links that land on the
+    node's folder; the root is the landing "", which covers every path. So names_of finds the links
+    whose landing lies above a name by walking the name's segments once, instead of testing every
+    link for every name. Segments are compared, not string prefixes, because fold may change a
+    name's length (straße folds to strasse), so the walk's depth is where the rest of the name
+    starts. O(total length of the landings) time and space.
+    """
+    root = {}
+    for link, landing in landings:
+        node = root
+        for part in landing.split("/") if landing else ():
+            node = node.setdefault(fold(part), {})
+        node.setdefault(None, []).append(link)
+    return root
+
+
+def names_of(path, index):
     """Return every name that reads path through the links of one tree, path included.
 
-    landings is [(link path, where it lands)]. A name below a link's landing is also read below the
-    link. Raise ChangeError past MAX_NAMES names, as a link to its own folder gives endless names.
-    O(MAX_NAMES x L x len(path)) time for L links.
+    index is the landing_index of the tree's landings. A name below a link's landing is also read
+    below the link: the alias is the link followed by the name's segments below the landing. Raise
+    ChangeError past MAX_NAMES names, as a link to its own folder gives endless names.
+    O((MAX_NAMES + A) x len(path)) time for A (name, link) pairs whose landing lies above the name,
+    at most MAX_NAMES x L for L links.
     """
     names, todo = {path}, [path]
     while todo:
         name = todo.pop()
-        for link, landing in landings:
-            if is_under(name, landing):
-                alias = link + name[len(landing) :] if landing else f"{link}/{name}"
+        parts = name.split("/")
+        node, depth = index, 0
+        while node is not None:
+            for link in node.get(None, ()):
+                alias = "/".join([link, *parts[depth:]])
                 if alias not in names:
                     if len(names) == MAX_NAMES:
                         raise ChangeError(f"more than {MAX_NAMES} names read {path} through symbolic links, as a link to its own folder gives")
                     names.add(alias)
                     todo.append(alias)
+            node = node.get(fold(parts[depth])) if depth < len(parts) else None
+            depth += 1
     return names
-
-
-def is_under(path, target):
-    """Tell whether path is target or lies below it, ignoring letter case; "" covers every path."""
-    folded, under = path.casefold(), target.casefold()
-    return not under or folded == under or folded.startswith(under + "/")
 
 
 def rules_globs(config):
@@ -390,33 +474,47 @@ def rules_globs(config):
     return [*ALWAYS_RULES, *config.get("paths", {}).get("rules", [])]
 
 
-def landings(repo_dir, tree):
+def landings(repo_dir, tree, skip_checkout=False):
     """Return [(link path, a place it lands)] for each place follow gives for each link of tree.
 
-    A link with no place inside the repository is left out; one with several places gives a pair
-    for each. Raise ChangeError when follow does.
+    A link with several places gives a pair for each. Raise ChangeError when follow does, except
+    that with skip_checkout a link follow raises CheckoutError on is left out: rules_paths asks
+    that for the base only, as rules_paths explains.
     """
     links = tree_links(repo_dir, tree)
     folded = fold_links(links)
-    return [(path, landing) for path in sorted(links) for landing in sorted(follow(path, folded))]
+    pairs = []
+    for path in sorted(links):
+        try:
+            places = follow(path, folded)
+        except CheckoutError:
+            if not skip_checkout:
+                raise
+            continue
+        pairs += [(path, landing) for landing in sorted(places)]
+    return pairs
 
 
 def rules_among(records, config, link_sets=()):
     """Return the paths of records that are rules paths, in record order.
 
     A path is a rules path when either side of its record is a symbolic link or a submodule, or
-    when any name that reads it matches rules_globs(config), ignoring case. The names are the path
-    itself and, for each [(link path, where it lands)] of link_sets, every name names_of gives.
-    Raise ChangeError when names_of does. O(P x S x MAX_NAMES x (G + L) x len(path)) time for P
-    records, S link sets, G globs, and L links, O(P + MAX_NAMES) space.
+    when any name that reads it matches rules_globs(config), compared through fold. The names are the path
+    itself and, for each [(link path, where it lands)] of link_sets, every name names_of gives;
+    each link set is indexed once, and a name the sets share is matched once. Raise ChangeError
+    when names_of does. O(S x L x len(path)) time to index S link sets of L links, then for P
+    records O(P x S x (MAX_NAMES + A) x len(path)) to find names (A as names_of gives) and
+    O(P x S x MAX_NAMES x G x len(path)) to match them against G globs; O(S x L x len(path) + P +
+    S x MAX_NAMES) space.
     """
     globs = rules_globs(config)
+    indexes = [landing_index(links) for links in link_sets if links]
 
     def is_rules(record):
         """Tell whether record's path is a rules path."""
         if record.old_mode in LINK_MODES or record.new_mode in LINK_MODES or matches(record.path, globs):
             return True
-        return any(matches(name, globs) for links in link_sets if links for name in names_of(record.path, links))
+        return any(matches(name, globs) for name in set().union(*(names_of(record.path, index) for index in indexes)))
 
     return [record.path for record in records if is_rules(record)]
 
@@ -431,12 +529,19 @@ def rules_paths(repo_dir, base, head, config):
     A changed path also counts when it is read under a rules path through the symbolic links of
     base, head, or the landed tree: each link is followed to its end through every further link,
     on any folder of the name, and a link that lands on a folder reads everything below it. Each
-    folder of the name is read as a plain folder and through every link equal to it ignoring case,
-    so a name that differs only by case never hides a landing. So a
+    folder of the name is read as a plain folder and through every link equal to it once folded,
+    so a spelling a checkout reads as the same name never hides a landing. So a
     rules file's content never changes beside code, whether the link is the file, its folder, a
-    folder above it, or a chain. A link that is absolute, leaves the repository, or passes more
-    than MAX_HOPS links reads nothing here and is ignored. Raises ChangeError on an unsafe
-    revision, a conflict, unrelated histories, a git failure, or a path read under more than
+    folder above it, or a chain. A link that passes more than MAX_HOPS links reads nothing here
+    and is ignored. A link whose target is absolute or holds a NUL byte, or that climbs above the
+    repository, reads whatever the checkout holds: on the head or the landed tree it stops the
+    check, but on the base it is left out with every link that passes it. Leaving it out never hides
+    a rules change: the same links on the base and the landed tree would stop the check there too,
+    so they differ, and a link added, removed, or retargeted is itself a changed rules path, beside
+    which fewer base names can only leave more paths that are not rules. So the pull request that
+    removes such a link passes as a rules change. Raises ChangeError on an unsafe revision, a
+    conflict, unrelated histories, a git failure, a link of the head or the landed tree whose
+    reading depends on the checkout, or a path read under more than
     MAX_NAMES names, as a link to its own folder gives, or a link that lands in more than MAX_NAMES
     places, holds more than MAX_SEGMENTS segments while it is resolved, or takes more than
     MAX_HOPS x MAX_NAMES steps to resolve.
@@ -448,5 +553,5 @@ def rules_paths(repo_dir, base, head, config):
     """
     base_hash, head_hash = commit_hash(repo_dir, base), commit_hash(repo_dir, head)
     tree = squash_tree(repo_dir, base_hash, head_hash)
-    link_sets = [landings(repo_dir, side) for side in (base_hash, head_hash, tree)]
+    link_sets = [landings(repo_dir, base_hash, skip_checkout=True), landings(repo_dir, head_hash), landings(repo_dir, tree)]
     return rules_among(parse_raw(diff(repo_dir, base_hash, tree, "--raw")), config, link_sets)

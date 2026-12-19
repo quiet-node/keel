@@ -3,7 +3,8 @@
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "shared"))
@@ -73,6 +74,37 @@ class Matches(unittest.TestCase):
         self.assertTrue(keel_config.matches("\u212aeel.toml", ["keel.toml"]))
         self.assertTrue(keel_config.matches("DOCS/Decisions/1.md", ["docs/decisions/"]))
 
+    def test_matching_reads_names_as_a_checkout_that_ignores_case_does(self):
+        self.assertTrue(keel_config.matches("stra\u00dfe.md", ["STRASSE.md"]))
+        self.assertTrue(keel_config.matches("docs/proce\u00df.md", ["docs/process.md"]))
+        self.assertTrue(keel_config.matches("re\u0300gles.md", ["r\u00e8gles.md"]))
+        self.assertTrue(keel_config.matches("cafe\u0301.md", ["caf\u00e9.md"]))
+        self.assertTrue(keel_config.matches("r\u00e8gles/a.md", ["RE\u0300GLES/"]))
+        self.assertTrue(keel_config.matches("\u0390.md", ["\u0399\u0308\u0301.md"]))
+        self.assertFalse(keel_config.matches("strase.md", ["STRASSE.md"]))
+
+    def test_one_letter_written_composed_or_decomposed_is_one_glob_character(self):
+        self.assertTrue(keel_config.matches("docs/\u00e9.md", ["docs/?.md"]))
+        self.assertTrue(keel_config.matches("docs/e\u0301.md", ["docs/?.md"]))
+        self.assertTrue(keel_config.matches("\ud55c.md", ["?.md"]))
+        self.assertTrue(keel_config.matches("\u00e9.md", ["[\u00e9].md"]))
+
+    def test_a_letter_that_folds_to_two_still_matches_one_glob_character(self):
+        self.assertTrue(keel_config.matches("\u00df.md", ["[\u00df].md"]))
+        self.assertTrue(keel_config.matches("docs/\u00df/a.md", ["docs/?/"]))
+        self.assertTrue(keel_config.matches("\u0130.md", ["?.md"]))
+        self.assertFalse(keel_config.matches("ab.md", ["?.md"]))
+
+    def test_compiled_globs_match_as_full_match_does(self):
+        globs = ["CLAUDE.md", "docs/**", "docs/", "src/**/tests.rs", "*.md", "docs/*.md", ".github/**", "a/?/b", "[ab].md", "[!a].md", "**", "**/x.md", "./a.md", "docs//x.md", "stra\u00dfe/"]
+        paths = ["CLAUDE.md", "claude.md", "docs/a.md", "docs", "docs/x/y.md", "src/tests.rs", "src/a/b/tests.rs", ".github/ci.yml", "a/b/b", "b.md", "x.md", "q/x.md", "a.md", "Docs/X.md", "STRASSE/a", ""]
+        for pattern in globs:
+            written = pattern + "**" if pattern.endswith("/") else pattern
+            for path in paths:
+                with self.subTest(pattern=pattern, path=path):
+                    expected = PurePosixPath(keel_config.fold(path)).full_match(keel_config.fold(written)) or PurePosixPath(path).full_match(written, case_sensitive=False)
+                    self.assertEqual(keel_config.matches(path, [pattern]), expected)
+
 
 def record(path, old="100644", new="100644"):
     """Return a raw diff record for path with these modes."""
@@ -102,6 +134,24 @@ class RulesAmong(unittest.TestCase):
             record("src/a.rs", "100644", "100755"),
         ]
         self.assertEqual(self.rules(records), ["docs/a", "docs/b", "docs/c", "vendor/lib", "vendor/old"])
+
+    def test_alias_below_a_landing_whose_folded_length_differs_keeps_its_folders(self):
+        landing = [("docs/rules", "STRASSE")]
+        index = keel_config.landing_index(landing)
+        self.assertEqual(keel_config.names_of("stra\u00dfe/x", index), {"stra\u00dfe/x", "docs/rules/x"})
+        self.assertEqual(keel_config.names_of("STRASSE", index), {"STRASSE", "docs/rules"})
+        self.assertEqual(keel_config.names_of("strassex/y", index), {"strassex/y"})
+        records = [record("stra\u00dfe/x"), record("src/a.rs")]
+        self.assertEqual(keel_config.rules_among(records, {"paths": {"rules": ["docs/rules/"]}}, [landing]), ["stra\u00dfe/x"])
+
+    def test_work_grows_with_the_names_read_not_with_every_link_per_name(self):
+        links, files = 100, 100
+        landing = [(f"link{i}", "docs") for i in range(links)]
+        records = [record(f"docs/f{i}") for i in range(files)]
+        globs = {"paths": {"rules": [f"g{i}/**" for i in range(30)]}}
+        with mock.patch.object(keel_config, "fold", wraps=keel_config.fold) as fold:
+            self.assertEqual(keel_config.rules_among(records, globs, [landing] * 3), [])
+        self.assertLess(fold.call_count, 8 * files * (links + 1))
 
     def test_a_config_without_paths_still_has_the_fixed_rules(self):
         self.assertEqual(keel_config.rules_among([record(".claude/keel.toml")], {}), [".claude/keel.toml"])
@@ -140,21 +190,49 @@ class Load(unittest.TestCase):
 
     def test_loads_names_the_label_in_errors(self):
         with self.assertRaises(keel_config.ConfigError) as caught:
-            keel_config.loads("[\n", "abc:.claude/keel.toml")
+            keel_config.loads(b"[\n", "abc:.claude/keel.toml")
         self.assertTrue(str(caught.exception).startswith("abc:.claude/keel.toml: invalid TOML"))
-        self.assertEqual(keel_config.loads(VALID, "x")["project"]["owners"], ["acme"])
+        self.assertEqual(keel_config.loads(VALID.encode(), "x")["project"]["owners"], ["acme"])
+
+    def test_file_and_git_text_decode_alike_as_strict_utf8(self):
+        cases = ((VALID + "# caf\xe9\n").encode("latin-1"), VALID.replace("\n", "\r").encode())
+        for data in cases:
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as project:
+                path = Path(project) / "keel.toml"
+                path.write_bytes(data)
+                for read in (lambda: keel_config.load_file(path), lambda: keel_config.loads(data, path)):
+                    with self.assertRaises(keel_config.ConfigError) as caught:
+                        read()
+                    self.assertTrue(str(caught.exception).startswith(f"{path}: invalid TOML: "), caught.exception)
+        crlf = VALID.replace("\n", "\r\n").encode()
+        self.assertEqual(keel_config.loads(crlf, "x")["project"]["owners"], ["acme"])
 
     def test_rules_key_is_a_glob_list(self):
         with self.assertRaises(keel_config.ConfigError) as caught:
-            keel_config.loads(VALID + '\n[paths]\nrules = "CLAUDE.md"\n', "x")
+            keel_config.loads((VALID + '\n[paths]\nrules = "CLAUDE.md"\n').encode(), "x")
         self.assertEqual(str(caught.exception), "paths.rules: expected array, got string")
         with self.assertRaises(keel_config.ConfigError) as caught:
-            keel_config.loads(VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n', "x")
+            keel_config.loads((VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n').encode(), "x")
         self.assertEqual(str(caught.exception), "paths.harness: unknown key")
+
+    def test_glob_with_a_leading_slash_is_refused(self):
+        text = VALID + '\n[paths]\nrules = ["CLAUDE.md", "/docs/**"]\n'
+        text += '\n[pull_requests.size]\nlimit = 1\nproduct_paths = ["/src/**"]\nexclude = ["/src/gen/"]\n'
+        with self.assertRaises(keel_config.ConfigError) as caught:
+            keel_config.loads(text.encode(), "x")
+        reason = "a glob written from the repository root, with no leading /"
+        self.assertEqual(
+            str(caught.exception).splitlines(),
+            [
+                f"paths.rules[1]: expected {reason}, got '/docs/**'",
+                f"pull_requests.size.product_paths[0]: expected {reason}, got '/src/**'",
+                f"pull_requests.size.exclude[0]: expected {reason}, got '/src/gen/'",
+            ],
+        )
 
     def test_config_error_is_an_exception_carrying_a_string(self):
         with self.assertRaises(Exception) as caught:
-            keel_config.loads(VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n', "x")
+            keel_config.loads((VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n').encode(), "x")
         self.assertIs(type(caught.exception), keel_config.ConfigError)
         self.assertEqual(caught.exception.args, ("paths.harness: unknown key",))
 
