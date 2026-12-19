@@ -573,6 +573,52 @@ class Main(ReviewCase):
         self.assertNotIn("ignore", out.getvalue())
         self.assertEqual(json.loads((self.out / "plan.json").read_text())["prior_defects"][0]["id"], "R1-C1")
 
+    def run_main(self, *argv):
+        """Run main in the repository and return the exit code, stdout, and stderr."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.chdir(self.repo.root), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = review.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def answer_all(self, correctness="No claims."):
+        """Write every reviewer's answer, with correctness as the correctness answer."""
+        for seat, text in (("correctness", correctness), ("security", "No claims."), ("tests", "No claims.")):
+            (self.out / f"answer-{seat}.md").write_text(text, encoding="utf-8")
+
+    def test_verify_prompt_prints_the_claim_count(self):
+        self.plan()
+        self.answer_all(claim_block("correctness"))
+        code, out, _ = self.run_main("verify-prompt", "--out", str(self.out))
+        self.assertEqual((code, json.loads(out)), (0, {"claims": 1}))
+
+    def test_verify_prompt_exit_1_names_the_seat(self):
+        self.plan()
+        self.answer_all("Looks fine to me.")
+        code, out, err = self.run_main("verify-prompt", "--out", str(self.out))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("run the correctness seat again", err)
+
+    def finish_ready(self, verdicts):
+        """Plan, answer, and run verify-prompt, then write pr-now.json and verdicts.json."""
+        self.plan()
+        self.answer_all(claim_block("correctness"))
+        review.verify_prompt(self.out, self.repo.root)
+        (self.out / "pr-now.json").write_text(json.dumps(pull_request(self.head)), encoding="utf-8")
+        (self.out / "verdicts.json").write_text(json.dumps({"claims": verdicts}), encoding="utf-8")
+
+    def test_finish_prints_the_result(self):
+        self.finish_ready([proven("R1-C1")])
+        code, out, _ = self.run_main("finish", "--out", str(self.out))
+        self.assertEqual((code, json.loads(out)), (0, {"result": "not_clean"}))
+        self.assertTrue((self.out / "round.md").is_file())
+
+    def test_finish_exit_1_on_invalid_verdicts(self):
+        self.finish_ready([{"id": "R1-C1", "verdict": "maybe"}])
+        code, out, err = self.run_main("finish", "--out", str(self.out))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("verdict must be proven or not_proven", err)
+        self.assertFalse((self.out / "round.md").exists())
+
     def test_help_runs_from_another_folder(self):
         done = subprocess.run([sys.executable, str(ROOT / "skills" / "review" / "review.py"), "--help"],
                               cwd=tempfile.gettempdir(), capture_output=True, text=True, check=False)
