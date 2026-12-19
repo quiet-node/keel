@@ -139,6 +139,15 @@ class TitleTest(CliCase):
         self.assertEqual(code, 2)
         self.assertIn(str(caught.exception), err)
 
+    def test_unreadable_message_file_exits_2_with_one_error_line(self):
+        missing = str(Path(self.root) / "missing")
+        for path in (missing, self.root):
+            with self.subTest(path=path):
+                code, out, err = self.run_cli("--message-file", path)
+                self.assertEqual((code, out), (2, ""))
+                self.assertEqual(len(err.splitlines()), 1)
+                self.assertTrue(err.startswith(f"error: {path}: "), err)
+
 
     def test_every_type_is_accepted(self):
         for kind in check_commit_title.TYPES:
