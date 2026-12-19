@@ -114,6 +114,13 @@ class TitleTest(CliCase):
                     repr(shown),
                 )
 
+    def test_allowed_scopes_from_the_config_never_print_a_raw_control_character(self):
+        write_config(self.root, scopes=["a\\u001b]0;x\\u0007", "b"])
+        code, out, err = self.title("feat(zz): y")
+        self.assertEqual(code, 1, err)
+        self.assertIn("allowed scopes: a<U+001B>]0;x<U+0007>, b", err)
+        self.assertFalse([char for char in out + err if char != "\n" and unicodedata.category(char) == "Cc"])
+
     def test_control_characters_and_line_separators_rejected(self):
         for char, name in [
             ("\t", "U+0009"),
@@ -263,6 +270,12 @@ class MessageTest(CliCase):
             self.message(f"fix: x\n\n{self.SIGNOFF}\n{self.SIGNOFF}\n"),
             "duplicate Signed-off-by: Ada Lovelace",
         )
+
+    def test_duplicate_identity_never_prints_a_raw_control_character(self):
+        signoff = "Signed-off-by: A\x1b[2J <a@b.c>"
+        errors = check_commit_title.check_message(f"fix: x\n\n{signoff}\n{signoff}\n", [], False)
+        self.assertIn("message error: duplicate Signed-off-by: A<U+001B>[2J", errors)
+        self.assertNotIn("\x1b", "".join(errors))
 
     def test_two_identities_pass(self):
         other = "Signed-off-by: Bob <bob@example.com>"
