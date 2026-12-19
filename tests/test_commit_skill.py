@@ -35,7 +35,7 @@ class SkillTest(unittest.TestCase):
             with self.subTest(required=required):
                 self.assertIn(required, self.text)
         self.assertNotIn("tickets.types", self.text)
-        self.assertNotIn("keel.toml", self.text)
+        self.assertEqual(self.text.count("keel.toml"), 1, "the config is read once, for branches.grandfathered")
         self.assertEqual(self.text.count("git commit"), 1)
         self.assertNotIn("git push", self.text.replace("Never push", ""))
 
