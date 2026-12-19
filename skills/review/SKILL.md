@@ -6,7 +6,7 @@ allowed-tools: Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse
 
 Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work in these steps, in order.
 
-**Who decides.** `review.py` decides everything about the round: the owner check, the round number, the scope, the seats and their models, whether every claim has a verdict, and the result. The lead fetches, starts agents, copies their answers into files unchanged, and posts. The lead never computes a result and never reads the diff, the pull request body, or an agent's answer beyond copying it.
+**Who decides.** `review.py` decides everything about the round: the owner check, the round number, the scope, the seats and their models, whether every claim has a verdict, and the result. The lead fetches, starts agents, and posts; each agent writes its own answer file. The lead never computes a result and never reads the diff, the pull request body, or an agent's answer.
 
 **Permissions.** The skill pre-approves only commands that read. Every other step asks under the session's own permission rules: each script run, each fetch, each write to `<tmp>`, the worktree, and each post.
 
