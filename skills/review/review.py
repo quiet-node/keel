@@ -355,8 +355,9 @@ def check_verdicts(verdicts, expected):
     wrong = sorted(set(expected) ^ set(counts)) + sorted(id_ for id_, count in counts.items() if count > 1)
     if wrong:
         named = [id_ for id_ in wrong if CLAIM_ID.fullmatch(id_)]
-        unnamed = f" and {len(wrong) - len(named)} malformed" if len(named) < len(wrong) else ""
-        raise ReviewError(1, f"verdicts.json: ids missing, extra, or repeated: {', '.join(named)}{unnamed}")
+        unnamed = f"{len(wrong) - len(named)} malformed" if len(named) < len(wrong) else ""
+        listed = " and ".join(part for part in (", ".join(named), unnamed) if part)
+        raise ReviewError(1, f"verdicts.json: ids missing, extra, or repeated: {listed}")
     for item in items:
         problem = verdict_problem(item, expected[item["id"]])
         if problem:
