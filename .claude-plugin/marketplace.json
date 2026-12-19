@@ -1,16 +1,14 @@
 {
   "name": "keel",
-  "owner": { "name": "quiet-node" },
-  "description": "Keel, pinned to an exact commit.",
+  "owner": {
+    "name": "quiet-node"
+  },
+  "description": "Keel, from the same commit as this marketplace.",
   "plugins": [
     {
       "name": "keel",
       "description": "One way for agent-built repositories to write tickets, check pull requests, review changes, and write commits.",
-      "source": {
-        "source": "github",
-        "repo": "quiet-node/keel",
-        "sha": "18495e3c309ec21b30f1086eecd7023d92ae19e4"
-      }
+      "source": "./"
     }
   ]
 }

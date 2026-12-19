@@ -16,12 +16,12 @@ class Manifests(unittest.TestCase):
     def test_plugin_is_named_keel(self):
         self.assertEqual(load("plugin.json")["name"], "keel")
 
-    def test_marketplace_lists_keel_pinned_by_full_sha(self):
+    def test_plugin_has_a_semver_version(self):
+        self.assertRegex(load("plugin.json")["version"], r"^\d+\.\d+\.\d+$")
+
+    def test_marketplace_serves_keel_from_its_own_commit(self):
         entries = {entry["name"]: entry for entry in load("marketplace.json")["plugins"]}
-        source = entries["keel"]["source"]
-        self.assertEqual(source["source"], "github")
-        self.assertEqual(source["repo"], "quiet-node/keel")
-        self.assertRegex(source["sha"], r"^[0-9a-f]{40}$")
+        self.assertEqual(entries["keel"]["source"], "./")
 
 
 if __name__ == "__main__":
