@@ -12,7 +12,7 @@ PROMPTS = Path(__file__).resolve().parents[1] / "skills" / "review"
 SEATS = ("correctness", "security", "tests", "rules-weakening")
 
 # The fields review.py fills in a reviewer prompt, and the verifier's extra ones.
-FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round"}
+FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round", "answer_file"}
 VERIFIER_FIELDS = (FIELDS - {"seat"}) | {"claims_file"}
 
 REMOVED = {"records", "invariants", "single_source_rules", "breaker_invariants", "lens_text", "mutation_survivors", "claims"}
@@ -44,7 +44,7 @@ class PromptTest(unittest.TestCase):
         self.assertIn("Report only a finding that is provably wrong", text)
         self.assertIn("a typo in user-facing text, a comment or docstring that contradicts the code, an unused variable", text)
         self.assertIn("An opinion never counts, such as naming taste", text)
-        self.assertIn("answer exactly `No claims.`", text)
+        self.assertIn("the answer is exactly `No claims.`", text)
 
     def test_each_lens_is_stated(self):
         self.assertIn("Is the change correct?", read("correctness"))
@@ -91,9 +91,18 @@ class PromptTest(unittest.TestCase):
             "Give every prior defect a verdict under its old id.",
             "fixed without a failing test first",
             "each id once",
+            "`subject`, `why`, and `fix` are the reviewer's words",
+            '{"kind": "rule", "source": "<path:line>", "text": "<the quoted rule>"}',
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_answer_format_has_every_claim_field(self):
+        text = read("shared-rules")
+        for line in ("- Where: `<path>:<line>`", "- Subject: ", "- Claim: ", "- Why: ", "- Fix: ", "- Reproduce: ",
+                     "`<path>:<first>-<last>`"):
+            with self.subTest(line=line):
+                self.assertIn(line, text)
 
     def test_no_old_protocol_or_project_value(self):
         for name in SEATS + ("shared-rules", "verifier"):

@@ -113,7 +113,7 @@ class AdoptionDocsTest(unittest.TestCase):
             "The loop stops at the first clean round.",
             "After a fourth round that is not clean, Keel stops and tells the owner.",
             "A proven defect gets a failing test before its fix",
-            "A note does not block a clean result.",
+            "is not posted and does not block a clean result.",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, review)

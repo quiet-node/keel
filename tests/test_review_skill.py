@@ -21,14 +21,24 @@ import review  # noqa: E402
 STEPS_IN_ORDER = (
     "git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml",
     "--json number,body,headRefOid,baseRefName,isCrossRepository,comments > <tmp>/pr.json",
+    "gh api --paginate --slurp repos/<repo>/pulls/<n>/reviews > <tmp>/reviews.json",
+    "-F query=@${CLAUDE_PLUGIN_ROOT}/skills/review/threads.graphql > <tmp>/threads.json",
     'review.py" plan',
     "git worktree add --detach <tmp>/head <head>",
     "`model` set explicitly to the seat's `model` in the plan, never a fork and never an inherited model",
     'review.py" verify-prompt',
     "`model: opus`, never a fork",
+    "> <tmp>/reviews-now.json",
+    "> <tmp>/threads-now.json",
     'review.py" finish',
-    "gh pr comment <n> --repo <repo> --body-file <tmp>/round.md",
+    "gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id",
+    "gh api --paginate --slurp repos/<repo>/pulls/<n>/reviews/<review>/comments > <tmp>/review-comments.json",
+    'review.py" link',
+    "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
+    "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
+    "gh api graphql --input <tmp>/<thread>",
     "git worktree remove --force <tmp>/head",
+    "`pre_existing`",
 )
 
 BANNED = re.compile(r"[\u2013\u2014]|record-only|--record|round_comment|review_panel|ADR-", re.I)
@@ -85,11 +95,34 @@ class SkillTest(unittest.TestCase):
         self.assertIn("never a fork and never an inherited model", text)
         self.assertIn("`model: opus`, never a fork", text)
 
-    def test_posts_only_from_a_file(self):
+    def test_posts_only_from_files(self):
         text = body()
-        posts = re.findall(r"`(gh pr comment [^`]*)`", text)
-        self.assertEqual(posts, ["gh pr comment <n> --repo <repo> --body-file <tmp>/round.md"])
-        self.assertIn("never use `--edit-last` or `--delete-last`", text)
+        writes = re.findall(r"`(gh (?:pr comment|pr review|api --method (?:POST|PUT|PATCH|DELETE)|api graphql --input)[^`]*)`",
+                            text)
+        self.assertEqual(writes, [
+            "gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id",
+            "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
+            "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
+            "gh api graphql --input <tmp>/<thread>",
+        ])
+        self.assertNotRegex(text, r"gh [^`]*(?:--body|-f body|--raw-field|-F body)")
+
+    def test_threads_query_reads_what_review_py_needs(self):
+        query = (ROOT / "skills" / "review" / "threads.graphql").read_text(encoding="utf-8")
+        for field in ("$endCursor", "pageInfo { hasNextPage endCursor }", "isResolved", "comments(first: 1)",
+                      "fullDatabaseId", "originalLine", "author { login }", "pullRequestReview { fullDatabaseId }"):
+            with self.subTest(field=field):
+                self.assertIn(field, query)
+
+    def test_head_and_base_come_from_pr_json(self):
+        text = body()
+        self.assertIn("Read only `baseRefName` and `headRefOid` from `<tmp>/pr.json`", text)
+        self.assertNotIn("--json baseRefName,headRefOid", text)
+
+    def test_every_stop_after_the_worktree_removes_it(self):
+        text = body()
+        self.assertIn("**Cleanup.** Once step 4 has added `<tmp>/head`, every stop, for any reason, first runs "
+                      "`git worktree remove --force <tmp>/head`.", text)
 
     def test_lead_never_decides(self):
         text = body()
@@ -99,13 +132,13 @@ class SkillTest(unittest.TestCase):
     def test_plan_flags_exist(self):
         (block,) = command_blocks(body(), 'review.py" plan')
         used = set(re.findall(r"--[a-z][a-z-]*", block))
-        self.assertEqual(used, {"--config", "--pr", "--login", "--base", "--repo", "--out"})
+        self.assertEqual(used, {"--config", "--pr", "--reviews", "--threads", "--login", "--base", "--repo", "--out"})
         self.assertLessEqual(used, set(re.findall(r"--[a-z][a-z-]*", help_text(["plan", "--help"]))))
 
     def test_commands_exist(self):
         commands = set(re.search(r"\{([a-z,-]+)\}", help_text(["--help"])).group(1).split(","))
         used = set(re.findall(r'review\.py" ([a-z-]+)', body()))
-        self.assertEqual(used, {"plan", "verify-prompt", "finish"})
+        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link"})
         self.assertLessEqual(used, commands)
 
     def test_plugin_paths_exist(self):
