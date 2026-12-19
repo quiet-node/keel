@@ -162,21 +162,34 @@ class Load(unittest.TestCase):
 
     def test_loads_names_the_label_in_errors(self):
         with self.assertRaises(keel_config.ConfigError) as caught:
-            keel_config.loads("[\n", "abc:.claude/keel.toml")
+            keel_config.loads(b"[\n", "abc:.claude/keel.toml")
         self.assertTrue(str(caught.exception).startswith("abc:.claude/keel.toml: invalid TOML"))
-        self.assertEqual(keel_config.loads(VALID, "x")["project"]["owners"], ["acme"])
+        self.assertEqual(keel_config.loads(VALID.encode(), "x")["project"]["owners"], ["acme"])
+
+    def test_file_and_git_text_decode_alike_as_strict_utf8(self):
+        cases = ((VALID + "# caf\xe9\n").encode("latin-1"), VALID.replace("\n", "\r").encode())
+        for data in cases:
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as project:
+                path = Path(project) / "keel.toml"
+                path.write_bytes(data)
+                for read in (lambda: keel_config.load_file(path), lambda: keel_config.loads(data, path)):
+                    with self.assertRaises(keel_config.ConfigError) as caught:
+                        read()
+                    self.assertTrue(str(caught.exception).startswith(f"{path}: invalid TOML: "), caught.exception)
+        crlf = VALID.replace("\n", "\r\n").encode()
+        self.assertEqual(keel_config.loads(crlf, "x")["project"]["owners"], ["acme"])
 
     def test_rules_key_is_a_glob_list(self):
         with self.assertRaises(keel_config.ConfigError) as caught:
-            keel_config.loads(VALID + '\n[paths]\nrules = "CLAUDE.md"\n', "x")
+            keel_config.loads((VALID + '\n[paths]\nrules = "CLAUDE.md"\n').encode(), "x")
         self.assertEqual(str(caught.exception), "paths.rules: expected array, got string")
         with self.assertRaises(keel_config.ConfigError) as caught:
-            keel_config.loads(VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n', "x")
+            keel_config.loads((VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n').encode(), "x")
         self.assertEqual(str(caught.exception), "paths.harness: unknown key")
 
     def test_config_error_is_an_exception_carrying_a_string(self):
         with self.assertRaises(Exception) as caught:
-            keel_config.loads(VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n', "x")
+            keel_config.loads((VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n').encode(), "x")
         self.assertIs(type(caught.exception), keel_config.ConfigError)
         self.assertEqual(caught.exception.args, ("paths.harness: unknown key",))
 

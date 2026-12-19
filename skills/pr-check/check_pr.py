@@ -302,10 +302,10 @@ def read_config(repo_dir, base):
     """Return the validated config at CONFIG_FILE in commit base, the full hash of the base."""
     label = f"{base}:{CONFIG_FILE}"
     try:
-        text = keel_config.git(repo_dir, "show", label)
+        data = keel_config.git_bytes(repo_dir, "show", label)
     except keel_config.ChangeError as error:
         raise keel_config.ConfigError(f"{label}: cannot read: {error}") from error
-    return keel_config.loads(text, label)
+    return keel_config.loads(data, label)
 
 
 def read_change(repo_dir, base, head, config):

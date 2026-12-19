@@ -127,20 +127,25 @@ class ConfigError(Exception):
 
 
 def load_file(path):
-    """Read, parse, and validate the keel.toml at path; return it as a dict."""
+    """Read, parse, and validate the keel.toml at path; return it as a dict.
+
+    The bytes go to loads untouched, so a file reads exactly as the same blob read from git does.
+    """
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        data = Path(path).read_bytes()
     except OSError as error:
         raise ConfigError(f"{path}: cannot read: {error.strerror}") from error
-    except ValueError as error:
-        raise ConfigError(f"{path}: invalid TOML: {error}") from error
-    return loads(text, path)
+    return loads(data, path)
 
 
-def loads(text, label):
-    """Parse and validate keel.toml text; label names its source in a one-line error."""
+def loads(data, label):
+    """Parse and validate keel.toml bytes; label names their source in a one-line error.
+
+    This is the one place a config is decoded: strictly as UTF-8, as TOML requires, and with no
+    newline translation, so a file and a git blob holding the same bytes are judged alike.
+    """
     try:
-        config = tomllib.loads(text)
+        config = tomllib.loads(data.decode("utf-8"))
     except ValueError as error:
         raise ConfigError(f"{label}: invalid TOML: {error}") from error
     except RecursionError as error:

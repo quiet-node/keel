@@ -675,6 +675,16 @@ class ConfigSourceTest(TempDirCase):
         self.assertEqual((code, out), (2, ""))
         self.assertTrue(err.startswith(f"config error: {base}:.claude/keel.toml: invalid TOML"), err)
 
+    def test_config_at_the_base_that_is_not_utf8_exits_2(self):
+        repo, _ = base_repo(self.tmp / "repo", config_toml())
+        data = (config_toml() + "# caf\xe9\n").encode("latin-1")
+        blob = subprocess.run(["git", "-C", str(repo.path), "hash-object", "-w", "--stdin"], input=data, capture_output=True, check=True, env=GIT_ENV)
+        repo.git("update-index", "--cacheinfo", f"100644,{blob.stdout.decode().strip()},.claude/keel.toml")
+        base = repo.commit("latin-1 config")
+        code, out, err = self.check(repo, base, base)
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith(f"config error: {base}:.claude/keel.toml: invalid TOML: 'utf-8' codec can't decode"), err)
+
     def test_missing_config_at_the_base_exits_2(self):
         repo = GitRepo(self.tmp / "repo")
         repo.put("src/a.rs", "a\n")
