@@ -509,6 +509,59 @@ class NotFoundTest(SetupCase):
                 self.assertEqual(out.strip().splitlines()[-1], f"FAIL {step}: gh: Not Found (HTTP 404)")
 
 
+class BadAnswerTest(SetupCase):
+    def assert_one_fail(self, code, out, err, step):
+        self.assertEqual(code, 2, out)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertTrue(out.startswith(f"FAIL {step}: "), out)
+        self.assertNotIn("Traceback", out + err)
+
+    def test_gh_missing_is_one_failure(self):
+        def missing(args):
+            raise FileNotFoundError(2, "No such file or directory", "gh")
+
+        routes = base_routes()
+        routes[("GET", f"repos/{REPO}")] = missing
+        code, out, err, _ = self.run_setup(routes)
+        self.assert_one_fail(code, out, err, "repo")
+        self.assertIn("gh", out)
+
+    def test_git_missing_is_one_failure(self):
+        real = subprocess.run
+
+        def run(args, **kwargs):
+            if args[0] == "git":
+                raise FileNotFoundError(2, "No such file or directory", "git")
+            return real(args, **kwargs)
+
+        with mock.patch.object(setup.subprocess, "run", run):
+            code, out, err, fake = self.run_setup(base_routes())
+        self.assert_one_fail(code, out, err, "repo")
+        self.assertEqual(fake.calls, [])
+
+    def test_an_answer_that_is_not_json_is_one_failure(self):
+        routes = base_routes()
+        routes[("GET", f"repos/{REPO}")] = (0, "<html>", "")
+        code, out, err, _ = self.run_setup(routes)
+        self.assert_one_fail(code, out, err, "repo")
+
+    def test_an_answer_without_the_expected_fields_is_one_failure(self):
+        for key, answer, step in (
+            (("GET", f"repos/{REPO}"), ok({}), "repo"),
+            (("GET", f"repos/{REPO}/actions/policies?per_page=100"), ok([]), "policy"),
+            (("GET", CALLER_PATH), ok({"content": 5}), "caller"),
+            (("GET", f"repos/{REPO}/rules/branches/main?per_page=100"), ok([{"type": "required_status_checks"}]), "check"),
+        ):
+            with self.subTest(key=key):
+                routes = base_routes()
+                routes[key] = answer
+                code, out, err, fake = self.run_setup(routes)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(out.strip().splitlines()[-1].split(":")[0], f"FAIL {step}", out)
+                self.assertNotIn("Traceback", out + err)
+                self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
+
+
 class SecretsTest(SetupCase):
     def test_gh_errors_are_shown_on_one_line(self):
         routes = base_routes()

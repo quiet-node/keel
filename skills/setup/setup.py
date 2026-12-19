@@ -23,7 +23,8 @@ Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`
    that pull request forever.
 
 Running again changes nothing already set. Exit 0 when every step is set, 1 when a step waits for
-the user (ASK or TODO), 2 when a step is refused or fails. JSON reaches gh only through --input
+the user (ASK or TODO), 2 when a step is refused or fails, including when gh or git cannot run or
+gh answers with something other than the JSON expected. JSON reaches gh only through --input
 files. Python 3 standard library only.
 """
 
@@ -37,6 +38,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(".")  # the project's checkout; main sets it from --root
+STEP = "repo"  # the step of the last gh call, named when its answer lacks a field
 CALLER = ".github/workflows/keel-pr-check.yml"
 TEMPLATE = Path(__file__).resolve().parents[1] / "pr-check" / "keel-pr-check.yml"
 ZEROS = "0" * 40
@@ -89,12 +91,17 @@ def gh_run(args, cwd):
 
 def gh(step, *args, payload=None, missing_ok=False):
     """Run gh in ROOT and return its stdout; raise Stop on failure, or NotFound on HTTP 404 with missing_ok."""
+    global STEP
+    STEP = step
     with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as sent:
         if payload is not None:
             json.dump(payload, sent)
             sent.flush()
             args = (*args, "--input", sent.name)
-        code, out, err = gh_run(list(args), ROOT)
+        try:
+            code, out, err = gh_run(list(args), ROOT)
+        except OSError as error:
+            raise Stop(f"FAIL {step}: cannot run gh: {error.strerror}; install the GitHub CLI") from None
     if code == 0:
         return out
     if missing_ok and "(HTTP 404)" in err:
@@ -104,13 +111,20 @@ def gh(step, *args, payload=None, missing_ok=False):
 
 
 def gh_json(step, *args, payload=None, missing_ok=False):
-    """Run gh and parse its stdout as JSON."""
-    return json.loads(gh(step, *args, payload=payload, missing_ok=missing_ok))
+    """Run gh and parse its stdout as JSON; raise Stop when it is not JSON."""
+    out = gh(step, *args, payload=payload, missing_ok=missing_ok)
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise Stop(f"FAIL {step}: gh printed something that is not JSON") from None
 
 
 def git(root, *args, step="caller"):
     """Run git in root and return its stdout; raise Stop on failure."""
-    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+    try:
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise Stop(f"FAIL {step}: cannot run git: {error.strerror}") from None
     if done.returncode != 0:
         raise Stop(f"FAIL {step}: git {args[0]} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
     return done.stdout
@@ -309,6 +323,9 @@ def main(argv=None):
         return 1
     except Stop as stop:
         print(stop)
+        return 2
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
+        print(f"FAIL {STEP}: gh answered without the expected fields ({type(error).__name__}: {error})")
         return 2
     return 0
 

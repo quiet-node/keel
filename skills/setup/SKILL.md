@@ -15,7 +15,7 @@ The script acts on the GitHub repository that the remote `origin` fetches from a
 2. Show every line of the output, unchanged.
 3. If the last line is `ASK merge: <url>`, the script opened a pull request that adds `.github/workflows/keel-pr-check.yml`. Ask the user once whether to merge it, naming the URL. On a clear yes, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/setup/setup.py" --merge` and show every line again. On anything else, stop: the user can run `/keel:setup` later.
 4. If the last line starts with `TODO`, tell the user what it asks, for example to merge the pull request by hand when a branch rule refuses the merge, and to run `/keel:setup` again after.
-5. Exit 2 means a step was refused or failed: show the `FAIL` line and stop.
+5. Exit 2 means a step was refused or failed, including when `gh` or `git` cannot run or `gh` answers in an unexpected form: show the `FAIL` line and stop.
 
 ## Never
 
