@@ -352,10 +352,11 @@ class RequiredCheckTest(SetupCase):
     def test_a_failed_caller_probe_is_an_error_not_a_wait(self):
         routes = base_routes("private")
         routes[("GET", CALLER_PATH)] = (1, "", "gh: Server Error (HTTP 500)\n")
+        routes[("pr", "list")] = ok([{"url": PR_URL, "isCrossRepository": False}])
         code, out, _, fake = self.run_setup(routes)
         self.assertEqual(code, 2)
-        self.assertIn("FAIL caller:", out)
-        self.assertNotIn("ASK", out)
+        self.assertEqual(out.strip().splitlines()[-1], "FAIL caller: gh: Server Error (HTTP 500)")
+        self.assertNotIn(("pr", "list"), fake.keys())
         self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
     def test_every_call_names_the_repository(self):
@@ -378,10 +379,7 @@ class CallerPullRequestTest(SetupCase):
     def test_opens_the_caller_pull_request_and_asks(self):
         bare = self.make_git_repos()
         before = self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.git("branch", "--list")
-        routes = self.routes()
-        listed = iter([ok([]), ok([{"number": 5, "url": PR_URL, "headRefOid": "x"}])])
-        routes[("pr", "list")] = lambda args: next(listed)
-        code, out, _, fake = self.run_setup(routes)
+        code, out, _, fake = self.run_setup(self.routes())
         self.assertEqual(code, 1, out)
         self.assertEqual(out.strip().splitlines()[-1], f"ASK merge: {PR_URL}")
         self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
@@ -464,6 +462,15 @@ class MergeTest(SetupCase):
         self.assertIn("DONE check:", out)
         keys = fake.keys()
         self.assertLess(keys.index(("pr", "merge")), keys.index(("POST", f"repos/{REPO}/rulesets")))
+
+    def test_a_merge_that_leaves_main_without_the_caller_waits(self):
+        routes = self.routes()
+        routes[("GET", CALLER_PATH)] = NOT_FOUND
+        code, out, _, fake = self.run_setup(routes, "--merge")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"DONE merge: merged {PR_URL}", out)
+        self.assertEqual(out.strip().splitlines()[-1], "TODO caller: not on main yet; run /keel:setup again")
+        self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
     def test_a_refused_merge_leaves_one_todo(self):
         code, out, _, fake = self.run_setup(self.routes(merge=(1, "", "GraphQL: Base branch policy prohibits the merge\n")), "--merge")
