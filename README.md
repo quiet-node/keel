@@ -208,11 +208,11 @@ A fourth reviewer, Rules-weakening, joins when the pull request changes a rules 
 3. The loop stops at the first clean round.
 4. After a fourth round that is not clean, Keel stops and tells the owner. The owner decides what happens next.
 
-A round 3 or 4 whose previous head is no longer an ancestor of the new head (after a rebase) reviews the whole pull request instead. The verifier also checks each defect of the previous round: it is resolved only when a test that failed before the fix passes at the head.
+A round 3 or 4 whose previous head is no longer an ancestor of the new head (after a rebase) reviews the whole pull request instead. The verifier also checks each defect of the previous round: it is resolved only when a test that failed before the fix passes at the head, or, for a fix to text only, when the text is right at the head.
 
 A new push after a clean round starts a new series at round 1.
 
-**Fixing.** A proven defect gets a failing test before its fix: commit the test, then the fix, then run the next round.
+**Fixing.** A proven defect gets a failing test before its fix: commit the test, then the fix, then run the next round. A fix to text only, such as a typo or a wrong comment, needs no test.
 
 **Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is listed as a note. A note does not block a clean result.
 
