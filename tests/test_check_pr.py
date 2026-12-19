@@ -774,6 +774,55 @@ class RulesBypassTest(TempDirCase):
                 repo, base = self.linked_repo(f".claude/out{len(target)}", target)
                 self.assertEqual(self.rules_line(repo, base, self.edit_beside_code(repo)), "PASS rules-alone")
 
+    def test_link_that_is_the_rules_folder_makes_its_target_rules(self):
+        for rule in ("docs/decisions/", "docs/decisions/**"):
+            with self.subTest(rule=rule):
+                repo, base = self.linked_repo("docs/decisions", "../tools", rules=[rule])
+                self.assertEqual(
+                    self.rules_line(repo, base, self.edit_beside_code(repo)),
+                    "FAIL rules-alone: changed rules paths [tools/x.md] together with other paths [src/a.rs]",
+                )
+
+    def test_link_on_part_of_a_rules_glob_makes_its_target_rules(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["docs/rules/**"]), {"real/rules/x.md": "x\n", "src/a.rs": "a\n"})
+        repo.link("docs", "real")
+        base = repo.commit("link")
+        self.assertEqual(
+            self.rules_line(repo, base, self.edit_beside_code(repo, "real/rules/x.md")),
+            "FAIL rules-alone: changed rules paths [real/rules/x.md] together with other paths [src/a.rs]",
+        )
+
+    def test_chain_of_links_makes_its_end_rules(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md"]), {"AGENTS.md": "x\n", "src/a.rs": "a\n"})
+        repo.link("CLAUDE.md", "a")
+        repo.link("a", "AGENTS.md")
+        base = repo.commit("links")
+        self.assertEqual(
+            self.rules_line(repo, base, self.edit_beside_code(repo, "AGENTS.md")),
+            "FAIL rules-alone: changed rules paths [AGENTS.md] together with other paths [src/a.rs]",
+        )
+
+    def test_link_on_the_config_folder_makes_the_live_config_rules(self):
+        repo = GitRepo(self.tmp / "repo")
+        repo.put("cfg/keel.toml", config_toml())
+        repo.put("src/a.rs", "a\n")
+        repo.link(".claude", "cfg")
+        base = repo.commit("base")
+        head = self.edit_beside_code(repo, "cfg/keel.toml")
+        self.assertEqual(keel_config.rules_paths(repo.path, base, head, {}), ["cfg/keel.toml"])
+
+    def test_cycle_of_links_is_safe(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md", "docs/**"]), {"tools/x.md": "x\n", "src/a.rs": "a\n"})
+        repo.link("CLAUDE.md", "b")
+        repo.link("b", "CLAUDE.md")
+        base = repo.commit("links")
+        self.assertEqual(self.rules_line(repo, base, self.edit_beside_code(repo)), "PASS rules-alone")
+
+    def test_link_to_its_own_folder_fails_closed(self):
+        repo, base = self.linked_repo("loop", ".", rules=["CLAUDE.md"])
+        with self.assertRaisesRegex(keel_config.ChangeError, "too many names"):
+            keel_config.rules_paths(repo.path, base, self.edit_beside_code(repo), {})
+
     def test_rules_glob_ignores_case(self):
         repo, base = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md"]), {"CLAUDE.md": "x\n", "src/a.rs": "a\n"})
         repo.put("claude.md", "y\n")

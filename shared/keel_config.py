@@ -2,14 +2,14 @@
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
 ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, read_blobs, link_targets, rules_among, ChangeError). The schema keywords used by shared/keel.schema.json
-are interpreted here with the standard library only. Python 3.13 or later
-(PurePosixPath.full_match with case_sensitive) and git 2.40 or later (--attr-source).
+diff, parse_raw, read_blobs, tree_links, follow, names_of, landings, rules_among, ChangeError).
+The schema keywords used by shared/keel.schema.json are interpreted here with the standard
+library only. Python 3.13 or later (PurePosixPath.full_match with case_sensitive) and git 2.40 or
+later (--attr-source).
 """
 
 import json
 import math
-import posixpath
 import re
 import subprocess
 import tomllib
@@ -306,28 +306,74 @@ def read_blobs(repo_dir, oids):
     return blobs
 
 
-def link_targets(repo_dir, commits, globs):
-    """Return the in-repository targets of the symbolic links in commits whose own path matches globs.
+# The most links one name may pass through, as Linux's MAXSYMLINKS, and the most names one path may
+# be read under; a name past either limit cannot be judged.
+MAX_HOPS = 40
+MAX_NAMES = 256
 
-    Each target is normalized relative to the link's folder; "" means the whole repository. A
-    target that is absolute or leaves the repository is left out. Chains of links are not
-    followed. O(N) time and space for N entries in the trees, plus the bytes of the link blobs.
+
+def tree_links(repo_dir, tree):
+    """Return {path: target} for the symbolic links of the tree or commit tree, in one ls-tree and one cat-file.
+
+    O(N) time and space for N tree entries, plus the bytes of the link blobs.
     """
-    links = set()
-    for commit in commits:
-        for entry in git(repo_dir, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0"):
-            meta, _, path = entry.partition("\t")
-            mode, _, oid = meta.partition(" blob ")
-            if mode == "120000" and matches(path, globs):
-                links.add((path, oid))
-    blobs = read_blobs(repo_dir, (oid for _, oid in links))
-    targets = set()
-    for path, oid in links:
-        target = blobs.get(oid, b"").decode("utf-8", "surrogateescape")
-        joined = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
-        if target and not target.startswith("/") and joined != ".." and not joined.startswith("../"):
-            targets.add("" if joined == "." else joined)
-    return sorted(targets)
+    links = {}
+    for entry in git(repo_dir, "ls-tree", "-r", "-z", "--full-tree", tree).split("\0"):
+        meta, _, path = entry.partition("\t")
+        mode, _, oid = meta.partition(" blob ")
+        if mode == "120000":
+            links[path] = oid
+    blobs = read_blobs(repo_dir, links.values())
+    return {path: blobs.get(oid, b"").decode("utf-8", "surrogateescape") for path, oid in links.items()}
+
+
+def follow(path, links):
+    """Return where path lands once every link in links on the way is followed, or None.
+
+    Names are compared ignoring case, as links is keyed. None means the name leaves the
+    repository, is absolute, or passes more than MAX_HOPS links, so it reads nothing in the
+    repository. O(MAX_HOPS x len(path)) time.
+    """
+    parts, done, hops = path.split("/"), [], 0
+    while parts:
+        part = parts.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not done:
+                return None
+            done.pop()
+            continue
+        target = links.get("/".join([*done, part]).casefold())
+        if target is None:
+            done.append(part)
+            continue
+        hops += 1
+        if hops > MAX_HOPS or not target or target.startswith("/"):
+            return None
+        parts = target.split("/") + parts
+    return "/".join(done)
+
+
+def names_of(path, landings):
+    """Return every name that reads path through the links of one tree, path included.
+
+    landings is [(link path, where it lands)]. A name below a link's landing is also read below the
+    link. Raise ChangeError past MAX_NAMES names, as a link to its own folder gives endless names.
+    O(MAX_NAMES x L x len(path)) time for L links.
+    """
+    names, todo = {path}, [path]
+    while todo:
+        name = todo.pop()
+        for link, landing in landings:
+            if is_under(name, landing):
+                alias = link + name[len(landing) :] if landing else f"{link}/{name}"
+                if alias not in names:
+                    if len(names) == MAX_NAMES:
+                        raise ChangeError(f"too many names read {path} through symbolic links: remove the link loop")
+                    names.add(alias)
+                    todo.append(alias)
+    return names
 
 
 def is_under(path, target):
@@ -341,22 +387,31 @@ def rules_globs(config):
     return [*ALWAYS_RULES, *config.get("paths", {}).get("rules", [])]
 
 
-def rules_among(records, config, targets=()):
+def landings(repo_dir, tree):
+    """Return [(link path, where it lands)] for the links of tree that land inside the repository."""
+    links = tree_links(repo_dir, tree)
+    folded = {path.casefold(): target for path, target in links.items()}
+    found = ((path, follow(path, folded)) for path in links)
+    return [(path, landing) for path, landing in found if landing is not None]
+
+
+def rules_among(records, config, link_sets=()):
     """Return the paths of records that are rules paths, in record order.
 
-    A path is a rules path when it matches rules_globs(config), ignoring case, when either side of
-    its record is a symbolic link or a submodule, or when it is one of targets or lies below one.
-    O(P x (G + T) x len(path)) time for P records, G globs, and T targets, O(P) space.
+    A path is a rules path when either side of its record is a symbolic link or a submodule, or
+    when any name that reads it matches rules_globs(config), ignoring case. The names are the path
+    itself and, for each [(link path, where it lands)] of link_sets, every name names_of gives.
+    Raise ChangeError when names_of does. O(P x S x MAX_NAMES x (G + L) x len(path)) time for P
+    records, S link sets, G globs, and L links, O(P + MAX_NAMES) space.
     """
     globs = rules_globs(config)
-    return [
-        record.path
-        for record in records
-        if record.old_mode in LINK_MODES
-        or record.new_mode in LINK_MODES
-        or matches(record.path, globs)
-        or any(is_under(record.path, target) for target in targets)
-    ]
+
+    def is_rules(record):
+        if record.old_mode in LINK_MODES or record.new_mode in LINK_MODES or matches(record.path, globs):
+            return True
+        return any(matches(name, globs) for links in link_sets if links for name in names_of(record.path, links))
+
+    return [record.path for record in records if is_rules(record)]
 
 
 def rules_paths(repo_dir, base, head, config):
@@ -366,17 +421,21 @@ def rules_paths(repo_dir, base, head, config):
     revisions in repo_dir; one that starts with - is refused. The change is judged on the tree
     `git merge-tree --write-tree` lands, not on base...head, so a branch with more than one merge
     base cannot hide a rules change, and a rename on the base side into a rules path counts.
-    A symbolic link on base or head whose own path is a rules path makes its target a rules path:
-    the target is normalized relative to the link's folder, a folder target covers everything
-    below it, and a target that is absolute or leaves the repository is ignored. Raises
-    ChangeError on an unsafe revision, a conflict, unrelated histories, or a git failure.
+    A changed path also counts when it is read under a rules path through the symbolic links of
+    base, head, or the landed tree: each link is followed to its end through every further link,
+    on any folder of the name, and a link that lands on a folder reads everything below it. So a
+    rules file's content never changes beside code, whether the link is the file, its folder, a
+    folder above it, or a chain. A link that is absolute, leaves the repository, or passes more
+    than MAX_HOPS links reads nothing here and is ignored. Raises ChangeError on an unsafe
+    revision, a conflict, unrelated histories, a git failure, or a path read under more than
+    MAX_NAMES names, as a link to its own folder gives.
 
     Time: one git rev-parse per revision, one git merge-tree (proportional to the trees changed on
-    either side), one git ls-tree per side (O(N) for N tree entries) with one cat-file of the
-    link blobs, and one git diff over the changed trees, then O(P x (G + T) x len(path)) for P
-    changed paths, G globs, and T link targets. Space: O(N + P) beyond git's own.
+    either side), one git ls-tree and one cat-file of the link blobs per tree (O(N) for N tree
+    entries), O(L x MAX_HOPS x len(path)) to follow L links, and one git diff over the changed
+    trees, then rules_among's time for P changed paths. Space: O(N + P + MAX_NAMES) beyond git's own.
     """
     base_hash, head_hash = commit_hash(repo_dir, base), commit_hash(repo_dir, head)
     tree = squash_tree(repo_dir, base_hash, head_hash)
-    targets = link_targets(repo_dir, (base_hash, head_hash), rules_globs(config))
-    return rules_among(parse_raw(diff(repo_dir, base_hash, tree, "--raw")), config, targets)
+    link_sets = [landings(repo_dir, side) for side in (base_hash, head_hash, tree)]
+    return rules_among(parse_raw(diff(repo_dir, base_hash, tree, "--raw")), config, link_sets)
