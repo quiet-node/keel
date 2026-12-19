@@ -153,7 +153,10 @@ class Load(unittest.TestCase):
         self.assertEqual(str(caught.exception), "paths.harness: unknown key")
 
     def test_config_error_is_an_exception_carrying_a_string(self):
-        self.assertTrue(issubclass(keel_config.ConfigError, Exception))
+        with self.assertRaises(Exception) as caught:
+            keel_config.loads(VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n', "x")
+        self.assertIs(type(caught.exception), keel_config.ConfigError)
+        self.assertEqual(caught.exception.args, ("paths.harness: unknown key",))
 
 
 if __name__ == "__main__":

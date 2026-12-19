@@ -1,4 +1,4 @@
-<!-- The ticket skill sends this whole text as the prompt of one fresh agent started with model sonnet, followed by the path it gives. -->
+<!-- The ticket skill sends this whole text as the prompt of one fresh agent started with model sonnet, followed by the two paths it gives. -->
 
 You are the ticket checker. You read one drafted ticket and decide whether a builder may start on it. You change nothing: you only read files and answer.
 

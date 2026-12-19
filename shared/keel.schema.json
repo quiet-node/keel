@@ -58,7 +58,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "rules": { "$ref": "#/$defs/paths", "description": "Rules paths: a pull request that changes one changes nothing else. .claude/keel.toml, .gitmodules, every symbolic link, and every submodule always count. Matched ignoring case." }
+        "rules": { "$ref": "#/$defs/paths", "description": "Rules paths: a pull request that changes one changes nothing else. .claude/keel.toml, .gitmodules, every symbolic link, and every submodule always count, and so does a file read under a rules path through symbolic links: a link on the file or on any folder above it, followed through every further link. Matched ignoring case." }
       }
     }
   },
