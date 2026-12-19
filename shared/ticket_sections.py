@@ -100,8 +100,6 @@ _FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
 # An HTML block comment: from a line that starts with <!-- to the end marker or the end of the text.
 _BLOCK_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-# An inline HTML comment: it hides text only when it closes in the same paragraph.
-_INLINE_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 # A blank line ends a paragraph.
 _PARAGRAPH_BREAK = re.compile(r"(\n[ \t]*\n)")
 # GitHub ends a line at \n, \r or \r\n only; str.splitlines also splits on \x0b, \x85, \u2028 and more.
@@ -162,6 +160,24 @@ def _heading_key(line):
     return text.strip().casefold()
 
 
+def _without_inline_comments(paragraph):
+    """Return paragraph without the inline HTML comments that close in it. O(n).
+
+    An opener with no end marker after it hides nothing, and neither can any later opener, so
+    the scan stops there instead of searching to the end once per opener.
+    """
+    kept = []
+    start = 0
+    while (opened := paragraph.find("<!--", start)) != -1:
+        closed = paragraph.find("-->", opened + 4)
+        if closed == -1:
+            break
+        kept.append(paragraph[start:opened])
+        start = closed + 3
+    kept.append(paragraph[start:])
+    return "".join(kept)
+
+
 def _shown_text(lines):
     """Return the text of (line, kind) pairs as GitHub shows it.
 
@@ -176,7 +192,7 @@ def _shown_text(lines):
         if kind == "block":
             text = _BLOCK_COMMENT.sub("", text)
         elif kind == "prose":
-            text = "".join(_INLINE_COMMENT.sub("", part) for part in _PARAGRAPH_BREAK.split(text))
+            text = "".join(_without_inline_comments(part) for part in _PARAGRAPH_BREAK.split(text))
         runs.append(text)
     return "\n".join(runs)
 
