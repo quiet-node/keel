@@ -820,8 +820,10 @@ class RulesBypassTest(TempDirCase):
 
     def test_link_to_its_own_folder_fails_closed(self):
         repo, base = self.linked_repo("loop", ".", rules=["CLAUDE.md"])
-        with self.assertRaisesRegex(keel_config.ChangeError, "too many names"):
-            keel_config.rules_paths(repo.path, base, self.edit_beside_code(repo), {})
+        code, out, err = self.check(repo, base, self.edit_beside_code(repo))
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertRegex(err, r"^input error: more than 256 names read \S+ through symbolic links")
 
     def test_rules_glob_ignores_case(self):
         repo, base = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md"]), {"CLAUDE.md": "x\n", "src/a.rs": "a\n"})

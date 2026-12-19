@@ -370,7 +370,7 @@ def names_of(path, landings):
                 alias = link + name[len(landing) :] if landing else f"{link}/{name}"
                 if alias not in names:
                     if len(names) == MAX_NAMES:
-                        raise ChangeError(f"too many names read {path} through symbolic links: remove the link loop")
+                        raise ChangeError(f"more than {MAX_NAMES} names read {path} through symbolic links, as a link to its own folder gives")
                     names.add(alias)
                     todo.append(alias)
     return names
@@ -407,6 +407,7 @@ def rules_among(records, config, link_sets=()):
     globs = rules_globs(config)
 
     def is_rules(record):
+        """Tell whether record's path is a rules path."""
         if record.old_mode in LINK_MODES or record.new_mode in LINK_MODES or matches(record.path, globs):
             return True
         return any(matches(name, globs) for links in link_sets if links for name in names_of(record.path, links))
