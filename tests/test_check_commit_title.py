@@ -85,6 +85,11 @@ class TitleTest(CliCase):
     def test_space_required_after_colon(self):
         self.assert_fails(self.title("feat:x"), "a space is required after the colon")
 
+    def test_exactly_one_space_after_colon(self):
+        for title in ("feat:  x", "feat: \tx"):
+            with self.subTest(title=title):
+                self.assert_fails(self.title(title), "title error: use exactly one space after the colon")
+
     def test_empty_description_rejected(self):
         self.assert_fails(self.title("feat: "), "the description is empty")
 
@@ -226,6 +231,9 @@ class MessageTest(CliCase):
     def test_two_identities_pass(self):
         other = "Signed-off-by: Bob <bob@example.com>"
         self.assertEqual(self.message(f"fix: x\n\n{self.SIGNOFF}\n{other}\n")[0], 0)
+
+    def test_blank_line_must_follow_title(self):
+        self.assert_fails(self.message(f"fix: x\n{self.SIGNOFF}\n"), "message error: a blank line must follow the title")
 
     def test_bad_title_in_message_rejected(self):
         self.assert_fails(self.message(f"wip: x\n\n{self.SIGNOFF}\n"), "title error: type 'wip'")
