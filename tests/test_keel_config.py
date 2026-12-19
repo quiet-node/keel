@@ -111,6 +111,14 @@ class RulesAmong(unittest.TestCase):
         ]
         self.assertEqual(self.rules(records), ["docs/a", "docs/b", "docs/c", "vendor/lib", "vendor/old"])
 
+    def test_alias_below_a_landing_whose_folded_length_differs_keeps_its_folders(self):
+        landing = [("docs/rules", "STRASSE")]
+        self.assertEqual(keel_config.names_of("stra\u00dfe/x", landing), {"stra\u00dfe/x", "docs/rules/x"})
+        self.assertEqual(keel_config.names_of("STRASSE", landing), {"STRASSE", "docs/rules"})
+        self.assertEqual(keel_config.names_of("strassex/y", landing), {"strassex/y"})
+        records = [record("stra\u00dfe/x"), record("src/a.rs")]
+        self.assertEqual(keel_config.rules_among(records, {"paths": {"rules": ["docs/rules/"]}}, [landing]), ["stra\u00dfe/x"])
+
     def test_a_config_without_paths_still_has_the_fixed_rules(self):
         self.assertEqual(keel_config.rules_among([record(".claude/keel.toml")], {}), [".claude/keel.toml"])
 

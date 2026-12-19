@@ -382,15 +382,17 @@ def names_of(path, landings):
     """Return every name that reads path through the links of one tree, path included.
 
     landings is [(link path, where it lands)]. A name below a link's landing is also read below the
-    link. Raise ChangeError past MAX_NAMES names, as a link to its own folder gives endless names.
-    O(MAX_NAMES x L x len(path)) time for L links.
+    link: the alias is the link followed by the name's segments below the landing, counted by
+    segment since fold may change a name's length. Raise ChangeError past MAX_NAMES names, as a
+    link to its own folder gives endless names. O(MAX_NAMES x L x len(path)) time for L links.
     """
     names, todo = {path}, [path]
     while todo:
         name = todo.pop()
         for link, landing in landings:
             if is_under(name, landing):
-                alias = link + name[len(landing) :] if landing else f"{link}/{name}"
+                depth = len(landing.split("/")) if landing else 0
+                alias = "/".join([link, *name.split("/")[depth:]])
                 if alias not in names:
                     if len(names) == MAX_NAMES:
                         raise ChangeError(f"more than {MAX_NAMES} names read {path} through symbolic links, as a link to its own folder gives")
@@ -400,9 +402,14 @@ def names_of(path, landings):
 
 
 def is_under(path, target):
-    """Tell whether path is target or lies below it, comparing names through fold; "" covers every path."""
-    folded, under = fold(path), fold(target)
-    return not under or folded == under or folded.startswith(under + "/")
+    """Tell whether path is target or lies below it, comparing segment by segment through fold.
+
+    "" covers every path. Segments are compared, not string prefixes, because fold may change a
+    name's length (straße folds to strasse), so a caller can count the landing's segments to find
+    the rest of the name.
+    """
+    under = [fold(part) for part in target.split("/")] if target else []
+    return [fold(part) for part in path.split("/")[: len(under)]] == under
 
 
 def rules_globs(config):
