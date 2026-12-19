@@ -7,7 +7,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "shared"))
 
-import keel_config  # noqa: E402
 import ticket_sections  # noqa: E402
 
 CHECKER = ROOT / "skills" / "ticket" / "checker.md"
@@ -19,35 +18,24 @@ class CheckerTest(unittest.TestCase):
         self.body = CHECKER.read_text(encoding="utf-8")
 
     def test_rules(self):
-        for needle in (
-            "shared/ticket_sections.py",
-            "order",
-            "records",
-            "invariants",
-            "needs-decision",
-            "pull_requests.size.limit",
-            "slice plan",
-            "3 slices",
-            "PASS",
-            "REWRITE",
-            "OWNER",
-        ):
+        for needle in ("shared/ticket_sections.py", "**Filled.**", "**One thing.**", "`PASS`", "`REWRITE`"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.body)
 
-    def test_recheck_inputs_and_scope(self):
+    def test_dropped_rules_stay_dropped(self):
         for needle in (
-            "On a re-check",
-            "your previous answer",
-            "`diff -u`",
-            "still open, and why it is not fixed",
-            "A fixed finding gets no line.",
-            "only on lines the diff changes",
-            "an `OWNER` conflict anywhere",
-            "Never report a new `REWRITE` finding on a line the diff does not change.",
+            "OWNER",
+            "records",
+            "invariants",
+            "needs-decision",
+            "slice plan",
+            "re-check",
+            "diff -u",
+            "keel.toml",
+            "Must not break",
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.body)
+                self.assertNotIn(needle, self.body)
 
     def test_verdict_is_the_first_line(self):
         self.assertRegex(self.body, r"(?i)first line")
@@ -59,11 +47,15 @@ class CheckerTest(unittest.TestCase):
                 self.assertNotIn(name, self.body)
 
     def test_fixture_tickets_have_every_section(self):
-        config = keel_config.load_file(FIXTURES / "project" / ".claude" / "keel.toml")
         for path in sorted(FIXTURES.glob("*.md")):
             with self.subTest(fixture=path.name):
                 body = path.read_text(encoding="utf-8")
-                self.assertEqual(ticket_sections.missing_sections(body, config), [])
+                self.assertEqual(ticket_sections.missing_sections(body), [])
+
+    def test_one_complete_fixture_per_type(self):
+        for ticket_type in ticket_sections.TYPES:
+            with self.subTest(type=ticket_type):
+                self.assertTrue((FIXTURES / f"ok-{ticket_type}.md").is_file())
 
 
 if __name__ == "__main__":

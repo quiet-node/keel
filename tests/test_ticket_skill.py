@@ -34,7 +34,7 @@ class SkillTest(unittest.TestCase):
         fields, _ = split(SKILL)
         self.assertEqual(
             fields["allowed-tools"],
-            "Bash(python3 *check_ticket.py* *), Bash(diff -u *), Bash(gh issue create *), Read, Write, Agent",
+            "Bash(python3 *check_ticket.py* *), Bash(gh issue create *), Read, Write, Agent",
         )
 
     def test_at_most_three_passes(self):
@@ -44,11 +44,18 @@ class SkillTest(unittest.TestCase):
         self.assertIn("When the third pass still answers `REWRITE`, start no fourth pass", step4)
         self.assertIn("files it as is or asks for a rewrite", step4)
 
-    def test_recheck_passes_previous_answer_and_diff(self):
+    def test_no_config_and_no_recheck_protocol(self):
+        fields, body = split(SKILL)
+        for needle in ("--config", "keel.toml", "diff -u", "OWNER", "previous answer"):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, body + fields["allowed-tools"])
+
+    def test_checker_gets_only_the_body_path(self):
         _, body = split(SKILL)
         step3 = re.search(r"^3\. .*?(?=^4\. )", body, re.S | re.M).group(0)
-        self.assertIn("diff -u", step3)
-        self.assertIn("the checker's previous answer", step3)
+        self.assertIn("subagent_type: Explore", step3)
+        self.assertIn("followed by the path BODY and nothing else", step3)
+        self.assertNotIn("CLAUDE_PROJECT_DIR", step3)
 
     def test_filing_waits_for_the_owner(self):
         _, body = split(SKILL)

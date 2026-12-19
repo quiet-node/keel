@@ -21,7 +21,6 @@ class SkillTest(unittest.TestCase):
             "git branch --show-current",
             "ticket number",
             "gh issue view",
-            "tickets.types",
             "differ",
             "check_commit_title.py",
             'git commit -s -m "<title>"',
@@ -32,6 +31,8 @@ class SkillTest(unittest.TestCase):
         ):
             with self.subTest(required=required):
                 self.assertIn(required, self.text)
+        self.assertNotIn("tickets.types", self.text)
+        self.assertNotIn("keel.toml", self.text)
         self.assertEqual(self.text.count("git commit"), 1)
         self.assertNotIn("git push", self.text.replace("Never push", ""))
 
