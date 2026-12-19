@@ -97,16 +97,29 @@ class FakeGh:
         return sent
 
 
+def stored_policy(policy, number):
+    """Return policy as GET actions/policies/<id> prints it, shaped like a live answer."""
+    return {"id": number, "target": "actions", "source_type": "Repository", "source": REPO, "node_id": "x", "created_at": "x", "updated_at": "x", **policy}
+
+
+def summary(stored):
+    """Return the summary GET actions/policies lists for a stored policy: no conditions, no rules."""
+    return {key: value for key, value in stored.items() if key not in ("conditions", "rules")}
+
+
 def base_routes(visibility="public", policies=(), caller_on_main=True, rules=()):
-    """Return routes for a repository in the given state."""
-    return {
+    """Return routes for a repository in the given state; policies are stored policies."""
+    routes = {
         ("GET", f"repos/{REPO}"): ok(repo(visibility)),
-        ("GET", f"repos/{REPO}/actions/policies?per_page=100"): ok({"total_count": len(policies), "policies": list(policies)}),
+        ("GET", f"repos/{REPO}/actions/policies?per_page=100"): ok({"total_count": len(policies), "policies": [summary(stored) for stored in policies]}),
         ("POST", f"repos/{REPO}/actions/policies"): ok({"id": 1}),
         ("GET", CALLER_PATH): ok(contents(EXPECTED_CALLER)) if caller_on_main else NOT_FOUND,
         ("GET", f"repos/{REPO}/rules/branches/main?per_page=100"): ok(list(rules)),
         ("POST", f"repos/{REPO}/rulesets"): ok({"id": 2}),
     }
+    for stored in policies:
+        routes[("GET", f"repos/{REPO}/actions/policies/{stored['id']}")] = ok(stored)
+    return routes
 
 
 def required(checks):
@@ -263,18 +276,33 @@ class PolicyTest(SetupCase):
         self.assertEqual(setup.POLICY, readme_policy())
 
     def test_an_equal_policy_is_kept(self):
-        existing = {**readme_policy(), "id": 9, "name": "other name", "source_type": "Repository", "created_at": "x"}
-        code, out, _, fake = self.run_setup(base_routes(policies=[existing]))
-        self.assertIn("PASS policy:", out)
-        self.assertNotIn(("POST", f"repos/{REPO}/actions/policies"), fake.keys())
+        for name in ("Allow pull_request_target for Keel", "other name"):
+            with self.subTest(name=name):
+                existing = stored_policy({**readme_policy(), "name": name}, 36235)
+                code, out, _, fake = self.run_setup(base_routes(policies=[existing]))
+                self.assertIn("PASS policy:", out)
+                self.assertIn(("GET", f"repos/{REPO}/actions/policies/36235"), fake.keys())
+                self.assertNotIn(("POST", f"repos/{REPO}/actions/policies"), fake.keys())
 
     def test_a_different_policy_does_not_count(self):
         other = readme_policy()
         other["enforcement"] = "evaluate"
         wider = readme_policy()
         wider["conditions"]["workflow_path"]["include"] = [".github/workflows/*.yml"]
-        code, out, _, fake = self.run_setup(base_routes(policies=[other, wider]))
+        more = readme_policy()
+        more["rules"][0]["parameters"]["allowed_events"] = ["pull_request_target", "workflow_run"]
+        policies = [stored_policy({**policy, "name": f"other {number}"}, number) for number, policy in enumerate((other, wider, more), 1)]
+        code, out, _, fake = self.run_setup(base_routes(policies=policies))
         self.assertIn("DONE policy:", out)
+        self.assertIn(("POST", f"repos/{REPO}/actions/policies"), fake.keys())
+
+    def test_a_changed_policy_with_our_name_is_refused(self):
+        changed = readme_policy()
+        changed["conditions"]["workflow_path"]["include"] = [".github/workflows/*.yml"]
+        code, out, _, fake = self.run_setup(base_routes(policies=[stored_policy(changed, 7)]))
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.strip().splitlines()[-1], "FAIL policy: policy 7 is named Allow pull_request_target for Keel but allows something else; check it by hand")
+        self.assertFalse([key for key in fake.keys() if key[0] != "GET"])
 
     def test_a_failed_policy_stops_before_the_ruleset(self):
         routes = base_routes()

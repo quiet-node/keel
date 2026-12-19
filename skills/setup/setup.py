@@ -178,9 +178,14 @@ def ensure_policy(repo):
         return
     name = repo["full_name"]
     listed = gh_json("policy", "api", f"repos/{name}/actions/policies?per_page=100")
-    if any(same_policy(policy) for policy in listed.get("policies", [])):
+    # The list holds summaries without conditions or rules, so each policy is read in full.
+    stored = [gh_json("policy", "api", f"repos/{name}/actions/policies/{summary['id']}") for summary in listed["policies"]]
+    if any(same_policy(policy) for policy in stored):
         print(f"PASS policy: pull_request_target already allowed for {CALLER}")
         return
+    for policy in stored:
+        if policy["name"].lower() == POLICY["name"].lower():
+            raise Stop(f"FAIL policy: policy {policy['id']} is named {POLICY['name']} but allows something else; check it by hand")
     gh("policy", "api", "--method", "POST", f"repos/{name}/actions/policies", payload=POLICY)
     print(f"DONE policy: allowed pull_request_target for {CALLER} only")
 
