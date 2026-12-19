@@ -4,7 +4,7 @@ This is the API Keel's skills and checks import: load(), load_file(), loads(), m
 ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
 diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, names_of, landings, rules_among, ChangeError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
-library only. Python 3.13 or later (PurePosixPath.full_match with case_sensitive) and git 2.40 or
+library only. Python 3.13 or later (PurePosixPath.full_match) and git 2.40 or
 later (--attr-source).
 """
 
@@ -162,12 +162,13 @@ def fold(name):
 
     A checkout on macOS or Windows reads CLAUDE.md and claude.md as one file, and macOS also reads
     straße and STRASSE, or an accent written as one character or as two, as one file. This is
-    Unicode's canonical caseless match (D145), NFD(casefold(NFD(name))): the inner NFD gives
-    casefold every character decomposed, and the outer NFD puts its result in one canonical form,
-    so canonically equal spellings compare equal. Every name comparison in this module goes
-    through fold, so no two of them disagree.
+    Unicode's canonical caseless match (D145) is NFD(casefold(NFD(name))): the inner NFD gives
+    casefold every character decomposed, and the outer form puts its result in one canonical form,
+    so canonically equal spellings compare equal. The outer form here is NFC, which joins the same
+    spellings as NFD but keeps a composed letter one character, so a glob's ? or [...] still
+    matches it once. Every name comparison in this module goes through fold, so no two disagree.
     """
-    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold())
 
 
 def matches(path, patterns):
@@ -181,7 +182,7 @@ def matches(path, patterns):
         raise TypeError("patterns must be a list of globs, not one string")
     posix = PurePosixPath(fold(path))
     return any(
-        posix.full_match(fold(pattern + "**" if pattern.endswith("/") else pattern), case_sensitive=True)
+        posix.full_match(fold(pattern + "**" if pattern.endswith("/") else pattern))
         for pattern in patterns
     )
 

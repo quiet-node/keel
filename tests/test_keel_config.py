@@ -81,6 +81,12 @@ class Matches(unittest.TestCase):
         self.assertTrue(keel_config.matches("\u0390.md", ["\u0399\u0308\u0301.md"]))
         self.assertFalse(keel_config.matches("strase.md", ["STRASSE.md"]))
 
+    def test_one_letter_written_composed_or_decomposed_is_one_glob_character(self):
+        self.assertTrue(keel_config.matches("docs/\u00e9.md", ["docs/?.md"]))
+        self.assertTrue(keel_config.matches("docs/e\u0301.md", ["docs/?.md"]))
+        self.assertTrue(keel_config.matches("\ud55c.md", ["?.md"]))
+        self.assertTrue(keel_config.matches("\u00e9.md", ["[\u00e9].md"]))
+
 
 def record(path, old="100644", new="100644"):
     """Return a raw diff record for path with these modes."""
