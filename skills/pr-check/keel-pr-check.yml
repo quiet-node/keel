@@ -1,7 +1,8 @@
 # Copy to .github/workflows/keel-pr-check.yml in the project.
 # Replace the zeros with the full 40-character Keel commit hash to adopt.
 # pull_request_target runs this file from the default branch, so a pull request cannot edit its own check.
-# It is safe here because the called workflow runs no pull request code and uses no secret.
+# It is safe here because the called workflow runs no pull request code and no secret reaches it:
+# the one token it holds is used only to fetch the ticket, in a step that runs no pull request code.
 name: Keel pull request check
 
 on:

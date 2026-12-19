@@ -2,7 +2,7 @@
 
 The caller runs on pull_request_target, so GitHub runs the default branch's copy of it and a pull
 request cannot edit its own check. That trigger is safe only while no step runs pull request code,
-no secret is used, credentials are not kept, permissions are least privilege, and every action is
+no secret reaches pull request code, credentials are not kept, permissions are least privilege, and every action is
 pinned by full hash; SafetyTest holds both the caller and the reusable workflow to that.
 """
 
