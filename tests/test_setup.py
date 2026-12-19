@@ -63,11 +63,13 @@ def key_of(args):
 class FakeGh:
     """Answer gh calls from routes and record each call with the JSON it was sent."""
 
-    def __init__(self, routes):
+    def __init__(self, routes, root):
         self.routes = routes
+        self.root = root
         self.calls = []
 
-    def __call__(self, args):
+    def __call__(self, args, cwd):
+        assert Path(cwd) == self.root, "gh runs in the project's checkout"
         payload = None
         if "--input" in args:
             payload = json.loads(Path(args[args.index("--input") + 1]).read_text(encoding="utf-8"))
@@ -91,7 +93,7 @@ def base_routes(visibility="public", policies=(), caller_on_main=True, rules=())
         ("GET", f"repos/{REPO}/actions/policies?per_page=100"): ok({"total_count": len(policies), "policies": list(policies)}),
         ("POST", f"repos/{REPO}/actions/policies"): ok({"id": 1}),
         ("GET", CALLER_PATH): ok(contents(EXPECTED_CALLER)) if caller_on_main else NOT_FOUND,
-        ("GET", f"repos/{REPO}/rules/branches/main"): ok(list(rules)),
+        ("GET", f"repos/{REPO}/rules/branches/main?per_page=100"): ok(list(rules)),
         ("POST", f"repos/{REPO}/rulesets"): ok({"id": 2}),
     }
 
@@ -119,7 +121,7 @@ class SetupCase(unittest.TestCase):
         (self.root / ".claude" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
 
     def run_setup(self, routes, *argv):
-        fake = FakeGh(routes)
+        fake = FakeGh(routes, self.root)
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(setup, "gh_run", fake), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = setup.main([*argv, "--root", str(self.root)])
@@ -291,8 +293,18 @@ class CallerPullRequestTest(SetupCase):
         self.assertEqual(create[create.index("--head") + 1], "chore/keel-setup")
         self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 1)
 
+    def test_a_pull_request_from_a_fork_is_ignored(self):
+        self.make_git_repos()
+        fork = {"url": "https://github.com/acme/notes/pull/9", "isCrossRepository": True}
+        code, out, _, fake = self.run_setup(self.routes([fork]))
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("pull/9", out)
+        self.assertIn(("pr", "create"), fake.keys())
+        (listed,) = [args for key, args, _ in fake.calls if key == ("pr", "list")]
+        self.assertIn("url,isCrossRepository", listed)
+
     def test_an_open_pull_request_is_reused(self):
-        code, out, _, fake = self.run_setup(self.routes([{"url": PR_URL}]))
+        code, out, _, fake = self.run_setup(self.routes([{"url": PR_URL, "isCrossRepository": False}]))
         self.assertEqual(code, 1)
         self.assertIn(f"PASS caller: pull request {PR_URL} open", out)
         self.assertNotIn(("pr", "create"), fake.keys())
@@ -317,7 +329,7 @@ class CallerPullRequestTest(SetupCase):
 class MergeTest(SetupCase):
     def routes(self, files=(".github/workflows/keel-pr-check.yml",), head_text=EXPECTED_CALLER, merge=(0, "", "")):
         routes = base_routes("private", caller_on_main=False)
-        routes[("pr", "list")] = ok([{"url": PR_URL}])
+        routes[("pr", "list")] = ok([{"url": PR_URL, "isCrossRepository": False}])
         routes[("pr", "view")] = ok({"headRefOid": "abc", "files": [{"path": path} for path in files]})
         routes[("GET", f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=abc")] = ok(contents(head_text))
         merged = []
@@ -360,6 +372,22 @@ class MergeTest(SetupCase):
         code, out, _, fake = self.run_setup(base_routes("private", rules=[]), "--merge")
         self.assertEqual(code, 0)
         self.assertNotIn(("pr", "merge"), fake.keys())
+
+
+class NotFoundTest(SetupCase):
+    def test_a_404_outside_the_caller_probe_is_a_failure(self):
+        for key, step in (
+            (("GET", f"repos/{REPO}/actions/policies?per_page=100"), "policy"),
+            (("POST", f"repos/{REPO}/actions/policies"), "policy"),
+            (("GET", f"repos/{REPO}/rules/branches/main?per_page=100"), "check"),
+            (("POST", f"repos/{REPO}/rulesets"), "check"),
+        ):
+            with self.subTest(key=key):
+                routes = base_routes()
+                routes[key] = NOT_FOUND
+                code, out, _, _ = self.run_setup(routes)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(out.strip().splitlines()[-1], f"FAIL {step}: gh: Not Found (HTTP 404)")
 
 
 class SecretsTest(SetupCase):

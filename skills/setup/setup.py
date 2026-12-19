@@ -33,6 +33,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+ROOT = Path(".")  # the project's checkout; main sets it from --root
 CALLER = ".github/workflows/keel-pr-check.yml"
 TEMPLATE = Path(__file__).resolve().parents[1] / "pr-check" / "keel-pr-check.yml"
 ZEROS = "0" * 40
@@ -76,31 +77,31 @@ class Wait(Exception):
     """A step that waits for the user; the message is the line to print."""
 
 
-def gh_run(args):
-    """Run gh with args, no shell; return (exit code, stdout, stderr)."""
-    done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+def gh_run(args, cwd):
+    """Run gh with args in cwd, no shell; return (exit code, stdout, stderr)."""
+    done = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, check=False)
     return done.returncode, done.stdout, done.stderr
 
 
-def gh(step, *args, payload=None):
-    """Run gh and return its stdout; raise NotFound on HTTP 404 and Stop on any other failure."""
+def gh(step, *args, payload=None, missing_ok=False):
+    """Run gh in ROOT and return its stdout; raise Stop on failure, or NotFound on HTTP 404 with missing_ok."""
     with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as sent:
         if payload is not None:
             json.dump(payload, sent)
             sent.flush()
             args = (*args, "--input", sent.name)
-        code, out, err = gh_run(list(args))
+        code, out, err = gh_run(list(args), ROOT)
     if code == 0:
         return out
-    if "(HTTP 404)" in err:
+    if missing_ok and "(HTTP 404)" in err:
         raise NotFound()
     first = err.strip().splitlines()[0] if err.strip() else f"gh exited {code}"
     raise Stop(f"FAIL {step}: {first}")
 
 
-def gh_json(step, *args, payload=None):
+def gh_json(step, *args, payload=None, missing_ok=False):
     """Run gh and parse its stdout as JSON."""
-    return json.loads(gh(step, *args, payload=payload))
+    return json.loads(gh(step, *args, payload=payload, missing_ok=missing_ok))
 
 
 def git(root, *args):
@@ -165,16 +166,17 @@ def ensure_policy(repo):
 def caller_on(repo, ref):
     """Return the caller's text on ref, or None when it is not there."""
     try:
-        found = gh_json("caller", "api", f"repos/{repo['full_name']}/contents/{CALLER}?ref={ref}")
+        found = gh_json("caller", "api", f"repos/{repo['full_name']}/contents/{CALLER}?ref={ref}", missing_ok=True)
     except NotFound:
         return None
     return base64.b64decode(found["content"]).decode("utf-8")
 
 
 def open_pull_request(repo):
-    """Return the URL of the open pull request from BRANCH, or None."""
-    found = gh_json("caller", "pr", "list", "--repo", repo["full_name"], "--head", BRANCH, "--state", "open", "--json", "url")
-    return found[0]["url"] if found else None
+    """Return the URL of the open pull request from BRANCH of this repository, never a fork's, or None."""
+    found = gh_json("caller", "pr", "list", "--repo", repo["full_name"], "--head", BRANCH, "--state", "open", "--json", "url,isCrossRepository")
+    own = [pull["url"] for pull in found if pull.get("isCrossRepository") is False]
+    return own[0] if own else None
 
 
 def push_caller(root, repo, text):
@@ -247,7 +249,7 @@ def ensure_caller(root, repo, sha, merge_now):
 def ensure_check(repo):
     """Require CHECK on the default branch unless an active rule already does."""
     name, default = repo["full_name"], repo["default_branch"]
-    rules = gh_json("check", "api", f"repos/{name}/rules/branches/{default}")
+    rules = gh_json("check", "api", f"repos/{name}/rules/branches/{default}?per_page=100")
     for rule in rules:
         if rule.get("type") == "required_status_checks":
             if any(check.get("context") == CHECK for check in rule["parameters"]["required_status_checks"]):
@@ -263,7 +265,8 @@ def main(argv=None):
     parser.add_argument("--merge", action="store_true", help="the user confirmed: merge the caller pull request")
     parser.add_argument("--root", default=".", help="the project's checkout (default: .)")
     args = parser.parse_args(argv)
-    root = Path(args.root)
+    global ROOT
+    root = ROOT = Path(args.root)
     try:
         sha = keel_sha(root)
         repo = check_repo()
