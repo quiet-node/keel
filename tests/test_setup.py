@@ -185,6 +185,17 @@ class SetupCase(unittest.TestCase):
             code = setup.main([*argv, "--root", str(self.root)])
         return code, out.getvalue(), err.getvalue(), fake
 
+    def assert_every_call_names_the_repository(self, fake):
+        """Assert that each gh call names REPO: an api path under it, or --repo REPO."""
+        self.assertTrue(fake.calls)
+        for key, args, _ in fake.calls:
+            with self.subTest(key=key):
+                if args[0] == "api":
+                    self.assertTrue(key[1] == f"repos/{REPO}" or key[1].startswith(f"repos/{REPO}/"), key)
+                else:
+                    self.assertIn("--repo", args, key)
+                    self.assertEqual(args[args.index("--repo") + 1], REPO, key)
+
     def git(self, *args, cwd=None, check=True):
         done = subprocess.run(["git", *args], cwd=cwd or self.root, capture_output=True, text=True, check=check)
         return done.stdout.strip()
@@ -408,8 +419,13 @@ class RequiredCheckTest(SetupCase):
                 self.assertIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
     def test_a_weaker_ruleset_with_our_name_is_refused(self):
+        for name in ("Keel pull request check", "keel PULL request CHECK"):
+            with self.subTest(name=name):
+                self.assert_ruleset_named_refused(name)
+
+    def assert_ruleset_named_refused(self, name):
         routes = base_routes("private", rules=[required(PINNED, 29984001)])
-        routes[("GET", f"repos/{REPO}/rulesets?per_page=100&includes_parents=false")] = ok([{"id": 29984001, "name": "Keel pull request check", "target": "branch", "enforcement": "active"}])
+        routes[("GET", f"repos/{REPO}/rulesets?per_page=100&includes_parents=false")] = ok([{"id": 29984001, "name": name, "target": "branch", "enforcement": "active"}])
         code, out, _, fake = self.run_setup(routes)
         self.assertEqual(code, 2, out)
         self.assertEqual(out.strip().splitlines()[-1], "FAIL check: ruleset 29984001 is named Keel pull request check but does not require both pr-check / check from GitHub Actions and resolved review threads; check it by hand")
@@ -427,12 +443,7 @@ class RequiredCheckTest(SetupCase):
 
     def test_every_call_names_the_repository(self):
         _, _, _, fake = self.run_setup(base_routes())
-        for key, args, _ in fake.calls:
-            with self.subTest(key=key):
-                if args[0] == "api":
-                    self.assertTrue(key[1] == f"repos/{REPO}" or key[1].startswith(f"repos/{REPO}/"), key)
-                else:
-                    self.assertIn(REPO, args)
+        self.assert_every_call_names_the_repository(fake)
 
 
 class CallerPullRequestTest(SetupCase):
@@ -500,7 +511,7 @@ class CallerPullRequestTest(SetupCase):
 
 
 class MergeTest(SetupCase):
-    def routes(self, files=(".github/workflows/keel-pr-check.yml",), head_text=EXPECTED_CALLER, merge=(0, "", ""), base="main", merged_anyway=False):
+    def routes(self, files=((".github/workflows/keel-pr-check.yml", "ADDED"),), head_text=EXPECTED_CALLER, merge=(0, "", ""), base="main", merged_anyway=False):
         """Return routes for an open caller pull request; merged_anyway: gh merge fails after GitHub merged it."""
         routes = base_routes("private", caller_on_main=False)
         routes[("pr", "list")] = ok([{"url": PR_URL, "isCrossRepository": False}])
@@ -511,7 +522,7 @@ class MergeTest(SetupCase):
 
         def view(args):
             state = "MERGED" if is_merged() else "OPEN"
-            return ok({"headRefOid": "abc", "baseRefName": base, "state": state, "files": [{"path": path} for path in files]})
+            return ok({"headRefOid": "abc", "baseRefName": base, "state": state, "files": [{"path": path, "changeType": change, "additions": 1, "deletions": 0} for path, change in files]})
 
         def do_merge(args):
             merged.append(args)
@@ -546,6 +557,18 @@ class MergeTest(SetupCase):
         self.assertEqual(out.strip().splitlines()[-1], "TODO caller: not on main yet; run /keel:setup again")
         self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
+    def test_every_call_of_a_merge_run_names_the_repository(self):
+        failed = (1, "", "failed to delete remote branch chore/keel-setup\n")
+        for kwargs in ({}, {"merge": failed, "merged_anyway": True}):
+            with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
+                _, _, _, fake = self.run_setup(self.routes(**kwargs), "--merge")
+                keys = fake.keys()
+                for verb in ("list", "view", "merge"):
+                    self.assertIn(("pr", verb), keys)
+                if kwargs:
+                    self.assertEqual(keys.count(("pr", "view")), 2)
+                self.assert_every_call_names_the_repository(fake)
+
     def test_a_merge_whose_branch_delete_fails_names_the_branch(self):
         failed = (1, "", "failed to delete remote branch chore/keel-setup: HTTP 422\n")
         code, out, _, fake = self.run_setup(self.routes(merge=failed, merged_anyway=True), "--merge")
@@ -562,11 +585,17 @@ class MergeTest(SetupCase):
         self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
     def test_a_pull_request_with_more_than_the_caller_is_not_merged(self):
-        for kwargs in ({"files": (".github/workflows/keel-pr-check.yml", "src/x.py")}, {"head_text": "name: other\n"}):
+        for kwargs in (
+            {"files": ((".github/workflows/keel-pr-check.yml", "ADDED"), ("src/x.py", "ADDED"))},
+            {"files": ((".github/workflows/keel-pr-check.yml", "RENAMED"),)},
+            {"files": ((".github/workflows/keel-pr-check.yml", "MODIFIED"),)},
+            {"files": ()},
+            {"head_text": "name: other\n"},
+        ):
             with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
                 code, out, _, fake = self.run_setup(self.routes(**kwargs), "--merge")
                 self.assertEqual(code, 2)
-                self.assertIn("FAIL merge:", out)
+                self.assertEqual(out.strip().splitlines()[-1], f"FAIL merge: {PR_URL} does more than add the caller; check it by hand")
                 self.assertNotIn(("pr", "merge"), fake.keys())
 
     def test_a_pull_request_into_another_branch_is_not_merged(self):
@@ -597,6 +626,21 @@ class NotFoundTest(SetupCase):
                 code, out, _, _ = self.run_setup(routes)
                 self.assertEqual(code, 2, out)
                 self.assertEqual(out.strip().splitlines()[-1], f"FAIL {step}: gh: Not Found (HTTP 404)")
+
+
+class TemplateTest(SetupCase):
+    def test_a_template_without_exactly_one_zero_hash_is_refused(self):
+        for zeros in (0, 2):
+            with self.subTest(zeros=zeros):
+                template = self.tmp / f"template-{zeros}.yml"
+                template.write_text("uses: quiet-node/keel@" + "\nuses: quiet-node/keel@".join(["0" * 40] * zeros) + "\n", encoding="utf-8")
+                routes = base_routes("private", caller_on_main=False)
+                routes[("pr", "list")] = ok([{"url": PR_URL, "isCrossRepository": False}])
+                with mock.patch.object(setup, "TEMPLATE", template):
+                    code, out, _, fake = self.run_setup(routes)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(out.strip().splitlines()[-1], "FAIL caller: the caller template must hold exactly one zero hash")
+                self.assertNotIn(("pr", "list"), fake.keys())
 
 
 class BadAnswerTest(SetupCase):

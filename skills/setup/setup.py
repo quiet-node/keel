@@ -16,7 +16,7 @@ Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`
    `.claude/settings.json` pins Keel at, in a temporary detached worktree, push it to the branch
    chore/keel-setup, and open a pull request. The user's checkout is never changed. Without
    --merge the run stops with `ASK merge: <url>`; with --merge it squash merges that pull request
-   once it targets the default branch and holds the caller and nothing else, and deletes the
+   once it targets the default branch and adds the caller and does nothing else, and deletes the
    remote branch.
 4. check: once the caller is on the default branch, a ruleset that requires the check from the
    GitHub Actions app and every review conversation resolved before a merge; a ruleset that
@@ -265,14 +265,16 @@ def create_pull_request(repo, sha):
 
 
 def merge(repo, url, text):
-    """Squash merge the pull request at url into the default branch once it holds the caller and nothing else; raise Wait when GitHub refuses."""
+    """Squash merge the pull request at url into the default branch once it adds the caller and does nothing else; raise Wait when GitHub refuses."""
     name, default = repo["full_name"], repo["default_branch"]
     view = gh_json("merge", "pr", "view", url, "--repo", name, "--json", "headRefOid,baseRefName,files")
     if view["baseRefName"] != default:
         raise Stop(f"FAIL merge: {url} targets {view['baseRefName']}, not {default}; check it by hand")
     head = view["headRefOid"]
-    if [file["path"] for file in view["files"]] != [CALLER] or caller_on(repo, head) != text:
-        raise Stop(f"FAIL merge: {url} holds more than the caller; check it by hand")
+    # gh's files field carries each file's changeType. Only an added caller counts: a rename onto
+    # CALLER would delete its source file when merged.
+    if [(file["path"], file["changeType"]) for file in view["files"]] != [(CALLER, "ADDED")] or caller_on(repo, head) != text:
+        raise Stop(f"FAIL merge: {url} does more than add the caller; check it by hand")
     try:
         gh("merge", "pr", "merge", url, "--repo", name, "--squash", "--delete-branch", "--match-head-commit", head)
     except Stop:
