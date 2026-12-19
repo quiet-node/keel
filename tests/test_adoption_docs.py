@@ -1,5 +1,6 @@
 """Structural tests for the adoption steps of README.md."""
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -94,6 +95,23 @@ class AdoptionDocsTest(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, review)
+
+    def test_readme_settings_names_every_schema_key(self):
+        settings = section(README, "## Settings")
+        schema = json.loads((ROOT / "shared" / "keel.schema.json").read_text(encoding="utf-8"))
+
+        def keys(node, prefix=""):
+            for name, child in node.get("properties", {}).items():
+                if "properties" in child:
+                    yield from keys(child, f"{prefix}{name}.")
+                else:
+                    yield prefix + name
+
+        found = list(keys(schema))
+        self.assertTrue(found)
+        for key in found:
+            with self.subTest(key=key):
+                self.assertIn(f"`{key}`", settings)
 
 
 if __name__ == "__main__":
