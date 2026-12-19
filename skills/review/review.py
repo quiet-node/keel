@@ -488,7 +488,8 @@ def finish(out):
     """Check the verdicts and the pull request now, write review.json and replies.json, and return what to print.
 
     That is the result, and each proven defect that predates the pull request: it is never posted, so the owner
-    can open a ticket for it.
+    can open a ticket for it. A prior defect proven again counts as owned whatever its verdict says: it was posted
+    as this pull request's, and stays open until a round marks it fixed.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     claims = read_json(Path(out) / "claims.json", 2)
@@ -501,7 +502,9 @@ def finish(out):
     threads = {item["thread"]: item for item in threads_of(read_pages(Path(out) / "threads-now.json", 2))}
     expected = {claim["id"]: claim for claim in claims["claims"] + plan["prior_defects"]}
     items = check_verdicts(read_json(Path(out) / "verdicts.json", 1), expected)
-    proven = [{**item, "proof": scrubbed(item["proof"], out)} for item in items if item["verdict"] == "proven"]
+    prior_ids = {prior["id"] for prior in plan["prior_defects"]}
+    proven = [{**item, "proof": scrubbed(item["proof"], out), "owned": item["owned"] or item["id"] in prior_ids}
+              for item in items if item["verdict"] == "proven"]
     defects = [item for item in proven if item["owned"]]
     result = "clean" if not defects else "stopped" if plan["round"] == MAX_ROUND else "not_clean"
     review, replies = render(plan, result, proven, expected, threads)
