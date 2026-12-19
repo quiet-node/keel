@@ -12,6 +12,8 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
 `review.py` is `${CLAUDE_PLUGIN_ROOT}/skills/review/review.py`. Each run exits 0 when done, 1 when an agent answer is invalid, and 2 when the round stops: show its message to the owner and stop. Any other exit: show the error to the owner and stop.
 
+**Cleanup.** Once step 4 has added `<tmp>/head`, every stop, for any reason, first runs `git worktree remove --force <tmp>/head`. That covers an exit 1 or 2 of any later run, a failed post, and the end of step 9.
+
 1. **Preflight.** Run `mktemp -d` and note the folder as `<tmp>`. Run `gh repo view --json nameWithOwner,defaultBranchRef`: `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. Run `git fetch origin <default>`. The checkout must be on `<default>` (`git rev-parse --abbrev-ref HEAD`), equal to `origin/<default>` (`git rev-parse HEAD` and `git rev-parse origin/<default>`), and clean (`git status --porcelain` prints nothing); otherwise tell the owner and stop. Run `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`, and note `gh api user --jq .login` as `<me>`.
 
 2. **Fetch the pull request.** `<owner>` and `<name>` are the two parts of `<repo>`. Run these three:
@@ -22,7 +24,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
    gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@${CLAUDE_PLUGIN_ROOT}/skills/review/threads.graphql > <tmp>/threads.json
    ```
 
-   Read only `baseRefName` and `headRefOid` from the pull request: `gh pr view <n> --repo <repo> --json baseRefName,headRefOid --jq '[.baseRefName, .headRefOid] | @tsv'`. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `<base>` is `git rev-parse origin/<baseRefName>`, never the pull request's `baseRefOid`, which can lag behind. `<head>` is `headRefOid`.
+   Read only `baseRefName` and `headRefOid` from `<tmp>/pr.json`, never by fetching again, so they match what `plan` reads: `python3 -c 'import json, sys; pr = json.load(open(sys.argv[1])); print(pr["baseRefName"], pr["headRefOid"])' <tmp>/pr.json`. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `<base>` is `git rev-parse origin/<baseRefName>`, never the pull request's `baseRefOid`, which can lag behind. `<head>` is `headRefOid`.
 
 3. **Plan.** Run this.
 
@@ -49,10 +51,10 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
    python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" finish --out <tmp>
    ```
 
-   Exit 1 means the verifier's answer is invalid: start one fresh verifier with the same prompt plus the error line, once, write its answer over `<tmp>/verdicts.json`, and run `finish` again; a second exit 1: tell the owner, and stop. Exit 2 (the head moved, or a round appeared): post nothing, run `git worktree remove --force <tmp>/head`, and tell the owner.
+   Exit 1 means the verifier's answer is invalid: start one fresh verifier with the same prompt plus the error line, once, write its answer over `<tmp>/verdicts.json`, and run `finish` again; a second exit 1: tell the owner, and stop. Exit 2 (the head moved, or a round appeared): post nothing, and tell the owner.
 
 9. **Post.** Every post sends a file `finish` wrote, with `--input`; never pass a body as inline text or build JSON in the shell.
-   - Post the review: `gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json`. If it fails, post nothing more, run `git worktree remove --force <tmp>/head`, and tell the owner.
+   - Post the review: `gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json`. If it fails, post nothing more, and tell the owner.
    - Then, for each entry of `replies` in `<tmp>/replies.json`, in order, with `<comment>`, `<reply>`, and `<thread>` the entry's fields: post the reply, `gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>`; then, when `<thread>` is not null, resolve or reopen the thread, `gh api graphql --input <tmp>/<thread>`. Read nothing else from `replies.json`. If a step fails, tell the owner which entry, and go on with the next.
    - Then run `git worktree remove --force <tmp>/head`.
 

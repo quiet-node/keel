@@ -108,6 +108,16 @@ class SkillTest(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertIn(field, query)
 
+    def test_head_and_base_come_from_pr_json(self):
+        text = body()
+        self.assertIn("Read only `baseRefName` and `headRefOid` from `<tmp>/pr.json`", text)
+        self.assertNotIn("--json baseRefName,headRefOid", text)
+
+    def test_every_stop_after_the_worktree_removes_it(self):
+        text = body()
+        self.assertIn("**Cleanup.** Once step 4 has added `<tmp>/head`, every stop, for any reason, first runs "
+                      "`git worktree remove --force <tmp>/head`.", text)
+
     def test_lead_never_decides(self):
         text = body()
         self.assertIn("The lead never computes a result and never reads the diff, the pull request body", text)

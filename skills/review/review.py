@@ -59,7 +59,7 @@ FIXED, STILL_OPEN = "\u2705 Fixed", "\u274c Still open"
 OFF_DIFF_HEADING = "**Problems on lines this PR does not change**"
 NOTES_HEADING = "**Older problems** (in the code before this PR; they do not block)"
 STATUS_HEADING = re.compile(r"\*\*Round \d+'s problems\*\*")
-CELL = r"((?:\\.|[^\\|\n])*?)"  # one table cell, in which every pipe is escaped
+CELL = r"((?:\\\||[^|\n])*?)"  # one table cell: cell() and inline() put a backslash before every pipe
 STATUS_ROW = re.compile(rf"\| ({CLAIM_ID.pattern}) \| {CELL} \| ({FIXED}|{STILL_OPEN}) \|")
 PROBLEM_ROW = re.compile(rf"\| ({CLAIM_ID.pattern}) \| ({KINDS}) \| {CELL} \| {CELL} \| {CELL} \|")
 PROBLEM_HEADER = ["| # | Kind | Where | Problem | Proof |", "| --- | --- | --- | --- | --- |"]
@@ -281,9 +281,13 @@ def changed_paths(repo_dir, base, head):
     return paths
 
 
-def scope_of(repo_dir, number, since, head):
-    """Return "whole" for rounds 1 and 2, else "since", or "whole" when since is no ancestor of head."""
-    if number <= 2:
+def scope_of(repo_dir, number, since, head, legacy):
+    """Return "whole" for rounds 1 and 2, else "since".
+
+    Return "whole" also when since is no ancestor of head, or when the round before was a legacy issue
+    comment, whose problems are not carried forward and so get no check of their own.
+    """
+    if number <= 2 or legacy:
         return "whole"
     ancestor = git(repo_dir, "merge-base", "--is-ancestor", since, head, check=False).returncode == 0
     return "since" if ancestor else "whole"
@@ -382,7 +386,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
     paths = changed_paths(repo_dir, base, head)
     seats = list(REVIEWERS) + ([RULES_SEAT] if keel_config.rules_paths(repo_dir, base, head, config) else [])
     plan = {
-        "round": number, "scope": scope_of(repo_dir, number, since, head), "since": since, "head": head,
+        "round": number, "scope": scope_of(repo_dir, number, since, head, bool(series) and series[-1]["review"] is None), "since": since, "head": head,
         "base": base, "merge_base": merge_base, "n": pr["number"], "repo": repo, "ticket": ticket, "owners": owners,
         "seats": [{"seat": seat, "model": MODELS[seat]} for seat in [*seats, "verifier"]],
         "prior_defects": open_defects(series, threads, owners), "markers": len(markers),
@@ -516,11 +520,14 @@ def one_line(value):
 
 
 def inline(value):
-    """Return free text as one line of Markdown that renders as plain text and mentions no one.
+    """Return free text as one line of Markdown that renders as plain text, mentions no one, and links nothing.
 
-    Markdown punctuation is escaped, and every @ gets a zero-width space after it.
+    Markdown punctuation, ~ included, is escaped. A zero-width space goes after every @ and #, after the
+    colon of ://, and after www, so no mention, issue reference, or autolink forms.
     """
-    return re.sub(r"([\\`*_\[\]<>|])", r"\\\1", one_line(value)).replace("@", "@\u200b")
+    text = re.sub(r"([\\`*_\[\]<>|~])", r"\\\1", one_line(value))
+    text = re.sub(r"(www)(?=\.)", "\\1\u200b", text.replace("@", "@\u200b").replace("#", "#\u200b"), flags=re.I)
+    return text.replace("://", ":\u200b//")
 
 
 def code(value):

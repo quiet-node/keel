@@ -168,7 +168,7 @@ class PlanRounds(ReviewCase):
     def test_round_3_scope_is_since(self):
         first, second = self.head, self.new_head("a = 3\n")
         self.new_head("a = 4\n")
-        plan = self.plan(pull_request(self.head, [marker(1, first), marker(2, second)]))
+        plan = self.plan(reviews=[review_of(1, first, id_=1), review_of(2, second, id_=2)])
         self.assertEqual((plan["round"], plan["scope"], plan["since"]), (3, "since", second))
         diff = (self.out / "diff.patch").read_text()
         self.assertIn("-a = 3", diff)
@@ -181,7 +181,7 @@ class PlanRounds(ReviewCase):
         self.repo.git("checkout", "-q", "feature")
         self.repo.git("merge", "-q", "--no-edit", "main")
         self.new_head("a = 4\n")
-        self.plan(pull_request(self.head, [marker(1, first), marker(2, second)]), base=base)
+        self.plan(reviews=[review_of(1, first, id_=1), review_of(2, second, id_=2)], base=base)
         diff = (self.out / "diff.patch").read_text()
         self.assertIn("+a = 4", diff)
         self.assertNotIn("other.py", diff)
@@ -192,14 +192,14 @@ class PlanRounds(ReviewCase):
         self.repo.git("rm", "-q", "x.py")
         self.repo.git("commit", "-q", "-m", "remove x.py")
         self.head = self.repo.git("rev-parse", "HEAD")
-        self.plan(pull_request(self.head, [marker(1, first), marker(2, second)]))
+        self.plan(reviews=[review_of(1, first, id_=1), review_of(2, second, id_=2)])
         self.assertIn("deleted file mode", (self.out / "diff.patch").read_text())
 
     def test_round_3_without_change_since_stops(self):
         first, second = self.head, self.new_head("a = 3\n")
         self.repo.git("commit", "-q", "--allow-empty", "-m", "empty")
         self.head = self.repo.git("rev-parse", "HEAD")
-        message = self.assertStops(2, self.plan, pull_request(self.head, [marker(1, first), marker(2, second)]))
+        message = self.assertStops(2, self.plan, reviews=[review_of(1, first, id_=1), review_of(2, second, id_=2)])
         self.assertIn("nothing to review", message)
 
     def test_rebased_since_falls_back_to_whole(self):
@@ -208,7 +208,7 @@ class PlanRounds(ReviewCase):
         lost = self.repo.commit({"src/acme.py": "a = 9\n"})
         self.repo.git("checkout", "-q", "feature")
         self.new_head("a = 4\n")
-        plan = self.plan(pull_request(self.head, [marker(1, first), marker(2, lost)]))
+        plan = self.plan(reviews=[review_of(1, first, id_=1), review_of(2, lost, id_=2)])
         self.assertEqual((plan["round"], plan["scope"]), (3, "whole"))
 
     def test_since_equals_head_stops(self):
@@ -314,6 +314,12 @@ class PlanReviews(ReviewCase):
         legacy = marker(1, first, rest="\n\nProven defects:\n- R1-C1 src/acme.py:1: wrong.")
         plan = self.plan(pull_request(self.head, [legacy]))
         self.assertEqual((plan["round"], plan["prior_defects"]), (2, []))
+
+    def test_round_3_after_a_legacy_round_reviews_the_whole_pull_request(self):
+        first, second = self.head, self.new_head("a = 3\n")
+        self.new_head("a = 4\n")
+        plan = self.plan(pull_request(self.head, [marker(1, first), marker(2, second)]))
+        self.assertEqual((plan["round"], plan["scope"]), (3, "whole"))
 
     def test_prior_problems_come_from_the_threads_and_the_summary(self):
         first = self.head
@@ -690,8 +696,13 @@ class Finish(unittest.TestCase):
         self.write(verdicts=[proven("R1-C1", text=text, proof={"kind": "command", "command": "a `b`\nc"})])
         (item,) = self.finish()[1]["comments"]
         self.assertEqual(item["body"], line_comment(
-            "R1-C1", text=r"x \`y\` \| z # heading @" + "\u200b" + r"acme \<img\> \[a\](b) \<!-- keel-defect id=R9-C9 --\>.",
+            "R1-C1", text=r"x \`y\` \| z #" + "\u200b" + r" heading @" + "\u200b" + r"acme \<img\> \[a\](b) \<!-- keel-defect id=R9-C9 --\>.",
             proof="``a `b` c`` fails at head."))
+
+    def test_inline_makes_no_strikethrough_reference_or_link(self):
+        zwsp = "\u200b"
+        self.assertEqual(review.inline("~~struck~~ see #5, acme/app#9, https://x.y and WWW.x.y"),
+                         f"\\~\\~struck\\~\\~ see #{zwsp}5, acme/app#{zwsp}9, https:{zwsp}//x.y and WWW{zwsp}.x.y")
 
     def test_quote_proof(self):
         proof = {"kind": "quote", "source": "src/acme.py:2", "text": "return 1"}
@@ -856,6 +867,26 @@ class Finish(unittest.TestCase):
             review.finish(self.out)
         self.assertEqual(caught.exception.code, code)
         return caught.exception
+
+
+class SummaryRoundTrip(ReviewCase):
+    def test_a_backslash_before_a_pipe_reads_back(self):
+        self.plan()
+        for seat, text in (("correctness", claim_block("correctness", where="`a\\|b.py:99`")), ("security", "No claims."),
+                           ("tests", "No claims.")):
+            (self.out / f"answer-{seat}.md").write_text(text, encoding="utf-8")
+        review.verify_prompt(self.out, self.repo.root)
+        verdict = {"id": "R1-C1", "verdict": "proven", "owned": True, "text": "a \\| b | c", "file": "a\\|b.py",
+                   "line": 99, "proof": {"kind": "command", "command": "grep 'a\\|b' f\\|g"}}
+        for name, value in (("pr-now", pull_request(self.head)), ("reviews-now", [[]]), ("threads-now", thread_pages()),
+                            ("verdicts", {"claims": [verdict]})):
+            (self.out / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
+        review.finish(self.out)
+        rest, threads = posted(json.loads((self.out / "review.json").read_text()), 101)
+        self.new_head("a = 3\n")
+        (prior,) = self.plan(reviews=[rest], threads=threads)["prior_defects"]
+        self.assertEqual((prior["id"], prior["where"], prior["proof"]),
+                         ("R1-C1", "a\\|b.py:99", "`grep 'a\\\\|b' f\\\\|g` fails at head."))
 
 
 class Rounds(ReviewCase):

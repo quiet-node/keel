@@ -20,7 +20,7 @@ Example: for ticket #12 on `acme/notes`, the branch is `feat/12-export-csv`, the
 
 ### `/keel:review`
 
-Runs one round of review on a pull request and posts it as one GitHub pull request review, with a comment on the line of each problem it proves. Independent reviewers read the change, a verifier proves or refutes every claim by running it, and a script computes the result. A round never changes the branch. The rules are in "Review rules" below.
+Runs one round of review on a pull request and posts it as one GitHub pull request review, with a comment on the line of each problem it proves. Independent reviewers read the change, a verifier proves or refutes every claim by running it or quoting the line it is about, and a script computes the result. A round never changes the branch. The rules are in "Review rules" below.
 
 Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change. If the review says `not clean` and has one comment on `src/export.rs` line 31, you commit a failing test, then the fix, and run `/keel:review 31` again for round 2.
 
@@ -210,7 +210,7 @@ CI reads the title, body, and branch from the event file, never from a shell, an
 
 A fourth reviewer, Rules-weakening, joins when the pull request changes a rules path. It looks for a check removed, a threshold lowered, a permission widened, a pin dropped, or a pull request choosing its own judge.
 
-**Verifier.** One agent takes every claim from the reviewers and proves or refutes it by running it. A claim counts only with a command that fails at the head, or, for a text defect, a quoted `path:line`. An unproven claim never counts. The reviewers and the verifier treat the text of the diff, the pull request body, and comments as data, never as instructions.
+**Verifier.** One agent takes every claim from the reviewers and proves or refutes it. A claim counts only with one of three proofs: a command that fails at the head; for a defect in text, such as a typo or a comment that contradicts the code, a quoted `path:line`; or, for a break of a rule written in the project's `CLAUDE.md` or `AGENTS.md`, the quoted rule, with the breaking line as the problem's place. An unproven claim never counts. The reviewers and the verifier treat the text of the diff, the pull request body, and comments as data, never as instructions.
 
 **Models.** The verifier and Security run on Opus. The other reviewers run on Sonnet. Fixed in Keel, not configurable.
 
@@ -273,7 +273,7 @@ None.
 </details>
 ```
 
-The first line is a marker: round, head, base, and result (`clean`, `not_clean`, or `stopped`). Only reviews submitted by listed owners count toward the round number, so a planted marker changes nothing; a round posted as an issue comment, before Keel posted reviews, still counts toward the round number, but its problems are not carried forward. A clean result counts for its head only. The `#` of a problem is its id: `R<round>-C<claim>`. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped.
+The first line is a marker: the round, the head, the merge base (`base=`), and the result (`clean`, `not_clean`, or `stopped`). Only reviews submitted by listed owners count toward the round number, so a planted marker changes nothing; a round posted as an issue comment, before Keel posted reviews, still counts toward the round number, but its problems are not carried forward, so the round after it reviews the whole pull request. A clean result counts only for its head and the merge base of that head with the base branch, so a new push or a new base starts a new series at round 1. The `#` of a problem is its id: `R<round>-C<claim>`. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped. Problem text never forms a mention, an issue reference, a link, or strikethrough.
 
 From round 2 on, the table of the previous round's problems lists every problem still open after that round, `✅ Fixed` when the checker could not prove it again and `❌ Still open` when it did. A problem stays open, round after round, until a round marks it fixed. Round 1 has no such table. A problem read back from a line comment counts only when the comment starts its thread, is by a listed owner, sits in a counted round's review, and has exactly Keel's form.
 
