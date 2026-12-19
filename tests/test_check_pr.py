@@ -846,8 +846,17 @@ class RulesBypassTest(TempDirCase):
             "FAIL rules-alone: changed rules paths [foo/x.md] together with other paths [src/a.rs]",
         )
 
-    def test_name_with_too_many_steps_fails_closed(self):
+    def test_name_with_too_many_segments_fails_closed(self):
         repo, base = self.linked_repo(".claude/deep", "x/../" * 6000 + "tools")
+        code, out, err = self.check(repo, base, self.edit_beside_code(repo))
+        self.assertEqual((code, out), (2, ""))
+        self.assertRegex(err, r"^input error: more than 256 segments ")
+
+    def test_name_with_too_many_steps_fails_closed(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml(rules=["CLAUDE.md"]), {"tools/x.md": "x\n", "src/a.rs": "a\n"})
+        repo.link("x", "x/x/../../x/x/x")
+        repo.link("X", "x/x/../../x/x/x")
+        base = repo.commit("links")
         code, out, err = self.check(repo, base, self.edit_beside_code(repo))
         self.assertEqual((code, out), (2, ""))
         self.assertRegex(err, r"^input error: more than 10240 steps ")

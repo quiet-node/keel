@@ -306,10 +306,13 @@ def read_blobs(repo_dir, oids):
     return blobs
 
 
-# The most links one name may pass through, as Linux's MAXSYMLINKS, and the most names one path may
-# be read under; a name past either limit cannot be judged.
+# The most links one name may pass through, as Linux's MAXSYMLINKS; the most names one path may be
+# read under, and the most places one link may land; and the most segments one name may hold while
+# it is resolved. Resolving one name takes at most MAX_HOPS x MAX_NAMES steps. A name past a limit
+# other than MAX_HOPS cannot be judged.
 MAX_HOPS = 40
 MAX_NAMES = 256
+MAX_SEGMENTS = 256
 
 
 def tree_links(repo_dir, tree):
@@ -335,7 +338,8 @@ def follow(path, links):
     a Linux checkout read the exact path, a checkout that ignores case may read any of them, and
     every place reached counts, so no landing is lost. A way that leaves the repository, is
     absolute, or passes more than MAX_HOPS links reads nothing and adds no place. Raise ChangeError
-    past MAX_NAMES places or MAX_HOPS x MAX_NAMES steps. O(MAX_HOPS x MAX_NAMES x len(path)) time.
+    past MAX_NAMES places, MAX_SEGMENTS segments in one step, or MAX_HOPS x MAX_NAMES steps.
+    O(MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) time and space.
     """
     places, seen, todo = set(), set(), [((), tuple(path.split("/")), 0)]
     while todo:
@@ -346,6 +350,8 @@ def follow(path, links):
         if len(seen) > MAX_HOPS * MAX_NAMES:
             raise ChangeError(f"more than {MAX_HOPS * MAX_NAMES} steps resolve {path} through symbolic links")
         done, parts, hops = state
+        if len(done) + len(parts) > MAX_SEGMENTS:
+            raise ChangeError(f"more than {MAX_SEGMENTS} segments resolve {path} through symbolic links")
         if not parts:
             places.add("/".join(done))
             if len(places) > MAX_NAMES:
@@ -408,7 +414,11 @@ def rules_globs(config):
 
 
 def landings(repo_dir, tree):
-    """Return [(link path, where it lands)] for the links of tree that land inside the repository."""
+    """Return [(link path, a place it lands)] for each place follow gives for each link of tree.
+
+    A link with no place inside the repository is left out; one with several places gives a pair
+    for each. Raise ChangeError when follow does.
+    """
     links = tree_links(repo_dir, tree)
     folded = fold_links(links)
     return [(path, landing) for path in sorted(links) for landing in sorted(follow(path, folded))]
@@ -450,13 +460,14 @@ def rules_paths(repo_dir, base, head, config):
     folder above it, or a chain. A link that is absolute, leaves the repository, or passes more
     than MAX_HOPS links reads nothing here and is ignored. Raises ChangeError on an unsafe
     revision, a conflict, unrelated histories, a git failure, or a path read under more than
-    MAX_NAMES names, as a link to its own folder gives, or a link landing in more than MAX_NAMES
-    places.
+    MAX_NAMES names, as a link to its own folder gives, or a link that lands in more than MAX_NAMES
+    places, holds more than MAX_SEGMENTS segments while it is resolved, or takes more than
+    MAX_HOPS x MAX_NAMES steps to resolve.
 
     Time: one git rev-parse per revision, one git merge-tree (proportional to the trees changed on
     either side), one git ls-tree and one cat-file of the link blobs per tree (O(N) for N tree
-    entries), O(L x MAX_HOPS x MAX_NAMES x len(path)) to follow L links, and one git diff over the changed
-    trees, then rules_among's time for P changed paths. Space: O(N + P + MAX_NAMES) beyond git's own.
+    entries), O(L x MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) to follow L links, and one git diff over the changed
+    trees, then rules_among's time for P changed paths. Space: O(N + P + MAX_NAMES + MAX_HOPS x MAX_NAMES x MAX_SEGMENTS) beyond git's own.
     """
     base_hash, head_hash = commit_hash(repo_dir, base), commit_hash(repo_dir, head)
     tree = squash_tree(repo_dir, base_hash, head_hash)
