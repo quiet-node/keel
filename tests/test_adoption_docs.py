@@ -76,6 +76,7 @@ class AdoptionDocsTest(unittest.TestCase):
         other = "bag" + "ang"
         found = subprocess.run(["git", "grep", "-l", "-i", other], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(found.stdout, "")
+        self.assertEqual(found.returncode, 1, found.stderr)
 
     def test_readme_review_rules_state_the_fixed_policy(self):
         review = section(README, "## Review rules")
