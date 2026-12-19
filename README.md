@@ -231,20 +231,47 @@ A new push after a clean round starts a new series at round 1.
 
 **Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is listed as a note. A note does not block a clean result.
 
-**The round comment.** One short comment, always in this form:
+**The round comment.** One comment, written so a reader with no context can follow it, always in this form (shown for round 2):
 
 ```
-<!-- keel-review round=2 head=<hash> result=not_clean -->
-**Keel review round 2 of 4: not clean.** Head `<hash>`, scope whole PR.
+<!-- keel-review round=2 head=<hash> base=<hash> result=not_clean -->
+**Keel review of #12, round 2 of 4: not clean, 2 problems**
 
-Proven defects:
-- R2-C1 `src/export.rs:42`: an empty note list writes no header row. Proof: `cargo test export_empty` fails at head.
+**Round 1's problems**
 
-Notes (predate this PR, do not block):
+| # | Problem | Status |
+| --- | --- | --- |
+| 1 | A tag with a comma splits in two. | ❌ Still open |
+| 2 | A note with no title is dropped. | ✅ Fixed |
+
+**New problems**
+
+| # | Kind | Where | Problem |
+| --- | --- | --- | --- |
+| 1 | Correctness | `src/export.rs:31` | A tag with a comma splits in two. |
+| 2 | Test | `tests/export.rs:8` | The test asserts nothing about the header row. |
+
+**Older problems** (in the code before this PR; they do not block)
+
 None.
+
+<details><summary>Proof for each problem</summary>
+
+- **1** `R1-C1`, `src/export.rs:31`. Proof: `cargo test export_tags` fails at head.
+- **2** `R2-C1`, `tests/export.rs:8`. Proof: `tests/export.rs:8` reads `assert!(true)`.
+
+</details>
+
+<details><summary>How this review works</summary>
+
+(what the four reviewers look for, that a checker reproduces each problem, and the four-round limit)
+
+</details>
 ```
 
-The first line is a marker: round, head, and result (`clean`, `not_clean`, or `stopped`). Only comments by listed owners count toward the round number, so a planted marker changes nothing. A clean result counts for its head only.
+The first line is a marker: round, head, base, and result (`clean`, `not_clean`, or `stopped`). Only comments by listed owners count toward the round number, so a planted marker changes nothing. A clean result counts for its head only.
+
+From round 2 on, the table of the previous round's problems lists every problem that round proved, `✅ Fixed` when the checker could not prove it again and `❌ Still open` when it did; a problem that is still open is also a row under New problems. Round 1 has no such table. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped.
 
 ## Updating Keel
 

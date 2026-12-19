@@ -50,9 +50,23 @@ CLAIM = re.compile(
     r"- Claim: (?P<claim>[^\n]+)\n- Reproduce: (?P<reproduce>[^\n]+)"
 )
 CLAIM_ID = re.compile(r"R\d+-C\d+")
-DEFECT = re.compile(rf"- ({CLAIM_ID.pattern})[ :].*")
-DEFECTS_HEADING = "Proven defects:"
-RESULT_TEXT = {"clean": "clean", "not_clean": "not clean", "stopped": "stopped, the owner decides"}
+KIND = {"correctness": "Correctness", "security": "Security", "tests": "Test", RULES_SEAT: "Rule change"}
+SEAT_OF = {kind: seat for seat, kind in KIND.items()}
+DEFECTS_HEADING = "**New problems**"
+NOTES_HEADING = "**Older problems** (in the code before this PR; they do not block)"
+FIXED, STILL_OPEN = "\u2705 Fixed", "\u274c Still open"
+PROOF_SUMMARY = "<details><summary>Proof for each problem</summary>"
+ROW = re.compile(rf"\| (\d+) \| ({'|'.join(KIND.values())}) \| (.+?) \| (.*) \|")
+PROOF_ROW = re.compile(rf"- \*\*(\d+)\*\* `({CLAIM_ID.pattern})`(?:, .*?)?\. Proof: (.*)")
+EXPLANATION = (
+    "<details><summary>How this review works</summary>\n\n"
+    "Four reviewers each look for one kind of problem: correctness (the code does the wrong thing), "
+    "security (a way to cause harm or get around a rule), tests (a test that would not catch a bug), "
+    "and rule changes (an edit that weakens the project's rules; only when a rules file changes). "
+    "A checker then reproduces each problem, and a problem counts only when it does. "
+    f"A pull request gets at most {MAX_ROUND} rounds, and the review stops at the first round with no problems.\n\n"
+    "</details>"
+)
 
 
 class ReviewError(Exception):
@@ -340,8 +354,7 @@ def verdict_problem(item, claim):
         return "proven needs owned and text"
     line = item.get("line")
     has_place = text_ok(item.get("file")) and isinstance(line, int) and not isinstance(line, bool) and line > 0
-    placed = claim.get("where") or claim.get("text", "").startswith(f"{claim['id']} `")  # a prior defect's place
-    if not has_place and (placed or "file" in item or "line" in item):
+    if not has_place and (claim.get("where") or "file" in item or "line" in item):
         return "proven needs file and line"
     return None
 
@@ -380,7 +393,7 @@ def finish(out):
     defects = [item for item in proven if item["owned"]]
     notes = [item for item in proven if not item["owned"]]
     result = "clean" if not defects else "stopped" if plan["round"] == MAX_ROUND else "not_clean"
-    body = render(plan, result, defects, notes)
+    body = render(plan, result, defects, notes, expected)
     if len(body) > MAX_COMMENT_CHARS:
         raise ReviewError(2, f"the round comment is {len(body)} characters, over {MAX_COMMENT_CHARS}")
     (Path(out) / "round.md").write_text(body, encoding="utf-8")
@@ -414,47 +427,108 @@ def sentence(value):
     return value if value.endswith((".", "!", "?")) else value + "."
 
 
-def defect_line(item):
-    """Return the Markdown list line of one proven defect or note."""
-    where = " " + code(f"{item['file']}:{item['line']}") if "file" in item else ""
+def cell(value):
+    """Return value as one line of a Markdown table cell: no line break, and no bare pipe."""
+    return one_line(value).replace("|", "\\|")
+
+
+def where_of(item):
+    """Return the Where cell of a proven defect: its file and line as a code span, or none."""
+    return cell(code(f"{item['file']}:{item['line']}")) if "file" in item else "none"
+
+
+def table(rows):
+    """Return the Markdown table of (number, kind, where, text) rows."""
+    return ["| # | Kind | Where | Problem |", "| --- | --- | --- | --- |",
+            *(f"| {number} | {kind} | {where} | {text} |" for number, kind, where, text in rows)]
+
+
+def proof_line(number, item):
+    """Return the list line that gives the id, the place, and the proof of one problem."""
     proof = item["proof"]
     if proof["kind"] == "command":
         shown = f"{code(proof['command'])} fails at head."
     else:
         shown = f"{code(proof['source'])} reads {code(proof['text'])}."
-    return f"- {item['id']}{where}: {inline(sentence(item['text']))} Proof: {shown}"
+    place = f", {code(item['file'] + ':' + str(item['line']))}" if "file" in item else ""
+    return f"- **{number}** `{item['id']}`{place}. Proof: {shown}"
 
 
-def render(plan, result, defects, notes):
-    """Return the round comment: the marker line first, then the result, the defects, and the notes."""
-    scope = "whole PR" if plan["scope"] == "whole" else f"commits since `{plan['since']}`"
+def last_round_table(plan, still_open):
+    """Return the table of the round before's problems, each fixed or still open, then a blank line."""
+    rows = [f"| {prior['number']} | {prior['text']} | {STILL_OPEN if prior['id'] in still_open else FIXED} |"
+            for prior in plan["prior_defects"]]
+    return [f"**Round {plan['round'] - 1}'s problems**", "", "| # | Problem | Status |", "| --- | --- | --- |",
+            *rows, ""]
+
+
+def render(plan, result, defects, notes, expected):
+    """Return the round comment: the marker line, then tables a reader with no context can follow.
+
+    A problem of the round before is still open when the verifier proved it again, so it is among the
+    defects or the notes; otherwise it is fixed. expected maps each id to its claim or prior defect.
+    """
+    count = f"{len(defects)} problem{'' if len(defects) == 1 else 's'}"
+    summary = {"clean": "clean", "not_clean": f"not clean, {count}",
+               "stopped": f"not clean, {count}, the owner decides"}[result]
+    shown = defects + notes
+    rows = [(number, KIND[expected[item["id"]]["seat"]], where_of(item), inline(sentence(item["text"])))
+            for number, item in enumerate(shown, 1)]
+    proofs = ["", PROOF_SUMMARY, "", *(proof_line(number, item) for number, item in enumerate(shown, 1)),
+              "", "</details>"]
     return "\n".join([
         f"<!-- keel-review round={plan['round']} head={plan['head']} base={plan['merge_base']} result={result} -->",
-        f"**Keel review round {plan['round']} of {MAX_ROUND}: {RESULT_TEXT[result]}.** "
-        f"Head `{plan['head']}`, scope {scope}.",
+        f"**Keel review of #{plan['n']}, round {plan['round']} of {MAX_ROUND}: {summary}**",
         "",
+        *(last_round_table(plan, {item["id"] for item in shown}) if plan["prior_defects"] else []),
         DEFECTS_HEADING,
-        *([defect_line(item) for item in defects] or ["None."]),
         "",
-        "Notes (predate this PR, do not block):",
-        *([defect_line(item) for item in notes] or ["None."]),
+        *(table(rows[:len(defects)]) if defects else ["None."]),
+        "",
+        NOTES_HEADING,
+        "",
+        *(table(rows[len(defects):]) if notes else ["None."]),
+        *(proofs if shown else []),
+        "",
+        EXPLANATION,
     ]) + "\n"
 
 
-def parse_defects(body):
-    """Return {"id", "text"} for each line under Proven defects in a round comment, as rendered.
+def unwrap(code_span):
+    """Return the text of one code span as rendered by code(), unescaping the pipes of a table cell."""
+    return re.fullmatch(r"(`+) ?(.*?) ?\1", code_span.replace("\\|", "|"))[2]
 
-    The line is kept whole, as data for the verifier, so it needs no unescaping.
+
+def parse_defects(body):
+    """Return {"number", "id", "seat", "where", "text", "proof"} for each row under New problems in a round comment.
+
+    "where" is "file:line", or None; "text" and "proof" are kept as rendered, as data for the verifier, so they
+    need no unescaping. The id and the proof come from the Proof for each problem list, matched by number.
+    Nothing outside the New problems table is read as a defect, so the table of the round before is never one.
     """
     lines = [line.rstrip("\r") for line in body.split("\n")]
     if DEFECTS_HEADING not in lines:
         return []
-    found = []
+    rows = []
     for line in lines[lines.index(DEFECTS_HEADING) + 1:]:
-        defect = DEFECT.fullmatch(line)
-        if not defect:
+        row = ROW.fullmatch(line)
+        if row:
+            rows.append(row)
+        elif not line.startswith("|") and line.strip() not in ("", "None."):
             break
-        found.append({"id": defect[1], "text": line[2:]})
+    proofs = {}
+    if PROOF_SUMMARY in lines:
+        for line in lines[lines.index(PROOF_SUMMARY) + 1:]:
+            proof = PROOF_ROW.fullmatch(line)
+            if proof:
+                proofs[proof[1]] = proof
+    found = []
+    for row in rows:
+        proof = proofs.get(row[1])
+        if proof:
+            where = None if row[3] == "none" else unwrap(row[3])
+            found.append({"number": int(row[1]), "id": proof[2], "seat": SEAT_OF[row[2]], "where": where,
+                          "text": row[4], "proof": proof[3]})
     return found
 
 

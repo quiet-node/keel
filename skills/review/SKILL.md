@@ -38,5 +38,5 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
 10. **Tell the owner the result** that `finish` printed:
     - `clean`: the review is done for this head and base. Any later push, or a new base for the pull request, starts a new series at round 1.
-    - `not_clean`: for each proven defect, commit a test that fails first, then the fix, then run the next round. Rounds 1 and 2 review the whole pull request; rounds 3 and 4 review only the commits since the last round.
+    - `not_clean`: the comment's table of the previous round's problems says which are fixed and which are still open. For each proven defect, commit a test that fails first, then the fix, then run the next round. Rounds 1 and 2 review the whole pull request; rounds 3 and 4 review only the commits since the last round.
     - `stopped`: round 4 was not clean. Keel runs no further round; the owner decides.
