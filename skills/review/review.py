@@ -741,7 +741,8 @@ def unwrap(where):
 def section(lines, headers):
     """Return the lines under the first round heading whose table has one of headers, up to the next heading.
 
-    Both tables of a summary sit under a "### Round <n> Issues" heading, so the table's header row tells them apart.
+    The status table sits under "### Earlier Issues" and the new issues under "### Round <n> Issues"; older rounds used
+    other headings, so the table's header row tells them apart.
     """
     for start in (index for index, line in enumerate(lines) if ROUND_HEADING.fullmatch(line)):
         found = []
