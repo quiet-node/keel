@@ -113,6 +113,35 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(list(got), ["goal", "why"])
         self.assertEqual(got["goal"], "```make all```")
 
+    def test_closing_fence_indented_four_spaces_does_not_close(self):
+        body = "## Why\n```\ncode\n    ```\n## Goal\nx\n"
+        self.assertEqual(list(ticket_sections.parse(body)), ["why"])
+        for line in ("   ```", "```  ", "````"):
+            with self.subTest(line=line):
+                got = ticket_sections.parse(f"## Why\n```\ncode\n{line}\n## Goal\nx\n")
+                self.assertEqual(list(got), ["why", "goal"])
+
+    def test_heading_inside_html_comment_is_content(self):
+        body = "## Why\n<!--\n## Goal\nhidden\n-->\n## Out of scope\nn\n"
+        got = ticket_sections.parse(body)
+        self.assertEqual(list(got), ["why", "out of scope"])
+
+    def test_html_comment_closes_on_the_line_holding_the_end_marker(self):
+        got = ticket_sections.parse("## Why\n<!-- note -->\n## Goal\nx\n")
+        self.assertEqual(list(got), ["why", "goal"])
+
+    def test_unclosed_html_comment_swallows_the_rest(self):
+        self.assertEqual(list(ticket_sections.parse("## Why\n<!--\n## Goal\nx\n")), ["why"])
+
+    def test_fence_marker_inside_html_comment_does_not_open_a_fence(self):
+        got = ticket_sections.parse("## Why\n<!--\n```\n-->\n## Goal\nx\n")
+        self.assertEqual(list(got), ["why", "goal"])
+
+    def test_only_cr_and_lf_break_lines(self):
+        got = ticket_sections.parse("## Goal\nA\u2028## Why\u2029B\x85C\x0c\n## Out of scope\n")
+        self.assertEqual(list(got), ["goal", "out of scope"])
+        self.assertEqual(ticket_sections.parse("## Goal\rA\r## Why\rB"), {"goal": "A", "why": "B"})
+
     def test_names_filter_keeps_other_headings_as_content(self):
         body = "## Acceptance criteria\n### Slice 1\nitem\n## Goal\nA"
         got = ticket_sections.parse(body, names={"acceptance criteria", "goal"})
@@ -146,6 +175,24 @@ class MissingSectionsTest(unittest.TestCase):
     def test_no_response_counts_as_blank(self):
         body = self.body().replace("## Goal\ntext", "## Goal\n_No response_")
         self.assertEqual(ticket_sections.missing_sections(body), ["Goal"])
+
+    def test_section_holding_only_an_html_comment_is_blank(self):
+        for text in ("<!-- fill in -->", "<!--\nfill in\n-->", "<!-- a --> <!-- b -->", "<!-- a --> <!-- open"):
+            with self.subTest(text=text):
+                body = self.body().replace("## Why\ntext", f"## Why\n{text}")
+                self.assertEqual(ticket_sections.missing_sections(body), ["Why"])
+
+    def test_text_beside_an_html_comment_is_kept(self):
+        body = self.body().replace("## Why\ntext", "## Why\n<!-- note --> real")
+        self.assertEqual(ticket_sections.missing_sections(body), [])
+
+    def test_heading_only_inside_an_html_comment_is_missing(self):
+        body = self.body(drop=("Out of scope",)) + "\n<!--\n## Out of scope\nn\n-->\n"
+        self.assertEqual(ticket_sections.missing_sections(body), ["Out of scope"])
+
+    def test_heading_after_a_unicode_line_break_is_missing(self):
+        body = self.body().replace("\n## Out of scope\ntext", "\u2028## Out of scope\u2028text")
+        self.assertEqual(ticket_sections.missing_sections(body), ["Out of scope"])
 
     def test_missing_type_checks_only_the_common_sections(self):
         body = self.body("feat", drop=("Type",))
