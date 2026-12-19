@@ -68,10 +68,10 @@ SUBJECT, WHY, FIX = "Empty list gives the wrong count", "An empty list returns 1
 FENCED = "```\npython3 t.py\n```"
 
 
-def line_comment(id_, subject=SUBJECT, why=WHY, fix=FIX, found="correctness reviewer (Sonnet)",
+def line_comment(id_, subject=SUBJECT, why=WHY, fix=FIX, kind="Correctness", found="correctness reviewer (Sonnet)",
                  proven="checker (Opus), by running:", proof=FENCED):
     """Return the body of the line comment Keel posts for one problem."""
-    return (f"**issue (blocking): {subject}**\n\n{why}\n\n**Fix:** {fix}\n\n"
+    return (f"**issue (blocking): {subject}**\n\n{why}\n\n**Fix:** {fix}\n\n**Kind:** {kind}\n\n"
             f"<details><summary>Details</summary>\n\n**Found by:** {found}\n\n**Proven by:** {proven}\n\n"
             f"{proof}\n</details>\n\n<!-- keel-defect id={id_} -->")
 
@@ -700,6 +700,8 @@ GOLDEN_COMMENT = (
     "\n"
     "**Fix:** have `inline()` also break up `GH-<number>` and 40-character commit hashes.\n"
     "\n"
+    "**Kind:** Security\n"
+    "\n"
     "<details><summary>Details</summary>\n"
     "\n"
     "**Found by:** security reviewer (Opus)\n"
@@ -930,13 +932,14 @@ class Finish(unittest.TestCase):
         with mock.patch.object(review, "MAX_COMMENT_CHARS", 2000):
             self.assertIn("line comment", str(self.assertStops(2)))
 
-    def test_found_by_comes_from_the_seat(self):
-        for seat, found in (("security", "security reviewer (Opus)"), ("tests", "tests reviewer (Sonnet)"),
-                            ("rules_weakening", "rules-weakening reviewer (Sonnet)")):
+    def test_kind_and_found_by_come_from_the_seat(self):
+        for seat, kind, found in (("security", "Security", "security reviewer (Opus)"),
+                                  ("tests", "Test", "tests reviewer (Sonnet)"),
+                                  ("rules_weakening", "Rule change", "rules-weakening reviewer (Sonnet)")):
             with self.subTest(seat=seat):
                 self.write(verdicts=[proven("R1-C1")], seats={"R1-C1": seat})
                 (item,) = self.finish()[1]["comments"]
-                self.assertEqual(item["body"], line_comment("R1-C1", found=found))
+                self.assertEqual(item["body"], line_comment("R1-C1", kind=kind, found=found))
 
     def test_golden_round_1_not_clean(self):
         self.golden_round_1()
