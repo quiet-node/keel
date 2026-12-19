@@ -94,9 +94,6 @@ class ReviewCase(unittest.TestCase):
         self.base = self.repo.commit({"src/acme.py": "a = 1\n"}, "base")
         self.repo.git("checkout", "-q", "-b", "feature")
         self.head = self.repo.commit({"src/acme.py": "a = 2\n"}, "feature")
-        patcher = mock.patch("keel_config.rules_paths", create=True, return_value=[])
-        self.rules_paths = patcher.start()
-        self.addCleanup(patcher.stop)
         env = mock.patch.dict(os.environ, GIT_ENV)
         env.start()
         self.addCleanup(env.stop)
@@ -252,11 +249,20 @@ class PlanRefusals(ReviewCase):
 
 class PlanSeats(ReviewCase):
     def test_rules_seat_joins_on_rules_path(self):
-        self.rules_paths.return_value = [".claude/keel.toml"]
+        self.head = self.repo.commit({".claude/keel.toml": "version = 1\n"})
         plan = self.plan()
         self.assertIn("rules_weakening", [seat["seat"] for seat in plan["seats"]])
-        self.rules_paths.assert_called_once_with(self.repo.root, self.base, self.head, CONFIG)
         self.assertTrue((self.out / "prompt-rules_weakening.md").is_file())
+
+    def test_rules_seat_joins_on_a_configured_glob(self):
+        self.head = self.repo.commit({"CLAUDE.md": "rules\n"})
+        seats = [seat["seat"] for seat in self.plan(config={**CONFIG, "paths": {"rules": ["claude.md"]}})["seats"]]
+        self.assertIn("rules_weakening", seats)
+
+    def test_rules_seat_joins_on_a_symlink(self):
+        os.symlink("acme.py", Path(self.repo.root) / "src" / "link.py")
+        self.head = self.repo.commit({})
+        self.assertIn("rules_weakening", [seat["seat"] for seat in self.plan()["seats"]])
 
     def test_no_rules_seat_for_code(self):
         seats = [seat["seat"] for seat in self.plan()["seats"]]
@@ -264,7 +270,7 @@ class PlanSeats(ReviewCase):
         self.assertFalse((self.out / "prompt-rules_weakening.md").exists())
 
     def test_models_fixed(self):
-        self.rules_paths.return_value = ["CLAUDE.md"]
+        self.head = self.repo.commit({".gitmodules": ""})
         models = {seat["seat"]: seat["model"] for seat in self.plan()["seats"]}
         self.assertEqual(models, {"correctness": "sonnet", "security": "opus", "tests": "sonnet",
                                   "rules_weakening": "sonnet", "verifier": "opus"})
