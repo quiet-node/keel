@@ -475,6 +475,21 @@ class Main(ReviewCase):
             self.assertEqual(review.main(argv), 2)
         self.assertIn("fork", err.getvalue())
 
+    def test_plan_exit_2_when_head_does_not_merge_into_base(self):
+        self.repo.git("checkout", "-q", "main")
+        base = self.repo.commit({"src/acme.py": "a = 9\n"})
+        self.repo.git("checkout", "-q", "feature")
+        config = self.out / "keel.toml"
+        config.write_text('version = 1\n\n[project]\nowners = ["acme"]\n', encoding="utf-8")
+        pr = self.out / "pr.json"
+        pr.write_text(json.dumps(pull_request(self.head)), encoding="utf-8")
+        err = io.StringIO()
+        argv = ["plan", "--config", str(config), "--pr", str(pr), "--login", "acme", "--base", base,
+                "--repo", REPO, "--out", str(self.out)]
+        with contextlib.chdir(self.repo.root), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(review.main(argv), 2)
+        self.assertIn("does not merge cleanly", err.getvalue())
+
     def test_plan_prints_no_agent_text(self):
         config = self.out / "keel.toml"
         config.write_text('version = 1\n\n[project]\nowners = ["acme"]\n', encoding="utf-8")

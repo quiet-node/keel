@@ -465,7 +465,7 @@ def main(argv=None):
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
         else:
             shown = {"result": finish(args.out)}
-    except keel_config.ConfigError as error:
+    except (keel_config.ConfigError, keel_config.ChangeError) as error:
         print(error, file=sys.stderr)
         return 2
     except ReviewError as error:
