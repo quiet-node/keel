@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan, check, and record one round of Keel review.
 
-The review skill runs three commands, in order:
+The review skill runs four commands, in order:
 
 - plan: refuse what Keel does not review, count the owner's round markers,
   pick the round, its scope, and its seats, gather the problems still open,
@@ -11,7 +11,9 @@ The review skill runs three commands, in order:
 - finish: check the verifier's verdicts, compute the result, and write
   review.json, the round as one pull request review, and replies.json, a
   reply and a thread action for each problem of the round before that has a
-  thread.
+  thread; print the result and each defect that predates the pull request.
+- link: once the review is posted, write review-body.json, its body with each
+  problem's place linked to its line comment.
 
 Everything that decides a round lives here, so the lead never computes a
 result and never reads the diff or the pull request body.
@@ -48,37 +50,33 @@ MARKER = re.compile(  # base is the merge base of the base branch and head; mark
 )
 FIELD = re.compile(r"\{([a-z_]+)\}")
 CLAIM = re.compile(
-    r"### C\d+\n- Seat: [a-z_]+\n- Where: (?:`(?P<where>[^`\n]+:\d+)`|none)\n"
-    r"- Claim: (?P<claim>[^\n]+)\n- Reproduce: (?P<reproduce>[^\n]+)"
+    r"### C\d+\n- Seat: [a-z_]+\n- Where: (?:`(?P<where>[^`\n]+:\d+(?:-\d+)?)`|none)\n- Subject: (?P<subject>[^\n]+)\n"
+    r"- Claim: (?P<claim>[^\n]+)\n- Why: (?P<why>[^\n]+)\n- Fix: (?P<fix>[^\n]+)\n- Reproduce: (?P<reproduce>[^\n]+)"
 )
+RANGE = re.compile(r"(.+):(\d+)-(\d+)")
 CLAIM_ID = re.compile(r"R\d+-C\d+")
+TAG = rf"<!-- keel-defect id=({CLAIM_ID.pattern}) -->"
+TAG_AT_END = re.compile(TAG + r"\Z")
 KIND = {"correctness": "Correctness", "security": "Security", "tests": "Test", RULES_SEAT: "Rule change"}
 SEAT_OF = {kind: seat for seat, kind in KIND.items()}
 KINDS = "|".join(KIND.values())
+HOW = {"command": "ran a command", "quote": "quoted the file", "rule": "quoted a rule"}
 FIXED, STILL_OPEN = "\u2705 Fixed", "\u274c Still open"
-OFF_DIFF_HEADING = "**Problems on lines this PR does not change**"
-NOTES_HEADING = "**Older problems** (in the code before this PR; they do not block)"
-STATUS_HEADING = re.compile(r"\*\*Round \d+'s problems\*\*")
-CELL = r"((?:\\\||[^|\n])*?)"  # one table cell: cell() and inline() put a backslash before every pipe
-STATUS_ROW = re.compile(rf"\| ({CLAIM_ID.pattern}) \| {CELL} \| ({FIXED}|{STILL_OPEN}) \|")
-PROBLEM_ROW = re.compile(rf"\| ({CLAIM_ID.pattern}) \| ({KINDS}) \| {CELL} \| {CELL} \| {CELL} \|")
-PROBLEM_HEADER = ["| # | Kind | Where | Problem | Proof |", "| --- | --- | --- | --- | --- |"]
+PASSED, FAILED = "\u2705 passed", "\u274c failed"
+STATUS_HEADING = re.compile(r"### Round \d+ problems")
+FOUND_HEADING = re.compile(r"### Problems Found")
+CELL = r"((?:\\\||[^|\n])*?)"  # one table cell: cell() puts a backslash before every pipe
+STATUS_ROW = re.compile(rf"\| (\d+) \| {CELL} \| ({FIXED}|{STILL_OPEN}) \|")
+FOUND_ROW = re.compile(rf"\| (\d+) \| ({KINDS}) \| {CELL} \| {CELL} {TAG} \|")
+FOUND_HEADER = ["| # | Kind | Where | Problem |", "|---|---|---|---|"]
+FULL_TEXT = re.compile(r"(.*?) \*\*Why:\*\* .*? \*\*Fix:\*\* .*? \*\*Proof:\*\* (.*)")  # a problem with no line comment
 LINE_COMMENT = re.compile(
-    rf"\*\*({KINDS}) problem\*\*\n\n\*\*What's wrong:\*\* ([^\n]*)\n\n"
-    rf"\*\*Proof:\*\* ([^\n]*)\n\n<!-- keel-defect id=({CLAIM_ID.pattern}) -->"
+    r"\*\*issue \(blocking\): [^\n]*\*\*\n\n[^\n]*\n\n\*\*Fix:\*\* [^\n]*\n\n"
+    rf"\| Kind \| Found by \| Proven by \|\n\|:---\|:---\|:---\|\n\| ({KINDS}) \| [^\n]* \|\n\n"
+    rf"<details><summary>Proof</summary>\n\n((?s:.*))\n</details>\n\n{TAG}"
 )
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 THREAD_MUTATION = "mutation($threadId: ID!) {{ {}(input: {{threadId: $threadId}}) {{ thread {{ isResolved }} }} }}"
-EXPLANATION = (
-    "<details><summary>How this review works</summary>\n\n"
-    "Four reviewers each look for one kind of problem: correctness (the code does the wrong thing), "
-    "security (a way to cause harm or get around a rule), tests (a test that would not catch a bug), "
-    "and rule changes (an edit that weakens the project's rules; only when a rules file changes). "
-    "A checker then reproduces each problem, and a problem counts only when it does. "
-    "A problem on a line this pull request changes is a comment on that line; any other problem is listed here. "
-    f"A pull request gets at most {MAX_ROUND} rounds, and the review stops at the first round with no problems.\n\n"
-    "</details>"
-)
 
 
 class ReviewError(Exception):
@@ -390,7 +388,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         "base": base, "merge_base": merge_base, "n": pr["number"], "repo": repo, "ticket": ticket, "owners": owners,
         "seats": [{"seat": seat, "model": MODELS[seat]} for seat in [*seats, "verifier"]],
         "prior_defects": open_defects(series, threads, owners), "markers": len(markers),
-        "anchors": added_lines(repo_dir, merge_base, head),
+        "next_number": last_number(markers) + 1, "anchors": added_lines(repo_dir, merge_base, head),
     }
     write_diff(repo_dir, plan, paths, out)
     values = prompt_values(plan, out)
@@ -415,7 +413,8 @@ def parse_answer(seat, text):
     found = [CLAIM.fullmatch(block.strip()) for block in blocks]
     if not text or not all(found):
         raise ReviewError(1, f"answer-{seat}.md: malformed answer: run the {seat} seat again")
-    return [{"seat": seat, "where": claim["where"], "claim": claim["claim"], "reproduce": claim["reproduce"]} for claim in found]
+    return [{"seat": seat, **{key: claim[key] for key in ("where", "subject", "claim", "why", "fix", "reproduce")}}
+            for claim in found]
 
 
 def verify_prompt(out, repo_dir):
@@ -450,8 +449,8 @@ def verdict_problem(item, claim):
     proof = item.get("proof")
     kind = proof.get("kind") if isinstance(proof, dict) else None
     if not (kind == "command" and text_ok(proof.get("command"))
-            or kind == "quote" and text_ok(proof.get("source")) and text_ok(proof.get("text"))):
-        return "proven needs proof: a command, or a quote with source and text"
+            or kind in ("quote", "rule") and text_ok(proof.get("source")) and text_ok(proof.get("text"))):
+        return "proven needs proof: a command, or a quote or rule with source and text"
     if not isinstance(item.get("owned"), bool) or not text_ok(item.get("text")):
         return "proven needs owned and text"
     line = item.get("line")
@@ -481,7 +480,11 @@ def check_verdicts(verdicts, expected):
 
 
 def finish(out):
-    """Check the verdicts and the pull request now, write review.json and replies.json, and return the result."""
+    """Check the verdicts and the pull request now, write review.json and replies.json, and return what to print.
+
+    That is the result, and each proven defect that predates the pull request: it is never posted, so the owner
+    can open a ticket for it.
+    """
     plan = read_json(Path(out) / "plan.json", 2)
     claims = read_json(Path(out) / "claims.json", 2)
     now = read_json(Path(out) / "pr-now.json", 2)
@@ -493,7 +496,7 @@ def finish(out):
     threads = {item["thread"]: item for item in threads_of(read_pages(Path(out) / "threads-now.json", 2))}
     expected = {claim["id"]: claim for claim in claims["claims"] + plan["prior_defects"]}
     items = check_verdicts(read_json(Path(out) / "verdicts.json", 1), expected)
-    proven = [item for item in items if item["verdict"] == "proven"]
+    proven = [{**item, "proof": scrubbed(item["proof"], out)} for item in items if item["verdict"] == "proven"]
     defects = [item for item in proven if item["owned"]]
     result = "clean" if not defects else "stopped" if plan["round"] == MAX_ROUND else "not_clean"
     review, replies = render(plan, result, proven, expected, threads)
@@ -511,7 +514,38 @@ def finish(out):
         index.append({"comment": thread["comment"], "reply": f"reply-{number}.json",
                       "thread": f"thread-{number}.json" if action else None})
     write_json(Path(out) / "replies.json", {"replies": index})
-    return result
+    return {"result": result, "pre_existing": [
+        {"id": item["id"], "where": f"{item['file']}:{item['line']}" if "file" in item else None,
+         "text": item["text"], "proof": item["proof"]} for item in proven if not item["owned"]]}
+
+
+def link(out, comments_file):
+    """Write review-body.json, the body of review.json with each problem's Where linked to its line comment.
+
+    comments_file holds the posted review's comments, as gh api --paginate --slurp lists them. A comment counts by
+    the tag Keel ends it with, and its link is built from the plan and the comment's id, never read from GitHub.
+    Return the number of rows linked.
+    """
+    plan = read_json(Path(out) / "plan.json", 2)
+    body = read_json(Path(out) / "review.json", 2)["body"]
+    pages = read_pages(comments_file, 2)
+    if not all(isinstance(page, list) and all(
+            isinstance(item, dict) and type(item.get("id")) is int and isinstance(item.get("body"), str) for item in page)
+               for page in pages):
+        raise ReviewError(2, f"{comments_file}: expected pages of comments, each with an id and a body")
+    count = 0
+    for item in (item for page in pages for item in page):
+        tag = TAG_AT_END.search(item["body"])
+        if tag:
+            url = f"https://github.com/{plan['repo']}/pull/{plan['n']}#discussion_r{item['id']}"
+            row = re.compile(rf"^(\| \d+ \| (?:{KINDS}) \| )(`[^\n]*?`)( \| {CELL} <!-- keel-defect id={tag[1]} --> \|)$",
+                             re.M)
+            body, linked = row.subn(lambda found: f"{found[1]}[{found[2]}]({url}){found[3]}", body)
+            count += linked
+    if len(body) > MAX_COMMENT_CHARS:
+        raise ReviewError(2, f"the review body is {len(body)} characters, over {MAX_COMMENT_CHARS}")
+    write_json(Path(out) / "review-body.json", {"body": body})
+    return count
 
 
 def one_line(value):
@@ -522,12 +556,22 @@ def one_line(value):
 def inline(value):
     """Return free text as one line of Markdown that renders as plain text, mentions no one, and links nothing.
 
-    Markdown punctuation, ~ included, is escaped. A zero-width space goes after every @ and #, after the
-    colon of ://, and after www, so no mention, issue reference, or autolink forms.
+    A code span, a run of backticks closed by a run of the same length, is kept as it is: GitHub forms no mention,
+    reference, or link inside one. Elsewhere Markdown punctuation, ~ included, is escaped, and a zero-width space
+    goes after every @ and #, after the colon of ://, and after www. A pipe is left for cell() to escape.
     """
-    text = re.sub(r"([\\`*_\[\]<>|~])", r"\\\1", one_line(value))
-    text = re.sub(r"(www)(?=\.)", "\\1\u200b", text.replace("@", "@\u200b").replace("#", "#\u200b"), flags=re.I)
-    return text.replace("://", ":\u200b//")
+    parts = re.split(r"((?<!`)(`+)(?!`).*?(?<!`)\2(?!`))", one_line(value))
+    kept = []
+    for index, part in enumerate(parts):
+        if index % 3 == 2:
+            continue  # the backtick run that re.split also returns
+        if index % 3 == 1:
+            kept.append(part)
+            continue
+        text = re.sub(r"([\\`*_\[\]<>~])", r"\\\1", part)
+        text = re.sub(r"(www)(?=\.)", "\\1\u200b", text.replace("@", "@\u200b").replace("#", "#\u200b"), flags=re.I)
+        kept.append(text.replace("://", ":\u200b//"))
+    return "".join(kept)
 
 
 def code(value):
@@ -536,6 +580,12 @@ def code(value):
     fence = "`" * (max((len(run) for run in re.findall(r"`+", value)), default=0) + 1)
     pad = " " if value.startswith("`") or value.endswith("`") else ""
     return f"{fence}{pad}{value}{pad}{fence}"
+
+
+def fenced(value):
+    """Return value as a fenced code block, its fence longer than any run of backticks in it."""
+    fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", value)), default=0) + 1)
+    return f"{fence}\n{value}\n{fence}"
 
 
 def sentence(value):
@@ -549,6 +599,16 @@ def cell(value):
     return one_line(value).replace("|", "\\|")
 
 
+def scrubbed(proof, out):
+    """Return proof without the round folder: a leading cd into the checkout goes, and any other mention is replaced."""
+    head, folder = str(Path(out) / "head"), str(Path(out))
+
+    def clean(text):
+        return text.removeprefix(f"cd {head} && ").replace(head, ".").replace(folder, "<tmp>")
+
+    return {key: value if key == "kind" else clean(value) for key, value in proof.items()}
+
+
 def proof_text(proof):
     """Return the proof of one problem as one line of Markdown."""
     if proof["kind"] == "command":
@@ -556,39 +616,74 @@ def proof_text(proof):
     return f"{code(proof['source'])} reads {code(proof['text'])}."
 
 
-def problem_table(items, expected):
-    """Return the table of problems with their kind, place, text, and proof, or "None." when there is none."""
-    if not items:
-        return ["None."]
-    return [*PROBLEM_HEADER, *(
-        f"| {item['id']} | {KIND[expected[item['id']]['seat']]} | "
-        f"{cell(code(item['file'] + ':' + str(item['line']))) if 'file' in item else 'none'} | "
-        f"{inline(sentence(item['text']))} | {cell(proof_text(item['proof']))} |" for item in items)]
+def proof_block(proof):
+    """Return the proof of one problem for its line comment: the command, or the place and the quoted line."""
+    if proof["kind"] == "command":
+        return fenced(proof["command"])
+    return f"{code(proof['source'])}\n\n{fenced(proof['text'])}"
 
 
-def anchored(item, anchors):
-    """Tell whether a proven problem sits on a line the pull request adds, so it can be a line comment."""
-    return "file" in item and any(first <= item["line"] <= last for first, last in anchors.get(item["file"], []))
+def place(item, claim, anchors):
+    """Return the first and last line of a new problem's line comment, or None when it can be no line comment.
+
+    The first line is the verdict's, and must be one the pull request adds. The last is the end of the range the
+    reviewer named from that same line, when every line up to it is added too; otherwise the first line again.
+    """
+    if "file" not in item:
+        return None
+    first = item["line"]
+    named = RANGE.fullmatch(claim.get("where") or "")
+    last = int(named[3]) if named and named[1] == item["file"] and int(named[2]) == first else first
+    for begin, end in anchors.get(item["file"], []):
+        if begin <= first <= end:
+            return first, last if first < last <= end else first
+    return None
 
 
-def line_comment(item, expected):
-    """Return the line comment of one new problem, with its kind, what is wrong, the proof, and its hidden tag."""
-    return {"path": item["file"], "line": item["line"], "side": "RIGHT", "body": (
-        f"**{KIND[expected[item['id']]['seat']]} problem**\n\n**What's wrong:** {inline(sentence(item['text']))}\n\n"
-        f"**Proof:** {proof_text(item['proof'])}\n\n<!-- keel-defect id={item['id']} -->")}
+def line_comment(item, claim, spot, seats):
+    """Return the line comment of one new problem on spot, its first and last line.
+
+    It holds the subject, why it matters, the fix, who found and who proved it with the models of the plan's seats,
+    the proof, and the hidden tag.
+    """
+    models = {entry["seat"]: entry["model"].capitalize() for entry in seats}
+    seat, (first, last) = claim["seat"], spot
+    body = (f"**issue (blocking): {inline(claim['subject'])}**\n\n{inline(sentence(claim['why']))}\n\n"
+            f"**Fix:** {inline(sentence(claim['fix']))}\n\n"
+            "| Kind | Found by | Proven by |\n|:---|:---|:---|\n"
+            f"| {KIND[seat]} | {seat.replace('_', '-')} ({models[seat]}) | "
+            f"checker ({models['verifier']}), {HOW[item['proof']['kind']]} |\n\n"
+            f"<details><summary>Proof</summary>\n\n{proof_block(item['proof'])}\n</details>\n\n"
+            f"<!-- keel-defect id={item['id']} -->")
+    comment = {"path": item["file"], "line": last, "side": "RIGHT", "body": body}
+    if last > first:
+        comment.update(start_line=first, start_side="RIGHT")
+    return comment
+
+
+def found_row(number, item, claim, spot):
+    """Return the summary row of one new problem, with its hidden tag.
+
+    A problem with a line comment shows its text; one without shows why it matters, the fix, and the proof too.
+    """
+    where = cell(code(f"{item['file']}:{item['line']}")) if "file" in item else "none"
+    text = inline(sentence(item["text"]))
+    if not spot:
+        text += (f" **Why:** {inline(sentence(claim['why']))} **Fix:** {inline(sentence(claim['fix']))}"
+                 f" **Proof:** {proof_text(item['proof'])}")
+    return f"| {number} | {KIND[claim['seat']]} | {where} | {cell(text)} <!-- keel-defect id={item['id']} --> |"
 
 
 def render(plan, result, proven, expected, threads):
     """Return review.json and the (reply, thread, action) of each prior problem whose thread is still there.
 
-    A prior problem is still open when the verifier proved it again, otherwise fixed. A new problem on a line
-    the pull request adds is a line comment; a still-open prior problem with a thread gets a reply there; every
-    other owned problem is a row of the summary, so the next round reads it back. Notes are listed only.
-    expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
+    A prior problem is still open when the verifier proved it again, otherwise fixed; the summary lists each with
+    its status. A new owned problem is a numbered row of the summary, numbers going on from plan's next_number, and
+    a line comment too when its line is one the pull request adds. A defect that predates the pull request is not
+    posted. expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
     """
     open_now = {item["id"]: item for item in proven}
     prior_ids = {prior["id"] for prior in plan["prior_defects"]}
-    defects = [item for item in proven if item["owned"]]
     replies = []
     for prior in plan["prior_defects"]:
         thread = threads.get(prior["thread"])
@@ -599,50 +694,48 @@ def render(plan, result, proven, expected, threads):
             replies.append((text, thread, "unresolveReviewThread" if thread["resolved"] else None))
         else:
             replies.append((f"{FIXED} in `{plan['head'][:7]}`.", thread, None if thread["resolved"] else "resolveReviewThread"))
-    replied = {prior["id"] for prior in plan["prior_defects"] if prior["thread"] in threads}
-    comments = [item for item in defects if item["id"] not in prior_ids and anchored(item, plan["anchors"])]
-    commented = {item["id"] for item in comments}
-    summary = [item for item in defects if item["id"] not in replied | commented]
-    count = f"{len(defects)} problem{'' if len(defects) == 1 else 's'}"
-    headline = {"clean": "clean", "not_clean": f"not clean, {count}",
-                "stopped": f"not clean, {count}, the owner decides"}[result]
-    status = [f"| {prior['id']} | {prior['text']} | {STILL_OPEN if prior['id'] in open_now else FIXED} |"
+    new = [item for item in proven if item["owned"] and item["id"] not in prior_ids]
+    found, comments = [], []
+    for number, item in enumerate(new, plan["next_number"]):
+        claim = expected[item["id"]]
+        spot = place(item, claim, plan["anchors"])
+        if spot:
+            comments.append(line_comment(item, claim, spot, plan["seats"]))
+        found.append(found_row(number, item, claim, spot))
+    status = [f"| {prior['number']} | {prior['text']} | {STILL_OPEN if prior['id'] in open_now else FIXED} |"
               for prior in plan["prior_defects"]]
     body = "\n".join([
         f"<!-- keel-review round={plan['round']} head={plan['head']} base={plan['merge_base']} result={result} -->",
-        f"**Keel review of #{plan['n']}, round {plan['round']} of {MAX_ROUND}: {headline}**",
+        f"## Keel review - round {plan['round']} of {MAX_ROUND}: {PASSED if result == 'clean' else FAILED}",
         "",
-        *([f"**Round {plan['round'] - 1}'s problems**", "", "| # | Problem | Status |", "| --- | --- | --- |",
-           *status, ""] if status else []),
-        *([OFF_DIFF_HEADING, "", *problem_table(summary, expected), ""] if summary else []),
-        NOTES_HEADING,
-        "",
-        *problem_table([item for item in proven if not item["owned"]], expected),
-        "",
-        EXPLANATION,
+        *([f"### Round {plan['round'] - 1} problems", "", "| # | Problem | Status |", "|---|---|---|", *status, ""]
+          if status else []),
+        *(["### Problems Found", "", *FOUND_HEADER, *found, ""] if found else []),
+        f"Commit reviewed: {plan['head']}",
     ]) + "\n"
-    review = {"commit_id": plan["head"], "event": "COMMENT", "body": body,
-              "comments": [line_comment(item, expected) for item in comments]}
+    review = {"commit_id": plan["head"], "event": "COMMENT", "body": body, "comments": comments}
     return review, replies
 
 
-def unwrap(code_span):
-    """Return the text of one code span as rendered by code(), unescaping the pipes of a table cell.
+def unwrap(where):
+    """Return the text of one Where cell, a code span from code() or a link around one, unescaping a cell's pipes.
 
-    A cell that is no code span is returned as it is.
+    A cell that is neither is returned as it is.
     """
-    found = re.fullmatch(r"(`+) ?(.*?) ?\1", code_span.replace("\\|", "|"))
-    return found[2] if found else code_span
+    linked = re.fullmatch(r"\[(.*)\]\([^()\s]*\)", where)
+    where = linked[1] if linked else where
+    found = re.fullmatch(r"(`+) ?(.*?) ?\1", where.replace("\\|", "|"))
+    return found[2] if found else where
 
 
 def section(lines, heading):
-    """Return the lines under the first line that heading matches, up to the next bold heading or details block."""
+    """Return the lines under the first line that heading matches, up to the next heading or the commit line."""
     starts = [index for index, line in enumerate(lines) if heading.fullmatch(line)]
     if not starts:
         return []
     found = []
     for line in lines[starts[0] + 1:]:
-        if line.startswith(("**", "<details>")):
+        if line.startswith(("#", "Commit reviewed:")):
             break
         found.append(line)
     return found
@@ -652,7 +745,7 @@ def rows(lines, pattern, number):
     """Return the fullmatch of pattern for each data row of a table; raise ReviewError(2) for a row it cannot read."""
     found = []
     for line in lines:
-        if line.startswith("|") and not line.startswith(("| # |", "| --- |")):
+        if line.startswith("|") and not line.startswith(("| # |", "|---")):
             row = pattern.fullmatch(line)
             if not row:
                 raise ReviewError(2, f"Keel cannot read a problem row of round {number}'s review: the owner decides")
@@ -660,34 +753,60 @@ def rows(lines, pattern, number):
     return found
 
 
+def found_rows(marker):
+    """Return the rows of the Problems Found table of one counted round's review."""
+    lines = [line.rstrip("\r") for line in marker["body"].split("\n")]
+    return rows(section(lines, FOUND_HEADING), FOUND_ROW, marker["round"])
+
+
+def last_number(markers):
+    """Return the highest problem number any counted round review lists, or 0, so numbers run on across series."""
+    return max((int(row[1]) for marker in markers if marker["review"] is not None for row in found_rows(marker)),
+               default=0)
+
+
 def open_defects(series, threads, owners):
     """Return the problems still open after the last round of the series, oldest first, as plan.json holds them.
 
-    Walk the rounds in order: a problem the round's status table marks fixed is dropped; the round's own line
-    comments and its summary rows are added. A line comment counts only on the first comment of a thread, by an
-    owner, on a counted round's review, in Keel's exact form, so a tag written anywhere else is never a problem.
-    A round posted as an issue comment, before Keel posted reviews, counts toward the round number only.
+    Walk the rounds in order: a problem the round's status table marks fixed is dropped; the round's Problems Found
+    rows are added. A row's problem takes its place and proof from its line comment, or, with none, from the row's
+    own full text. A line comment counts only on the first comment of a thread, by an owner, on a counted round's
+    review, in Keel's exact form, so a tag written anywhere else is never a problem. A row with neither, or a line
+    comment with no row, raises ReviewError(2). A round posted as an issue comment, before Keel posted reviews,
+    counts toward the round number only.
     """
     owners = {owner.casefold() for owner in owners}
     by_review = {}
     for thread in threads:
         found = LINE_COMMENT.fullmatch(thread["body"].replace("\r\n", "\n"))
         if found and thread["login"].casefold() in owners:
-            by_review.setdefault(thread["review"], []).append({
-                "id": found[4], "seat": SEAT_OF[found[1]], "where": f"{thread['path']}:{thread['line']}",
-                "text": found[2], "proof": found[3], "comment": thread["comment"], "thread": thread["thread"]})
+            by_review.setdefault(thread["review"], {})[found[3]] = {
+                "where": f"{thread['path']}:{thread['line']}", "proof": found[2], "comment": thread["comment"],
+                "thread": thread["thread"]}
     still = {}
     for marker in (item for item in series if item["review"] is not None):
         lines = [line.rstrip("\r") for line in marker["body"].split("\n")]
+        ids = {defect["number"]: id_ for id_, defect in still.items()}
         for row in rows(section(lines, STATUS_HEADING), STATUS_ROW, marker["round"]):
             if row[3] == FIXED:
-                still.pop(row[1], None)
-        for defect in by_review.get(marker["review"], []):
-            still[defect["id"]] = defect
-        for row in rows(section(lines, re.compile(re.escape(OFF_DIFF_HEADING))), PROBLEM_ROW, marker["round"]):
-            where = None if row[3] == "none" else unwrap(row[3])
-            still[row[1]] = {"id": row[1], "seat": SEAT_OF[row[2]], "where": where, "text": row[4], "proof": row[5],
-                             "comment": None, "thread": None}
+                still.pop(ids.get(int(row[1])), None)
+        placed, listed = by_review.get(marker["review"], {}), set()
+        for row in found_rows(marker):
+            number, kind, where, text, id_ = int(row[1]), row[2], row[3], row[4], row[5]
+            listed.add(id_)
+            defect = {"id": id_, "number": number, "seat": SEAT_OF[kind], "text": text, "comment": None, "thread": None}
+            full = FULL_TEXT.fullmatch(text)
+            if id_ in placed:
+                still[id_] = {**defect, **placed[id_]}
+            elif full:
+                still[id_] = {**defect, "where": None if where == "none" else unwrap(where), "text": full[1],
+                              "proof": full[2]}
+            else:
+                raise ReviewError(2, f"Keel cannot read problem {number} of round {marker['round']}'s review, "
+                                     "which has no line comment: the owner decides")
+        if placed.keys() - listed:
+            raise ReviewError(2, f"Keel cannot read a line comment of round {marker['round']}'s review, "
+                                 "which has no row in its summary: the owner decides")
     return list(still.values())
 
 
@@ -703,8 +822,11 @@ def main(argv=None):
                        ("--repo", "owner/name of the repository"), ("--out", "the round's folder")):
         plan.add_argument(flag, required=True, help=text)
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
-                       ("finish", "check the verdicts and write review.json and replies.json")):
+                       ("finish", "check the verdicts and write review.json and replies.json"),
+                       ("link", "link each problem of the posted review to its line comment")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
+    commands.choices["link"].add_argument("--comments", required=True,
+                                          help="gh api --paginate --slurp output of the posted review's comments")
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
@@ -714,8 +836,10 @@ def main(argv=None):
             shown = {key: planned[key] for key in ("done", "round", "scope", "head", "seats") if key in planned}
         elif args.command == "verify-prompt":
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
+        elif args.command == "finish":
+            shown = finish(args.out)
         else:
-            shown = {"result": finish(args.out)}
+            shown = {"links": link(args.out, args.comments)}
     except (keel_config.ConfigError, keel_config.ChangeError, ReviewError) as error:
         print(error, file=sys.stderr)
         return getattr(error, "code", 2)

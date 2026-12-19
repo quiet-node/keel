@@ -242,53 +242,60 @@ A new push after a clean round starts a new series at round 1.
 
 **Fixing.** A proven defect gets a failing test before its fix: commit the test, then the fix, then run the next round. A fix to text only, such as a typo or a wrong comment, needs no test.
 
-**Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is listed as a note. A note does not block a clean result.
+**Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is not posted and does not block a clean result. `finish` prints it for the owner, who can open a ticket for it.
 
-**The round review.** Each round is one GitHub pull request review on the head commit, of type "Comment" (GitHub refuses an approval from the pull request's author). Each new proven problem is a comment on its own line of the file, on the head side of the diff:
+**The round review.** Each round is one GitHub pull request review on the head commit, of type "Comment" (GitHub refuses an approval from the pull request's author). Each new proven problem is a comment on its lines of the file, on the head side of the diff. A reviewer names one line, `path:N`, or a range, `path:N-M`; a range whose lines the pull request all adds gets one comment on the range, and otherwise the comment goes on line `N` alone. The comment follows Conventional Comments:
+
+````
+**issue (blocking): A tag with a comma splits in two**
+
+Exporting a note tagged `a,b` writes two tags, `a` and `b`. Anyone who imports the file gets tags they never made.
+
+**Fix:** quote a tag that holds a comma.
+
+| Kind | Found by | Proven by |
+|:---|:---|:---|
+| Correctness | correctness (Sonnet) | checker (Opus), ran a command |
+
+<details><summary>Proof</summary>
 
 ```
-**Correctness problem**
-
-**What's wrong:** A tag with a comma splits in two.
-
-**Proof:** `cargo test export_tags` fails at head.
+cargo test export_tags
+```
+</details>
 
 <!-- keel-defect id=R2-C1 -->
-```
+````
 
-A problem on a line the pull request does not add (GitHub accepts a line comment only on a line of the diff) is a row of the summary instead. The summary, written so a reader with no context can follow it, always has this form (shown for round 2):
+The subject, why it matters, and the fix are the reviewer's words; the checker only proves the problem. Proven by says how: `ran a command`, `quoted the file`, or `quoted a rule`. The proof never shows the temporary checkout path.
+
+The summary, written so a reader with no context can follow it, has this form (shown for round 2):
 
 ```
 <!-- keel-review round=2 head=<hash> base=<hash> result=not_clean -->
-**Keel review of #12, round 2 of 4: not clean, 3 problems**
+## Keel review - round 2 of 4: ❌ failed
 
-**Round 1's problems**
+### Round 1 problems
 
 | # | Problem | Status |
-| --- | --- | --- |
-| R1-C1 | A tag with a comma splits in two. | ❌ Still open |
-| R1-C2 | A note with no title is dropped. | ✅ Fixed |
+|---|---|---|
+| 1 | A tag with a comma splits in two. | ❌ Still open |
+| 2 | A note with no title is dropped. | ✅ Fixed |
 
-**Problems on lines this PR does not change**
+### Problems Found
 
-| # | Kind | Where | Problem | Proof |
-| --- | --- | --- | --- | --- |
-| R2-C2 | Test | none | No test covers the empty export. | `cargo test export_empty` fails at head. |
+| # | Kind | Where | Problem |
+|---|---|---|---|
+| 3 | Test | [`src/export.rs:40`](<link to its line comment>) | No test covers the empty export. |
 
-**Older problems** (in the code before this PR; they do not block)
-
-None.
-
-<details><summary>How this review works</summary>
-
-(what the four reviewers look for, that a checker reproduces each problem, where each problem is shown, and the four-round limit)
-
-</details>
+Commit reviewed: <full hash of the head>
 ```
 
-The first line is a marker: the round, the head, the merge base (`base=`), and the result (`clean`, `not_clean`, or `stopped`). Only reviews submitted by listed owners count toward the round number, so a planted marker changes nothing; a round posted as an issue comment, before Keel posted reviews, still counts toward the round number, but its problems are not carried forward, so the round after it reviews the whole pull request. A clean result counts only for its head and the merge base of that head with the base branch, so a new push or a new base starts a new series at round 1. The `#` of a problem is its id: `R<round>-C<claim>`. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped. Problem text never forms a mention, an issue reference, a link, or strikethrough.
+The title says `✅ passed` for a clean round and `❌ failed` otherwise. A section with nothing in it is left out: round 1 has no table of the previous round's problems, and a round with no new problem has no Problems Found. Where links to the problem's line comment: Keel posts the review, then sets the links once GitHub has given each comment its id. A problem on a line the pull request does not add (GitHub accepts a line comment only on a line of the diff) gets no line comment; its Where is plain, and its Problem cell holds the whole text: the problem, why it matters, the fix, and the proof. Each row also carries the problem's id, `R<round>-C<claim>`, in a hidden tag, so the next round reads it back.
 
-From round 2 on, the table of the previous round's problems lists every problem still open after that round, `✅ Fixed` when the checker could not prove it again and `❌ Still open` when it did. A problem stays open, round after round, until a round marks it fixed. Round 1 has no such table. A problem read back from a line comment counts only when the comment starts its thread, is by a listed owner, sits in a counted round's review, and has exactly Keel's form.
+The first line is a marker: the round, the head, the merge base (`base=`), and the result (`clean`, `not_clean`, or `stopped`). Only reviews submitted by listed owners count toward the round number, so a planted marker changes nothing; a round posted as an issue comment, before Keel posted reviews, still counts toward the round number, but its problems are not carried forward, so the round after it reviews the whole pull request. A clean result counts only for its head and the merge base of that head with the base branch, so a new push or a new base starts a new series at round 1. The `#` of a problem runs 1, 2, 3 across the whole pull request, on across rounds and series; a line comment carries no number. The kind of a problem comes from the reviewer that raised it: Correctness, Security, Test, or Rule change. Problem text sits in table cells, so a pipe is escaped and a line break is dropped. Outside code spans, problem text never forms a mention, an issue reference, a link, or strikethrough.
+
+From round 2 on, the table of the previous round's problems lists every problem still open after that round, `✅ Fixed` when the checker could not prove it again and `❌ Still open` when it did. A problem stays open, round after round, until a round marks it fixed. Round 1 has no such table. A problem read back from a line comment counts only when the comment starts its thread, is by a listed owner, sits in a counted round's review, and has exactly Keel's form. A summary row Keel cannot read back, or a line comment with no row, stops the next round, and the owner decides.
 
 **Replies on the threads.** In the next round, the thread of a fixed problem gets the reply `✅ Fixed in <short hash of the head>` and is resolved. The thread of a problem still open gets the reply `❌ Still open.` with the new proof, and stays open; if someone resolved it by hand, Keel reopens it. Every review, reply, and thread change is posted from a file `review.py` wrote, never from text built in the shell.
 

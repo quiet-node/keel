@@ -91,9 +91,18 @@ class PromptTest(unittest.TestCase):
             "Give every prior defect a verdict under its old id.",
             "fixed without a failing test first",
             "each id once",
+            "`subject`, `why`, and `fix` are the reviewer's words",
+            '{"kind": "rule", "source": "<path:line>", "text": "<the quoted rule>"}',
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_answer_format_has_every_claim_field(self):
+        text = read("shared-rules")
+        for line in ("- Where: `<path>:<line>`", "- Subject: ", "- Claim: ", "- Why: ", "- Fix: ", "- Reproduce: ",
+                     "`<path>:<first>-<last>`"):
+            with self.subTest(line=line):
+                self.assertIn(line, text)
 
     def test_no_old_protocol_or_project_value(self):
         for name in SEATS + ("shared-rules", "verifier"):

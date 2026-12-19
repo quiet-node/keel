@@ -31,10 +31,14 @@ STEPS_IN_ORDER = (
     "> <tmp>/reviews-now.json",
     "> <tmp>/threads-now.json",
     'review.py" finish',
-    "gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json",
+    "gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id",
+    "gh api --paginate --slurp repos/<repo>/pulls/<n>/reviews/<review>/comments > <tmp>/review-comments.json",
+    'review.py" link',
+    "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
     "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
     "gh api graphql --input <tmp>/<thread>",
     "git worktree remove --force <tmp>/head",
+    "`pre_existing`",
 )
 
 BANNED = re.compile(r"[\u2013\u2014]|record-only|--record|round_comment|review_panel|ADR-", re.I)
@@ -93,9 +97,11 @@ class SkillTest(unittest.TestCase):
 
     def test_posts_only_from_files(self):
         text = body()
-        writes = re.findall(r"`(gh (?:pr comment|pr review|api --method POST|api graphql --input)[^`]*)`", text)
+        writes = re.findall(r"`(gh (?:pr comment|pr review|api --method (?:POST|PUT|PATCH|DELETE)|api graphql --input)[^`]*)`",
+                            text)
         self.assertEqual(writes, [
-            "gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json",
+            "gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id",
+            "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
             "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
             "gh api graphql --input <tmp>/<thread>",
         ])
@@ -132,7 +138,7 @@ class SkillTest(unittest.TestCase):
     def test_commands_exist(self):
         commands = set(re.search(r"\{([a-z,-]+)\}", help_text(["--help"])).group(1).split(","))
         used = set(re.findall(r'review\.py" ([a-z-]+)', body()))
-        self.assertEqual(used, {"plan", "verify-prompt", "finish"})
+        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link"})
         self.assertLessEqual(used, commands)
 
     def test_plugin_paths_exist(self):

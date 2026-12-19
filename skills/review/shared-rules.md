@@ -33,8 +33,11 @@ Answer with your claims only, numbered from 1, in exactly this format, one blank
 ### C<number>
 - Seat: {seat}
 - Where: `<path>:<line>`
+- Subject: <the problem as a short title, in plain words, on one line>
 - Claim: <this input or state> leads to <this wrong result>, in at most 2 sentences, on one line.
+- Why: <why it matters, with the concrete harm, in plain words, in at most 3 sentences, on one line>
+- Fix: <the fix, on one line>
 - Reproduce: <the command or scratch test that fails at the head, or the quoted line, on one line>
 ```
 
-For a claim on no file, such as one on the pull request body, write `- Where: none`.
+When the problem spans several lines, write the place as `<path>:<first>-<last>`, in backticks as above. For a claim on no file, such as one on the pull request body, write `- Where: none`. Keel posts the Subject, Why, and Fix as you write them, so write them for a reader who has not seen the code.
