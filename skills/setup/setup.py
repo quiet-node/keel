@@ -230,9 +230,11 @@ def create_pull_request(repo, sha):
 
 
 def merge(repo, url, text):
-    """Squash merge the pull request at url once it holds the caller and nothing else; raise Wait when GitHub refuses."""
-    name = repo["full_name"]
-    view = gh_json("merge", "pr", "view", url, "--repo", name, "--json", "headRefOid,files")
+    """Squash merge the pull request at url into the default branch once it holds the caller and nothing else; raise Wait when GitHub refuses."""
+    name, default = repo["full_name"], repo["default_branch"]
+    view = gh_json("merge", "pr", "view", url, "--repo", name, "--json", "headRefOid,baseRefName,files")
+    if view["baseRefName"] != default:
+        raise Stop(f"FAIL merge: {url} targets {view['baseRefName']}, not {default}; check it by hand")
     head = view["headRefOid"]
     if [file["path"] for file in view["files"]] != [CALLER] or caller_on(repo, head) != text:
         raise Stop(f"FAIL merge: {url} holds more than the caller; check it by hand")

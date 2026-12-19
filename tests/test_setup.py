@@ -408,10 +408,10 @@ class CallerPullRequestTest(SetupCase):
 
 
 class MergeTest(SetupCase):
-    def routes(self, files=(".github/workflows/keel-pr-check.yml",), head_text=EXPECTED_CALLER, merge=(0, "", "")):
+    def routes(self, files=(".github/workflows/keel-pr-check.yml",), head_text=EXPECTED_CALLER, merge=(0, "", ""), base="main"):
         routes = base_routes("private", caller_on_main=False)
         routes[("pr", "list")] = ok([{"url": PR_URL, "isCrossRepository": False}])
-        routes[("pr", "view")] = ok({"headRefOid": "abc", "files": [{"path": path} for path in files]})
+        routes[("pr", "view")] = ok({"headRefOid": "abc", "baseRefName": base, "files": [{"path": path} for path in files]})
         routes[("GET", f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=abc")] = ok(contents(head_text))
         merged = []
 
@@ -448,6 +448,14 @@ class MergeTest(SetupCase):
                 self.assertEqual(code, 2)
                 self.assertIn("FAIL merge:", out)
                 self.assertNotIn(("pr", "merge"), fake.keys())
+
+    def test_a_pull_request_into_another_branch_is_not_merged(self):
+        code, out, _, fake = self.run_setup(self.routes(base="release"), "--merge")
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.strip().splitlines()[-1], f"FAIL merge: {PR_URL} targets release, not main; check it by hand")
+        self.assertNotIn(("pr", "merge"), fake.keys())
+        (view,) = [args for key, args, _ in fake.calls if key == ("pr", "view")]
+        self.assertIn("baseRefName", view[view.index("--json") + 1].split(","))
 
     def test_merge_without_a_pull_request_does_nothing_extra_on_main(self):
         code, out, _, fake = self.run_setup(base_routes("private", rules=[]), "--merge")
