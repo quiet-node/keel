@@ -98,8 +98,12 @@ _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 # A closing fence has at most 3 spaces of indent and nothing after the marker but blanks.
 _FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
-# An HTML comment, or one left open to the end of the text.
-_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+# An HTML block comment: from a line that starts with <!-- to the end marker or the end of the text.
+_BLOCK_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+# An inline HTML comment: it hides text only when it closes in the same paragraph.
+_INLINE_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# A blank line ends a paragraph.
+_PARAGRAPH_BREAK = re.compile(r"(\n[ \t]*\n)")
 # GitHub ends a line at \n, \r or \r\n only; str.splitlines also splits on \x0b, \x85, \u2028 and more.
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
 _TRAILING_PAREN = re.compile(r"(?<=[^\s(])\s*\(.*\)$")
@@ -159,15 +163,21 @@ def _heading_key(line):
 
 
 def _shown_text(lines):
-    """Return the text of (line, is_code) pairs as GitHub shows it.
+    """Return the text of (line, kind) pairs as GitHub shows it.
 
-    HTML comments are removed from each run of prose lines, so a comment spanning lines goes
-    whole, while code lines are kept as written, as GitHub shows a comment there as text.
+    kind is "code", "block" or "prose". Code lines are kept as written, as GitHub shows a
+    comment there as text. A block comment is removed whole, to its end marker or the end of
+    the text. In prose, GitHub hides only an inline comment that closes in its own paragraph,
+    so an opener left open, or one whose end lies past a blank line, stays as text.
     """
     runs = []
-    for is_code, run in groupby(lines, key=lambda pair: pair[1]):
+    for kind, run in groupby(lines, key=lambda pair: pair[1]):
         text = "\n".join(line for line, _ in run)
-        runs.append(text if is_code else _COMMENT.sub("", text))
+        if kind == "block":
+            text = _BLOCK_COMMENT.sub("", text)
+        elif kind == "prose":
+            text = "".join(_INLINE_COMMENT.sub("", part) for part in _PARAGRAPH_BREAK.split(text))
+        runs.append(text)
     return "\n".join(runs)
 
 
@@ -182,18 +192,18 @@ def parse(body, names=None):
     comment = False
     paragraph = False
     for line in _LINE_BREAK.split(body.removeprefix("\ufeff")):
-        is_code = True
+        kind = "code"
         prose = False
         if fence:
             if _closes_fence(line, fence):
                 fence = None
         elif comment or _COMMENT_OPEN.match(line):
             comment = "-->" not in line
-            is_code = False
+            kind = "block"
         elif opened := _FENCE_OPEN.match(line):
             fence = opened.group(1)
         elif paragraph or not line.strip(" \t") or not _INDENTED_CODE.match(line):
-            is_code = False
+            kind = "prose"
             key = _heading_key(line)
             if key is not None and (names is None or key in names):
                 chunks.append((key, []))
@@ -202,7 +212,7 @@ def parse(body, names=None):
             prose = key is None and bool(line.strip(" \t"))
         paragraph = prose
         if chunks:
-            chunks[-1][1].append((line, is_code))
+            chunks[-1][1].append((line, kind))
     sections = {}
     for key, lines in chunks:
         text = _shown_text(lines).strip()

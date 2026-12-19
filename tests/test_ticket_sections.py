@@ -216,6 +216,13 @@ class ParseTest(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 2.0)
         self.assertEqual(list(got), ["type", "a" + " " * 200_000 + "b", "goal"])
 
+    def test_many_unclosed_inline_comment_openers_parse_in_linear_time(self):
+        text = "x " + "<!-- " * 40_000
+        start = time.monotonic()
+        got = ticket_sections.parse(f"## Why\n{text}\n")
+        self.assertLess(time.monotonic() - start, 2.0)
+        self.assertEqual(got["why"], text.strip())
+
 
 class MissingSectionsTest(unittest.TestCase):
     def body(self, ticket_type="chore", drop=(), blank=()):
