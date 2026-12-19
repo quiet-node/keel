@@ -68,13 +68,12 @@ SUBJECT, WHY, FIX = "Empty list gives the wrong count", "An empty list returns 1
 FENCED = "```\npython3 t.py\n```"
 
 
-def line_comment(id_, kind="Correctness", subject=SUBJECT, why=WHY, fix=FIX, found="correctness (Sonnet)",
-                 proven="checker (Opus), ran a command", proof=FENCED):
+def line_comment(id_, subject=SUBJECT, why=WHY, fix=FIX, found="correctness reviewer (Sonnet)",
+                 proven="checker (Opus), by running:", proof=FENCED):
     """Return the body of the line comment Keel posts for one problem."""
     return (f"**issue (blocking): {subject}**\n\n{why}\n\n**Fix:** {fix}\n\n"
-            "| Kind | Found by | Proven by |\n|:---|:---|:---|\n"
-            f"| {kind} | {found} | {proven} |\n\n"
-            f"<details><summary>Proof</summary>\n\n{proof}\n</details>\n\n<!-- keel-defect id={id_} -->")
+            f"<details><summary>Details</summary>\n\n**Found by:** {found}\n\n**Proven by:** {proven}\n\n"
+            f"{proof}\n</details>\n\n<!-- keel-defect id={id_} -->")
 
 
 def found_row(number, id_, kind="Correctness", where="`src/acme.py:2`", text="empty list returns 1, not 0."):
@@ -387,6 +386,12 @@ class PlanReviews(ReviewCase):
             ("R2-C4", 5, "Test name and comment still say \"only changed lines\" and \"added\" after anchors became "
                          "whole hunks")])
 
+    def test_a_table_with_an_unknown_header_stops(self):
+        first = self.head
+        self.new_head("a = 3\n")
+        body = "\n\n### Round 1 Issues\n\n| # | What | Where |\n|---|---|---|\n| 1 | x | y |\n"
+        self.assertIn("cannot read a table", self.assertStops(2, self.plan, reviews=[review_of(1, first, rest=body, id_=101)]))
+
     def test_a_row_whose_line_comment_is_gone_stays_open_until_fixed(self):
         first, second = self.head, self.new_head("a = 3\n")
         one = review_of(1, first, rest=found_table(found_row(1, "R1-C1")), id_=101)
@@ -632,6 +637,7 @@ class VerifyPrompt(ReviewCase):
                           "reproduce": "python3 t.py"})
         prompt = (self.out / "prompt-verifier.md").read_text()
         self.assertIn(str(self.out / "claims.json"), prompt)
+        self.assertIn(f"`{self.out / 'verdicts.json'}`", prompt)
         self.assertNotRegex(prompt, r"\{[a-z_]+\}")
 
     def test_seat_comes_from_the_file(self):
@@ -694,11 +700,11 @@ GOLDEN_COMMENT = (
     "\n"
     "**Fix:** have `inline()` also break up `GH-<number>` and 40-character commit hashes.\n"
     "\n"
-    "| Kind | Found by | Proven by |\n"
-    "|:---|:---|:---|\n"
-    "| Security | security (Opus) | checker (Opus), ran a command |\n"
+    "<details><summary>Details</summary>\n"
     "\n"
-    "<details><summary>Proof</summary>\n"
+    "**Found by:** security reviewer (Opus)\n"
+    "\n"
+    "**Proven by:** checker (Opus), by running:\n"
     "\n"
     "```\n"
     "import review\n"
@@ -783,6 +789,7 @@ class Finish(unittest.TestCase):
         for broken in ({"proof": None}, {"proof": {"kind": "quote", "source": "a.py:1"}},
                        {"proof": {"kind": "rule", "text": "x"}}, {"proof": {"kind": "guess", "command": "x"}},
                        {"proof": {"kind": "command", "command": "x", "exit": 1}},
+                       {"proof": {"kind": ["command"], "command": "x"}}, {"proof": {"kind": {"a": 1}, "command": "x"}},
                        {"proof": {"kind": "quote", "source": "a.py:1", "text": "x", "lines": [1]}},
                        {"owned": "yes"}, {"line": 0}):
             with self.subTest(broken=broken):
@@ -874,7 +881,7 @@ class Finish(unittest.TestCase):
                          "run `a_b <c>` and ``x ` y`` then `#5 or @me` but \\` alone \\*")
 
     def test_quote_and_rule_proofs(self):
-        for kind, how in (("quote", "quoted the file"), ("rule", "quoted a rule")):
+        for kind, how in (("quote", "by quoting the file:"), ("rule", "by quoting a rule:")):
             with self.subTest(kind=kind):
                 proof = {"kind": kind, "source": "src/acme.py:2", "text": "return 1"}
                 self.write(verdicts=[proven("R1-C1", proof=proof)])
@@ -923,13 +930,13 @@ class Finish(unittest.TestCase):
         with mock.patch.object(review, "MAX_COMMENT_CHARS", 2000):
             self.assertIn("line comment", str(self.assertStops(2)))
 
-    def test_kind_and_found_by_come_from_the_seat(self):
-        for seat, kind, found in (("security", "Security", "security (Opus)"), ("tests", "Test", "tests (Sonnet)"),
-                                  ("rules_weakening", "Rule change", "rules-weakening (Sonnet)")):
+    def test_found_by_comes_from_the_seat(self):
+        for seat, found in (("security", "security reviewer (Opus)"), ("tests", "tests reviewer (Sonnet)"),
+                            ("rules_weakening", "rules-weakening reviewer (Sonnet)")):
             with self.subTest(seat=seat):
                 self.write(verdicts=[proven("R1-C1")], seats={"R1-C1": seat})
                 (item,) = self.finish()[1]["comments"]
-                self.assertEqual(item["body"], line_comment("R1-C1", kind=kind, found=found))
+                self.assertEqual(item["body"], line_comment("R1-C1", found=found))
 
     def test_golden_round_1_not_clean(self):
         self.golden_round_1()
@@ -1002,7 +1009,7 @@ class Finish(unittest.TestCase):
             "event": "COMMENT",
             "body": (
                 self.head_lines(2, "not_clean", FAILED)
-                + "### Round 1 Issues\n"
+                + "### Earlier Issues\n"
                 "\n"
                 "| # | Issue | Status |\n"
                 "|---|---|---|\n"
@@ -1036,7 +1043,7 @@ class Finish(unittest.TestCase):
             "event": "COMMENT",
             "body": (
                 self.head_lines(3, "clean", PASSED)
-                + "### Round 2 Issues\n"
+                + "### Earlier Issues\n"
                 "\n"
                 "| # | Issue | Status |\n"
                 "|---|---|---|\n"
@@ -1067,7 +1074,7 @@ class Finish(unittest.TestCase):
         _, posted_review, replies = self.finish()
         self.assertEqual(replies, [])
         self.assertEqual(posted_review["body"], self.head_lines(2, "not_clean", FAILED) + (
-            "### Round 1 Issues\n\n| # | Issue | Status |\n|---|---|---|\n| 1 | Old. | \u274c Still open |\n\n"
+            "### Earlier Issues\n\n| # | Issue | Status |\n|---|---|---|\n| 1 | Old. | \u274c Still open |\n\n"
             f"Commit reviewed: {self.head}\n"))
 
     def assertStops(self, code):

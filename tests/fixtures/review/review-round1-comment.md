@@ -4,11 +4,11 @@ The posted review does not carry the heading the ticket specifies, and no test c
 
 **Fix:** Write the heading as the ticket says, or amend ticket #​43 to the new format and add a test that pins the heading.
 
-| Kind | Found by | Proven by |
-|:---|:---|:---|
-| Test | tests (Sonnet) | checker (Opus), ran a command |
+<details><summary>Details</summary>
 
-<details><summary>Proof</summary>
+**Found by:** tests reviewer (Sonnet)
+
+**Proven by:** checker (Opus), by running:
 
 ```
 git grep -n 'Keel review of #' -- skills/review/review.py
