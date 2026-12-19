@@ -107,11 +107,16 @@ def validate_array(value, schema, root, path):
 
 
 def validate_scalar(value, schema, label):
-    """Check the length of a string and the bounds of an integer, the schema's one numeric type."""
+    """Check the length and pattern of a string and the bounds of an integer, the schema's one numeric type.
+
+    A pattern's error quotes the description beside it, since a bare regex tells a person little.
+    """
     errors = []
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{label}: expected at least {schema['minLength']} character(s)")
+        elif "pattern" in schema and not re.search(schema["pattern"], value):
+            errors.append(f"{label}: expected {schema['description']}, got {value!r}")
     elif isinstance(value, int):
         if "minimum" in schema and value < schema["minimum"]:
             errors.append(f"{label}: expected at least {schema['minimum']}, got {value}")

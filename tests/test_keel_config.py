@@ -187,6 +187,21 @@ class Load(unittest.TestCase):
             keel_config.loads((VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n').encode(), "x")
         self.assertEqual(str(caught.exception), "paths.harness: unknown key")
 
+    def test_glob_with_a_leading_slash_is_refused(self):
+        text = VALID + '\n[paths]\nrules = ["CLAUDE.md", "/docs/**"]\n'
+        text += '\n[pull_requests.size]\nlimit = 1\nproduct_paths = ["/src/**"]\nexclude = ["/src/gen/"]\n'
+        with self.assertRaises(keel_config.ConfigError) as caught:
+            keel_config.loads(text.encode(), "x")
+        reason = "a glob written from the repository root, with no leading /"
+        self.assertEqual(
+            str(caught.exception).splitlines(),
+            [
+                f"paths.rules[1]: expected {reason}, got '/docs/**'",
+                f"pull_requests.size.product_paths[0]: expected {reason}, got '/src/**'",
+                f"pull_requests.size.exclude[0]: expected {reason}, got '/src/gen/'",
+            ],
+        )
+
     def test_config_error_is_an_exception_carrying_a_string(self):
         with self.assertRaises(Exception) as caught:
             keel_config.loads((VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n').encode(), "x")

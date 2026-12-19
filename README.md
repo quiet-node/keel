@@ -113,9 +113,9 @@ All project values live in `.claude/keel.toml`. The schema is `shared/keel.schem
 | `commits.scopes` | list of strings | Allowed Conventional Commits scopes, as in `feat(api): ...`. Empty or absent means no scope is used. |
 | `branches.grandfathered` | list of strings | Branches open at adoption that keep their old names. A listed branch skips the branch check, and its title type need not equal the branch prefix. The title is still checked for form and scope. |
 | `pull_requests.size.limit` | integer | Most product lines a pull request may add. Leave the table out for no limit. |
-| `pull_requests.size.product_paths` | list of globs | Paths whose added lines count. Required with `limit`. |
-| `pull_requests.size.exclude` | list of globs | Paths left out of the count. |
-| `paths.rules` | list of globs | Rules paths: the files that define how the project works, such as `CLAUDE.md` and `.github/**`. A glob ending in `/` means the folder and everything below. Matched without regard to letter case. |
+| `pull_requests.size.product_paths` | list of globs | Paths whose added lines count, written from the repository root with no leading `/`. Required with `limit`. |
+| `pull_requests.size.exclude` | list of globs | Paths left out of the count, written from the repository root with no leading `/`. |
+| `paths.rules` | list of globs | Rules paths: the files that define how the project works, such as `CLAUDE.md` and `.github/**`. Written from the repository root: a glob that starts with `/`, such as `/CLAUDE.md`, is refused as a config error, so write `CLAUDE.md`. A glob ending in `/` means the folder and everything below. Matched without regard to letter case. |
 
 Not configurable, by design: the type list, the review models, the number of review rounds, and the review seats. They are the same in every project, which is what makes the format shared.
 
