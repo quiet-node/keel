@@ -4,6 +4,7 @@ import io
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -101,6 +102,17 @@ class TitleTest(CliCase):
 
     def test_multiline_title_rejected(self):
         self.assert_fails(self.title("feat: x\nmore"), "the title must be one line")
+
+    def test_errors_never_print_a_raw_control_character(self):
+        for title in ("fe\x1b[2Jat: x", "feat(a\x1b]0;x\x07): y", "feat(\u2028): y"):
+            with self.subTest(title=repr(title)):
+                code, out, err = self.title(title)
+                self.assertEqual(code, 1, err)
+                shown = out + err
+                self.assertFalse(
+                    [char for char in shown if char != "\n" and unicodedata.category(char) in ("Cc", "Zl", "Zp")],
+                    repr(shown),
+                )
 
     def test_control_characters_and_line_separators_rejected(self):
         for char, name in [
