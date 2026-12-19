@@ -158,7 +158,7 @@ Every ticket has six sections, in this order of use: Type, Goal, Why, Acceptance
 | `perf` | Benchmark, Before and after |
 | `chore` | none |
 
-Each section is a `##` heading. The Type section holds the type name alone. The table is kept in `shared/ticket_sections.py`.
+Each section is a `##` heading. The Type section holds the type name alone. An HTML comment outside code counts as no text, as GitHub never shows it. The table is kept in `shared/ticket_sections.py`.
 
 The checker looks for two things only: every section is filled in, and the ticket asks for one thing. A Goal that joins two outcomes with "and" is two tickets.
 
