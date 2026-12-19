@@ -63,7 +63,8 @@ KNOWN_NAMES = frozenset(
 )
 
 _HEADING = re.compile(r"^ {0,3}#{2,3}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
-_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+# A backtick fence's info string holds no backtick (CommonMark 4.5), so "```a```" is inline code.
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _TRAILING_PAREN = re.compile(r"(?<=[^\s(])\s*\(.*\)$")
 
 
