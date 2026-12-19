@@ -176,7 +176,9 @@ def fold(name):
     casefold every character decomposed, and the outer form puts its result in one canonical form,
     so canonically equal spellings compare equal. The outer form here is NFC, which joins the same
     spellings as NFD but keeps a composed letter one character, so a glob's ? or [...] still
-    matches it once. Every name comparison in this module goes through fold, so no two disagree.
+    matches it once. Every name comparison in this module goes through fold, so no two disagree;
+    matches also tries the plain caseless glob, as a letter that folds to two (ß to ss) is still one
+    character to ? and [...].
     """
     return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold())
 
@@ -184,17 +186,17 @@ def fold(name):
 def matches(path, patterns):
     """Tell whether the POSIX path matches any glob, comparing folded names; ** matches any depth.
 
-    A pattern ending in / names a folder and everything below it. Path and pattern both go through
-    fold, so every spelling a checkout that ignores case reads as one file matches. O(G x len(path))
-    time for G globs.
+    A pattern ending in / names a folder and everything below it. A path matches when its folded
+    form matches the folded glob, so every spelling a checkout that ignores case reads as one file
+    matches, or when it matches the glob as written ignoring case, since fold turns a letter such as
+    ß or İ into two, which a glob's ? or [ß] no longer matches once. O(G x len(path)) time for G
+    globs.
     """
     if isinstance(patterns, str):
         raise TypeError("patterns must be a list of globs, not one string")
-    posix = PurePosixPath(fold(path))
-    return any(
-        posix.full_match(fold(pattern + "**" if pattern.endswith("/") else pattern))
-        for pattern in patterns
-    )
+    posix, folded = PurePosixPath(path), PurePosixPath(fold(path))
+    globs = (pattern + "**" if pattern.endswith("/") else pattern for pattern in patterns)
+    return any(folded.full_match(fold(glob)) or posix.full_match(glob, case_sensitive=False) for glob in globs)
 
 
 class ChangeError(Exception):

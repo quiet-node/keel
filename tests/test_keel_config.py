@@ -87,6 +87,12 @@ class Matches(unittest.TestCase):
         self.assertTrue(keel_config.matches("\ud55c.md", ["?.md"]))
         self.assertTrue(keel_config.matches("\u00e9.md", ["[\u00e9].md"]))
 
+    def test_a_letter_that_folds_to_two_still_matches_one_glob_character(self):
+        self.assertTrue(keel_config.matches("\u00df.md", ["[\u00df].md"]))
+        self.assertTrue(keel_config.matches("docs/\u00df/a.md", ["docs/?/"]))
+        self.assertTrue(keel_config.matches("\u0130.md", ["?.md"]))
+        self.assertFalse(keel_config.matches("ab.md", ["?.md"]))
+
 
 def record(path, old="100644", new="100644"):
     """Return a raw diff record for path with these modes."""
