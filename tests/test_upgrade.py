@@ -179,9 +179,12 @@ class UpgradeCase(SetupCase):
         plugin = self.tmp / "plugin"
         write_files(plugin, {".claude-plugin/plugin.json": '{"name": "keel", "version": "0.1.0"}\n'})
         self.claude_calls, self.claude_answers = [], []
+        self.plugins = self.tmp / "plugins"  # Claude Code's plugins root, never the real ~/.claude/plugins
+        self.install_tree = None  # the tree of what claude plugin update installs
         patches = (
             mock.patch.object(upgrade, "PLUGIN_ROOT", plugin),
-            mock.patch.object(upgrade, "plugin_tree", lambda root: self.tree),
+            mock.patch.object(upgrade, "plugin_tree", lambda root, step="installed": self.tree if root == plugin else self.install_tree),
+            mock.patch.dict(os.environ, {"CLAUDE_CODE_PLUGIN_CACHE_DIR": str(self.plugins)}),
             mock.patch.object(upgrade, "KEEL_URL", str(self.tmp / "no-keel.git")),  # no test reaches GitHub
             mock.patch.object(upgrade, "claude_run", self.fake_claude),
         )
@@ -919,6 +922,18 @@ class SyncTest(UpgradeCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "chore: move Keel to v0.2.0")
         self.head = (self.root / ".claude" / "settings.json").read_bytes()
+        self.install_tree = TREES[V2]
+        self.record_install()
+
+    def record_install(self, **given):
+        """Write the plugins root's installed_plugins.json with keel@keel installed for this checkout, its entry's fields replaced by given."""
+        install = self.plugins / "cache" / "keel" / "keel" / "0.2.0"
+        install.mkdir(parents=True, exist_ok=True)
+        entries = [
+            {"scope": "project", "projectPath": str(self.tmp / "elsewhere"), "installPath": str(self.tmp / "elsewhere-install"), "version": "0.1.0"},
+            {"scope": "project", "projectPath": str(self.root), "installPath": str(install), "version": "0.2.0", **given},
+        ]
+        write_files(self.plugins, {"installed_plugins.json": json.dumps({"version": 2, "plugins": {"keel@keel": entries}})})
 
     def rewrite(self, change):
         """Return a claude answer that rewrites the checkout's settings.json with change(settings), as marketplace add does."""
@@ -942,6 +957,33 @@ class SyncTest(UpgradeCase):
         self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), self.head)
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertFalse([key for key in fake.keys() if key[0] != "GET"])
+
+    def test_a_sync_whose_install_is_not_the_pin_fails(self):
+        cases = {
+            "files of another commit": ({}, TREES[V1]),
+            "no entry for this checkout": ({"projectPath": str(self.tmp / "other")}, TREES[V2]),
+            "an entry of user scope": ({"scope": "user"}, TREES[V2]),
+            "an install folder that is gone": ({"installPath": str(self.tmp / "gone")}, TREES[V2]),
+        }
+        for name, (given, tree) in cases.items():
+            with self.subTest(name):
+                self.record_install(**given)
+                self.install_tree = tree
+                self.claude_calls, self.claude_answers = [], [self.rewrite(lambda settings: {**settings, "theirs": True}), lambda args, cwd: (0, "", "")]
+                code, out, _ = self.run_yes(keel_routes(V2, V2))
+                self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL sync: the installed Keel is not {V2}; run /keel:upgrade again"), out)
+                self.assertNotIn("DONE sync", out)
+                self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), self.head)
+        (self.plugins / "installed_plugins.json").unlink()
+        self.claude_calls, self.claude_answers = [], [lambda args, cwd: (0, "", ""), lambda args, cwd: (0, "", "")]
+        code, out, _ = self.run_yes(keel_routes(V2, V2))
+        self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL sync: the installed Keel is not {V2}; run /keel:upgrade again"), out)
+
+    def test_the_plugins_root_is_claude_code_s(self):
+        self.assertEqual(upgrade.plugins_root(), self.plugins)
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            os.environ.pop("CLAUDE_CODE_PLUGIN_CACHE_DIR")
+            self.assertEqual(upgrade.plugins_root(), self.tmp / ".claude" / "plugins")
 
     def test_a_settings_json_with_crlf_line_ends_gets_head_s_bytes_back(self):
         (self.root / ".claude" / "settings.json").write_bytes(settings_text(V2).replace("\n", "\r\n").encode("utf-8"))
