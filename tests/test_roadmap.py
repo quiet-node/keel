@@ -165,6 +165,8 @@ class ValidateTest(unittest.TestCase):
             "isolate\u2066x",
             "private\ue000use",
             "unassigned\U000e0fff",
+            "lone\ud800surrogate",
+            "tone\U0001F3FBmodifier",
         ):
             with self.subTest(title=title):
                 bad = copy.deepcopy(PLAN)
@@ -204,6 +206,28 @@ class ValidateTest(unittest.TestCase):
         ok["items"][1].update(title="t" * 55, who="w" * 51)
         self.assertEqual(self.errors(ok), [])
         self.assertLessEqual(max(map(len, roadmap.render(ok, detail=False).splitlines())), 120)
+
+    def test_every_printed_line_stays_within_the_line_limit(self):
+        full = {
+            "name": "n" * 109,
+            "asked": "a" * 113,
+            "items": [
+                {"title": "d" * 114, "state": "done", "steps": [{"title": "s" * 112, "state": "done"}]},
+                {"title": "t" * 114, "state": "todo", "steps": [{"title": "u" * 112, "state": "todo"}]},
+            ],
+        }
+        self.assertEqual(self.errors(full), [])
+        self.assertLessEqual(max(map(len, roadmap.render(full, detail=True).splitlines())), 120)
+        for path, change in (
+            ("name", lambda p: p.update(name="n" * 110)),
+            ("asked", lambda p: p.update(asked="a" * 114)),
+            ("items[0].title", lambda p: p["items"][0].update(title="d" * 115)),
+            ("items[0].steps[0].title", lambda p: p["items"][0]["steps"][0].update(title="s" * 113)),
+        ):
+            with self.subTest(path=path):
+                over = copy.deepcopy(full)
+                change(over)
+                self.assertTrue(any(error.startswith(f"{path}: longer than") for error in self.errors(over)))
 
     def test_a_name_may_start_with_a_hash_but_a_title_may_not(self):
         self.assertEqual(self.errors(plan(name="#12 Export notes")), [])
