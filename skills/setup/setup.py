@@ -337,7 +337,10 @@ def file_on(repo, path, ref, step):
         found = gh_json(step, "api", f"repos/{repo['full_name']}/contents/{path}?ref={ref}", missing_ok=True)
     except NotFound:
         return None
-    return base64.b64decode(found["content"]).decode("utf-8")
+    try:
+        return base64.b64decode(found["content"]).decode("utf-8")
+    except UnicodeDecodeError:
+        raise Stop(f"FAIL {step}: {path} is not UTF-8") from None
 
 
 def open_pull_request(repo, branch, step):
