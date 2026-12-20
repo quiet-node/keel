@@ -4,6 +4,7 @@ Both functions are pure, text in and text out, and raise ValueError for input th
 back whole. Python 3 standard library only.
 """
 
+import decimal
 import json
 import math
 import re
@@ -25,10 +26,20 @@ def unique_object(pairs):
 
 
 def finite(text):
-    """Return the JSON number text as a float; raise ValueError when it is too large to write back."""
+    """Return the JSON number text as a float; raise ValueError unless the float, written back, is the same decimal number as text.
+
+    1e2 is kept, written back as 100.0; 1e-999 is refused, since it would be written back as 0.0.
+    An exponent too large for decimal to read, such as 0e99999999999999999999, is refused too.
+    """
     number = float(text)
     if not math.isfinite(number):
         raise ValueError(f"holds the number {text}, too large to keep")
+    try:
+        kept = decimal.Decimal(repr(number)) == decimal.Decimal(text)
+    except decimal.InvalidOperation:
+        raise ValueError(f"holds the number {text}, whose exponent is too large to keep") from None
+    if not kept:
+        raise ValueError(f"holds the number {text}, which would be written back as {number!r}")
     return number
 
 
@@ -41,7 +52,7 @@ def read_settings(text):
     """Return settings.json text as a dict; raise ValueError for text it cannot write back whole.
 
     Refused: text that is not a JSON object, that repeats a key, that holds NaN, Infinity or a
-    number too large for a float, or that holds a lone surrogate escape such as \\ud800, which no
+    number that would be written back as another decimal number, such as 1e400 or 1e-999, or that holds a lone surrogate escape such as \\ud800, which no
     UTF-8 file can hold. O(n) in the size of text.
     """
     settings = json.loads(text, object_pairs_hook=unique_object, parse_float=finite, parse_constant=refuse_constant)
