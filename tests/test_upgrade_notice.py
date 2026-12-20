@@ -1,0 +1,200 @@
+"""Tests for the SessionStart hook that points a session at /keel:upgrade, with GitHub and the clock faked."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "hooks" / "upgrade_notice.py"
+sys.path.insert(0, str(ROOT / "skills" / "upgrade"))
+
+import upgrade  # noqa: E402
+
+PIN, RELEASE, OTHER = "1" * 40, "2" * 40, "3" * 40
+API = "https://api.github.com/repos/quiet-node/keel/"
+KEEL_SOURCE = {"source": "github", "repo": "quiet-node/keel"}
+
+
+def load_hook():
+    """Return the hook script loaded as a module."""
+    spec = importlib.util.spec_from_file_location("upgrade_notice", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def settings_text(ref=PIN, source=None):
+    """Return .claude/settings.json text pinning Keel at ref, from source when given."""
+    return json.dumps({"extraKnownMarketplaces": {"keel": {"source": {**(source or KEEL_SOURCE), "ref": ref}}}})
+
+
+def snapshot(root):
+    """Return every path under root with its bytes."""
+    return {path: path.read_bytes() if path.is_file() else None for path in sorted(root.rglob("*"))}
+
+
+def http_error(url, code):
+    """Return the HTTPError GitHub's API raises for url with code, its body empty."""
+    return urllib.error.HTTPError(url, code, "GitHub error", {}, io.BytesIO(b""))
+
+
+class Clock:
+    """A fake clock: time() is the wall clock, monotonic() the clock the request budget runs on."""
+
+    def __init__(self):
+        self.wall = 1_800_000_000.0
+        self.mono = 100.0
+
+    def time(self):
+        """Return the fake wall clock."""
+        return self.wall
+
+    def monotonic(self):
+        """Return the fake monotonic clock."""
+        return self.mono
+
+
+class Network:
+    """A fake urlopen that answers each URL from answers, an exception to raise or JSON to return, and records every request."""
+
+    def __init__(self, answers, clock, cost=0.0):
+        self.answers, self.clock, self.cost = answers, clock, cost
+        self.asked = []
+
+    def __call__(self, request, timeout):
+        """Record the request and its timeout, advance the monotonic clock by cost, and answer."""
+        self.asked.append((request.full_url, timeout, dict(request.header_items())))
+        self.clock.mono += self.cost
+        answer = self.answers.get(request.full_url) or http_error(request.full_url, 404)
+        if isinstance(answer, BaseException):
+            raise answer
+        return io.BytesIO(answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+
+
+class NoticeCase(unittest.TestCase):
+    """A checkout pinned at PIN, an installed Keel, and GitHub answering that the pin's tree is the installed one."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.project, self.plugin, self.data = self.tmp / "project", self.tmp / "plugin", self.tmp / "data"
+        (self.project / ".claude").mkdir(parents=True)
+        (self.project / ".claude" / "settings.json").write_text(settings_text(), encoding="utf-8")
+        (self.plugin / "hooks").mkdir(parents=True)
+        (self.plugin / "hooks" / "upgrade_notice.py").write_text("print('keel')\n", encoding="utf-8")
+        self.tree = upgrade.plugin_tree(self.plugin)
+        self.hook = load_hook()
+        self.clock = Clock()
+        self.answers = {
+            f"{API}git/commits/{PIN}": {"sha": PIN, "tree": {"sha": self.tree}},
+            f"{API}releases/latest": {"tag_name": "v0.3.0"},
+            f"{API}git/ref/tags/v0.3.0": {"object": {"type": "commit", "sha": RELEASE}},
+            f"{API}compare/{PIN}...{RELEASE}?per_page=1": {"status": "ahead"},
+        }
+        self.env = {"CLAUDE_PROJECT_DIR": str(self.project), "CLAUDE_PLUGIN_ROOT": str(self.plugin), "CLAUDE_PLUGIN_DATA": str(self.data)}
+
+    def run_hook(self, cost=0.0, env=None, stdin="{}"):
+        """Run the hook in this process; return (stdout, stderr, the network)."""
+        network = Network(self.answers, self.clock, cost)
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env if env is not None else self.env, clear=True),
+            mock.patch.object(self.hook.urllib.request, "urlopen", network),
+            mock.patch.object(self.hook, "time", self.clock, create=True),
+            mock.patch.object(sys, "stdin", io.StringIO(stdin)),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            self.hook.main()
+        return out.getvalue(), err.getvalue(), network
+
+    def line(self, **kwargs):
+        """Run the hook and return the one line it adds to the session's context, or None when it prints nothing."""
+        out, err, _ = self.run_hook(**kwargs)
+        self.assertEqual(err, "")
+        if not out:
+            return None
+        output = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(output["hookEventName"], "SessionStart")
+        self.assertNotIn("\n", output["additionalContext"])
+        return output["additionalContext"]
+
+
+class InstalledTest(NoticeCase):
+    def setUp(self):
+        super().setUp()
+        self.answers[f"{API}git/commits/{PIN}"] = {"sha": PIN, "tree": {"sha": OTHER}}
+
+    def test_names_the_pin_when_the_installed_keel_is_not_the_pins_tree(self):
+        self.assertEqual(self.line(), "This project uses Keel 1111111. Run /keel:upgrade.")
+
+    def test_asks_github_unauthenticated_for_the_pins_commit(self):
+        _, _, network = self.run_hook()
+        url, _, headers = network.asked[0]
+        self.assertEqual(url, f"{API}git/commits/{PIN}")
+        self.assertNotIn("Authorization", headers)
+
+    def test_reads_the_project_from_the_hook_input_cwd_without_claude_project_dir(self):
+        env = {key: value for key, value in self.env.items() if key != "CLAUDE_PROJECT_DIR"}
+        self.assertEqual(self.line(env=env, stdin=json.dumps({"cwd": str(self.project)})), "This project uses Keel 1111111. Run /keel:upgrade.")
+
+    def test_writes_nothing_into_the_project_or_the_plugin_root(self):
+        before = snapshot(self.project), snapshot(self.plugin)
+        self.run_hook()
+        self.assertEqual((snapshot(self.project), snapshot(self.plugin)), before)
+
+    def test_is_silent_and_asks_nothing_when_the_checkout_pins_no_keel_commit(self):
+        settings = self.project / ".claude" / "settings.json"
+        for text in (None, "{not json", "[]", "{}", settings_text("main"), settings_text(PIN[:7]), settings_text(PIN, {"source": "github", "repo": "evil/keel"})):
+            with self.subTest(text=text):
+                if text is None:
+                    settings.unlink(missing_ok=True)
+                else:
+                    settings.write_text(text, encoding="utf-8")
+                out, err, network = self.run_hook()
+                self.assertEqual((out, err, network.asked), ("", "", []))
+
+    def test_is_silent_when_github_fails_or_answers_nonsense(self):
+        url = f"{API}git/commits/{PIN}"
+        for answer in (
+            urllib.error.URLError("offline"),
+            TimeoutError("timed out"),
+            http_error(url, 403),
+            b"not json",
+            {"tree": {"sha": "../../etc"}},
+            {"tree": "x"},
+            [],
+        ):
+            with self.subTest(answer=answer):
+                self.answers[url] = answer
+                self.assertIsNone(self.line())
+
+    def test_is_silent_without_a_plugin_root_or_a_project(self):
+        for missing in ("CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR"):
+            with self.subTest(missing=missing):
+                env = {key: value for key, value in self.env.items() if key != missing}
+                self.assertIsNone(self.line(env=env, stdin="not json"))
+
+
+class ScriptTest(unittest.TestCase):
+    def test_exits_0_silently_and_writes_no_bytecode_as_a_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "pycache"
+            env = {"PATH": os.environ.get("PATH", os.defpath), "PYTHONPYCACHEPREFIX": str(prefix), "CLAUDE_PROJECT_DIR": tmp, "CLAUDE_PLUGIN_ROOT": str(ROOT)}
+            done = subprocess.run([sys.executable, str(SCRIPT)], input="{}", capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+            self.assertFalse((prefix / ROOT.relative_to(ROOT.anchor)).exists(), "importing upgrade.py writes no bytecode of Keel")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14,15 +14,16 @@ SCRIPT = ROOT / "hooks" / "roadmap_reminder.py"
 
 
 class HooksFileTest(unittest.TestCase):
-    def test_registers_one_session_start_command_for_every_start(self):
+    def test_registers_the_roadmap_and_upgrade_commands_for_every_start(self):
         config = json.loads(HOOKS.read_text(encoding="utf-8"))
         self.assertEqual(list(config["hooks"]), ["SessionStart"])
         (entry,) = config["hooks"]["SessionStart"]
         self.assertEqual(set(entry["matcher"].split("|")), {"startup", "resume", "clear", "compact"})
-        (hook,) = entry["hooks"]
-        self.assertEqual(hook["type"], "command")
-        self.assertEqual(hook["command"], 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/roadmap_reminder.py"')
+        roadmap, notice = entry["hooks"]
+        self.assertEqual(roadmap, {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/roadmap_reminder.py"'})
+        self.assertEqual(notice, {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/upgrade_notice.py"', "timeout": 10})
         self.assertTrue(SCRIPT.is_file())
+        self.assertTrue((ROOT / "hooks" / "upgrade_notice.py").is_file())
 
 
 class ReminderTest(unittest.TestCase):
