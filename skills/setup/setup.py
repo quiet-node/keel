@@ -18,8 +18,10 @@ Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`
    the checkout's Keel pin added, prints both, and stops with `ASK adopt`. With --adopt FILE it
    commits FILE, the keel.toml the user approved, byte for byte, beside that settings.json, on
    the branch chore/keel-adopt, opens a pull request, and stops with `ASK merge: <url>`. With
-   --merge it squash merges that pull request once it adds keel.toml and the pin and does nothing
-   else, then stops, so one --merge never merges two pull requests.
+   --adopt FILE and --merge it squash merges that pull request once it adds exactly FILE and the
+   pin and does nothing else, then stops, so one --merge never merges two pull requests. An open
+   adoption pull request that holds another keel.toml than FILE is refused; without --adopt, the
+   run prints the open pull request's keel.toml as a draft and asks.
 3. policy: in a public repository, the Actions policy that allows pull_request_target for the
    caller workflow only. GitHub blocks that event in public repositories by default. An equal
    policy under any name counts; one with POLICY's name and other content is refused.
@@ -529,8 +531,8 @@ def approved_config(path):
     return data.decode("utf-8")
 
 
-def merge_adoption(repo, url, sha):
-    """Squash merge the adoption pull request once it adds a valid keel.toml and the pin and does nothing else."""
+def merge_adoption(repo, url, sha, approved):
+    """Squash merge the adoption pull request once it adds exactly the approved keel.toml and the pin and does nothing else."""
 
     def adds_only_the_adoption(files, head):
         changes = [(file["path"], file["changeType"]) for file in files]
@@ -538,24 +540,39 @@ def merge_adoption(repo, url, sha):
         paths = [path for path, _ in changes]
         if (KEEL_TOML, "ADDED") not in changes or not set(changes) <= allowed or len(set(paths)) != len(paths):
             return False
-        try:
-            keel_config.loads(file_on(repo, KEEL_TOML, head, "merge").encode("utf-8"), KEEL_TOML)
-        except keel_config.ConfigError:
+        if file_on(repo, KEEL_TOML, head, "merge") != approved:
             return False
         return same_settings(file_on(repo, SETTINGS, head, "merge"), adoption_settings(file_on(repo, SETTINGS, repo["default_branch"], "merge"), sha))
 
     merge(repo, url, ADOPT_BRANCH, adds_only_the_adoption, ADOPTION)
 
 
+def open_config(repo, url):
+    """Return the keel.toml text at the head of the open adoption pull request at url, or None when it holds none."""
+    head = gh_json("config", "pr", "view", url, "--repo", repo["full_name"], "--json", "headRefOid")["headRefOid"]
+    return file_on(repo, KEEL_TOML, head, "config")
+
+
 def ensure_config(root, repo, sha, adopt, merge_now):
-    """Get keel.toml and the Keel pin onto the default branch, through a pull request the user approves; adopt is the approved keel.toml path."""
+    """Get keel.toml and the Keel pin onto the default branch, through a pull request the user approves.
+
+    adopt is the path of the keel.toml the user approved. An open adoption pull request merges only
+    when it holds exactly that file; without one, the run shows the pull request's keel.toml and asks.
+    """
     default = repo["default_branch"]
     if file_on(repo, KEEL_TOML, default, "config") is not None:
         print(f"PASS config: {KEEL_TOML} on {default}")
         return
+    approved = None if adopt is None else approved_config(adopt)
     url = open_pull_request(repo, ADOPT_BRANCH, "config")
     if url:
         print(f"PASS config: adoption pull request {url} open")
+        held = open_config(repo, url)
+        if approved is None:
+            print_draft(KEEL_TOML, held or "")
+            raise Wait(f"ASK merge: {url}")
+        if held != approved:
+            raise Stop(f"FAIL config: {url} holds another {KEEL_TOML} than the approved file; close it, or approve its keel.toml")
     else:
         tip = fetch_tip(root, repo, "config")
         base = file_at(root, tip, SETTINGS, "config")
@@ -564,7 +581,7 @@ def ensure_config(root, repo, sha, adopt, merge_now):
             print_draft(KEEL_TOML, draft_config(root, repo, tip))
             print_draft(SETTINGS, settings)
             raise Wait(f"ASK adopt: open a pull request that adds {KEEL_TOML} and the Keel pin")
-        files = {KEEL_TOML: approved_config(adopt)}
+        files = {KEEL_TOML: approved}
         if not same_settings(settings, base):
             files[SETTINGS] = settings
         commit_files(root, tip, ADOPT_BRANCH, ADOPT_TITLE, files, "config")
@@ -573,7 +590,7 @@ def ensure_config(root, repo, sha, adopt, merge_now):
         print(f"DONE config: opened {url}")
     if not merge_now:
         raise Wait(f"ASK merge: {url}")
-    merge_adoption(repo, url, sha)
+    merge_adoption(repo, url, sha, approved)
     raise Wait("TODO config: run /keel:setup again to add the CI caller")
 
 
