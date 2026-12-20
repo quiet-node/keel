@@ -293,6 +293,10 @@ class CacheTest(NoticeCase):
         self.clock.wall -= 60
         self.assertEqual(self.urls(), [f"{API}releases/latest", f"{API}git/ref/tags/v0.3.0"])
 
+    def test_a_cache_that_cannot_be_written_still_lets_the_line_through(self):
+        self.data.write_text("not a folder", encoding="utf-8")
+        self.assertEqual(self.line(), "Keel v0.3.0 is out. Run /keel:upgrade.")
+
     def test_without_claude_plugin_data_every_run_asks_and_nothing_is_written(self):
         env = {key: value for key, value in self.env.items() if key != "CLAUDE_PLUGIN_DATA"}
         for _ in range(2):
