@@ -332,6 +332,15 @@ class CacheTest(NoticeCase):
         self.assertEqual((out, err), ("", ""))
         self.assertFalse(self.data.exists())
 
+    def test_a_refreshed_expired_release_is_the_newest_entry_of_a_full_cache(self):
+        self.data.mkdir()
+        stale = {"release": [self.clock.wall - 2 * 24 * 60 * 60, "v0.2.0", OTHER]}
+        stale.update({f"tree {index:040x}": "a" * 40 for index in range(self.hook.KEPT - 1)})
+        self.cache.write_text(json.dumps(stale), encoding="utf-8")
+        self.urls()
+        saved = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertEqual((len(saved), list(saved)[-1], saved["release"]), (self.hook.KEPT, f"compare {PIN}...{RELEASE}", [self.clock.wall, "v0.3.0", RELEASE]))
+
     def test_the_cache_is_written_whole_or_not_at_all(self):
         self.urls()
         self.clock.wall += 24 * 60 * 60
