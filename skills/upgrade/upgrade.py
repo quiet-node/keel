@@ -5,22 +5,27 @@ Python 3.13 or later, standard library only.
 """
 
 import argparse
+import difflib
 import json
 import os
 import re
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "setup"))  # setup's helpers, reused by import
 
 import keel_config  # noqa: E402
+import project_files  # noqa: E402
 import setup  # noqa: E402
-from setup import CALLER, FULL_SHA, KEEL_WORKFLOW, SETTINGS, USES, NotFound, Stop, Wait, check_repo, file_on, gh_json, git, target_repo  # noqa: E402
+from setup import CALLER, FULL_SHA, KEEL_TOML, KEEL_WORKFLOW, SETTINGS, USES, ZEROS, NotFound, Stop, Wait, check_repo, file_on, gh_json, git, target_repo  # noqa: E402
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]  # the installed Keel
 KEEL = "quiet-node/keel"
+KEEL_REPO = {"full_name": KEEL}  # Keel's repository, as setup.file_on takes it
+CALLER_TEMPLATE = "skills/pr-check/keel-pr-check.yml"  # the caller, with zeros for the pin, in Keel's tree
 STATUSES = ("ahead", "behind", "identical", "diverged")  # where the compare API puts its head against its base
 TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)  # a tag name safe in a URL path, refused when it holds ..
 # The files that the hash of an installed copy leaves out: what Claude Code adds beside the plugin, and Python's bytecode.
@@ -168,13 +173,84 @@ def relation(sha, pins):
     return "equals neither pin"
 
 
+def print_diff(path, old, new):
+    """Print a DIFF line naming path, then the unified diff of old to new with every line indented four spaces."""
+    print(f"DIFF upgrade: {path}")
+    for line in difflib.unified_diff(old.splitlines(), new.splitlines(), f"a/{path}", f"b/{path}", lineterm=""):
+        print(f"    {line}")
+
+
+def base_config(text, default):
+    """Return (project.owners, rules globs) of the default branch's keel.toml text, read as plain TOML.
+
+    Not validated by this Keel's schema: the file is in the format of the pinned Keel, which may
+    be newer than the installed one when the migration comes from the release.
+    """
+    try:
+        config = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise Stop(f"FAIL upgrade: {KEEL_TOML} on {default} is not TOML: {error}") from None
+    project, paths = config.get("project"), config.get("paths", {})
+    owners = project.get("owners") if isinstance(project, dict) else None
+    rules = paths.get("rules", []) if isinstance(paths, dict) else None
+    if not all(isinstance(names, list) and all(isinstance(name, str) for name in names) for names in (owners, rules)):
+        raise Stop(f"FAIL upgrade: {KEEL_TOML} on {default} must hold project.owners and paths.rules as lists of strings")
+    return owners, keel_config.rules_globs(config)
+
+
+def check_old_caller(pins):
+    """Raise Stop unless the default branch's caller is Keel's caller at its pin, as setup wrote it."""
+    template = file_on(KEEL_REPO, CALLER_TEMPLATE, pins.caller, "pins")
+    if template is None or pins.caller_text != template.replace(ZEROS, pins.caller):
+        raise Stop(f"FAIL pins: the caller was edited by hand; make {CALLER} Keel's caller at {pins.caller} again, or move Keel by hand")
+
+
+def release_files(keel_text, release):
+    """Return (caller text, keel.toml text) as the release writes them: its caller pinned at itself, and keel.toml migrated by its code."""
+    try:
+        migrated = keel_config.migrate_text(keel_text.encode("utf-8")).decode("utf-8")
+    except ValueError as error:
+        raise Stop(f"FAIL upgrade: cannot write the migrated {KEEL_TOML}: {error}") from None
+    return setup.caller_text(release), migrated
+
+
+def upgrade(repo, pins, installed, tag, release, yes):
+    """Show, then on the owner's yes open, the pull request that moves both pins to the release.
+
+    It sets the settings pin, keeping every other key, replaces the whole caller with the
+    release's, and rewrites keel.toml when the release's migration changes it. The pull request
+    must pass the required check, so its files are all rules paths or none are.
+    """
+    default = repo["default_branch"]
+    keel_text = file_on(repo, KEEL_TOML, default, "upgrade")
+    if keel_text is None:
+        raise Stop(f"FAIL upgrade: no {KEEL_TOML} on {default}; run /keel:setup first")
+    owners, globs = base_config(keel_text, default)
+    check_old_caller(pins)
+    try:
+        settings = project_files.pin_settings(pins.settings_text, release)
+    except ValueError as error:
+        raise Stop(f"FAIL upgrade: {SETTINGS} on {default} {error}; fix it by hand") from None
+    caller, migrated = release_files(keel_text, release)
+    base = {SETTINGS: pins.settings_text, CALLER: pins.caller_text, KEEL_TOML: keel_text}
+    files = {path: text for path, text in {SETTINGS: settings, CALLER: caller, KEEL_TOML: migrated}.items() if text != base[path]}
+    rules = [keel_config.matches(path, globs) for path in files]
+    if any(rules) and not all(rules):
+        raise Stop(f"FAIL pins: add {SETTINGS} and {CALLER} to paths.rules first; the required check refuses a pull request that changes a rules path beside other files")
+    old = " and ".join(dict.fromkeys((pins.settings, pins.caller)))
+    if not yes:
+        for path, text in files.items():
+            print_diff(path, base[path], text)
+        raise Wait(f"ASK upgrade: move Keel from {old} to {tag} ({release})")
+
+
 def sync(pin, yes):
     """Install Keel at pin on this machine once the owner says yes."""
     if not yes:
         raise Wait(f"ASK sync: install Keel {pin} on this machine")
 
 
-def decide(pins, installed, tag, release, yes):
+def decide(repo, pins, installed, tag, release, yes):
     """Upgrade the pins, sync this machine, or pass, judged by ancestry alone; nothing moves back or off main.
 
     An upgrade pull request when the newest release is ahead of a pin and behind none; else, with
@@ -187,7 +263,8 @@ def decide(pins, installed, tag, release, yes):
         if where == "diverged":
             raise Stop(f"FAIL pins: {pin} and the newest release {tag} at {release} have diverged; move the pins by hand")
     if "ahead" in against.values() and "behind" not in against.values():
-        raise Wait(f"ASK upgrade: move Keel from {' and '.join(pinned)} to {tag} ({release})")
+        upgrade(repo, pins, installed, tag, release, yes)
+        return
     if len(pinned) == 2:
         raise Stop(f"FAIL pins: {SETTINGS} pins {pins.settings} and {CALLER} pins {pins.caller}; make them equal by hand, then run /keel:upgrade again")
     pin = pinned[0]
@@ -221,7 +298,7 @@ def main(argv=None):
             f"PASS pins: settings at {pins.settings}, caller at {pins.caller}, {'equal' if pins.settings == pins.caller else 'not equal'}; "
             f"installed Keel {installed} {relation(installed, pins)}; newest release {tag} at {release} {relation(release, pins)}"
         )
-        decide(pins, installed, tag, release, args.yes)
+        decide(repo, pins, installed, tag, release, args.yes)
     except Wait as wait:
         print(wait)
         return 1
