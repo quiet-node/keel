@@ -51,6 +51,7 @@ KEEL = "quiet-node/keel"
 KEEL_URL = "https://github.com/quiet-node/keel"  # fetched by a full commit hash only, never a name
 MIGRATE_TIMEOUT = 30  # seconds the release's migrate command may run
 OUTPUT_CAP = 1 << 20  # bytes of keel.toml the release's migrate command may print
+CLAUDE_TIMEOUT = 300  # seconds one claude plugin command may run
 KEEL_REPO = {"full_name": KEEL}  # Keel's repository, as setup.file_on takes it
 CALLER_TEMPLATE = "skills/pr-check/keel-pr-check.yml"  # the caller, with zeros for the pin, in Keel's tree
 STATUSES = ("ahead", "behind", "identical", "diverged")  # where the compare API puts its head against its base
@@ -403,10 +404,44 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
     raise Wait(f"TODO merge: {url}, then run /keel:upgrade to install it")
 
 
-def sync(pin, yes):
-    """Install Keel at pin on this machine once the owner says yes."""
+def claude_run(args, cwd):
+    """Run claude with args in cwd, no shell, for at most CLAUDE_TIMEOUT seconds; return (exit code, stdout, stderr)."""
+    done = subprocess.run(["claude", *args], cwd=cwd, capture_output=True, text=True, errors="replace", check=False, timeout=CLAUDE_TIMEOUT)
+    return done.returncode, done.stdout, done.stderr
+
+
+def claude(root, *args):
+    """Run one claude command in root; raise Stop when it cannot run, times out, or fails."""
+    try:
+        code, _, err = claude_run(list(args), root)
+    except OSError as error:
+        raise Stop(f"FAIL sync: cannot run claude: {error.strerror}") from None
+    except subprocess.TimeoutExpired:
+        raise Stop(f"FAIL sync: claude {' '.join(args[:3])} did not finish within {CLAUDE_TIMEOUT} s") from None
+    if code != 0:
+        raise Stop(f"FAIL sync: claude {' '.join(args[:3])} failed: {shown(err.encode('utf-8'))}")
+
+
+def sync(root, pin, yes):
+    """Install Keel at the full hash pin on this machine once the owner says yes, leaving the checkout as it was.
+
+    marketplace add rewrites the checkout's settings.json, reordering its keys, so when the file
+    then holds the same JSON as HEAD's, HEAD's bytes are written back. Any other change stays.
+    """
     if not yes:
         raise Wait(f"ASK sync: install Keel {pin} on this machine")
+    head = file_at(root, "HEAD", SETTINGS, "sync")
+    claude(root, "plugin", "marketplace", "add", f"{KEEL}#{pin}", "--scope", "project")
+    claude(root, "plugin", "update", "keel@keel", "--scope", "project")
+    path = root / SETTINGS
+    try:
+        now = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        now = None
+    if head is not None and now != head and setup.same_settings(now, head):
+        path.write_text(head, encoding="utf-8", newline="")
+    print(f"DONE sync: installed Keel {pin} on this machine")
+    raise Wait("TODO reload: type /reload-plugins")
 
 
 def decide(root, repo, pins, installed, tag, release, yes):
@@ -436,7 +471,7 @@ def decide(root, repo, pins, installed, tag, release, yes):
         raise Stop(f"FAIL sync: the installed Keel {installed} {state} the pins {pin}; /keel:upgrade never moves a machine to an older commit")
     if not on_main(pin, "sync"):
         raise Stop(f"FAIL sync: the pins {pin} are not on Keel's main")
-    sync(pin, yes)
+    sync(root, pin, yes)
 
 
 def main(argv=None):
