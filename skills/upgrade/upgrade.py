@@ -25,7 +25,8 @@ that file with every line indented four spaces:
    Without --yes the run shows each file and asks; with --yes it opens one chore ticket, pushes
    chore/<n>-keel-upgrade from a temporary worktree, opens the pull request, and installs
    nothing. Else, when both pins are equal and ahead of the installed Keel, the sync: with --yes
-   it installs exactly the pinned commit through claude plugin and leaves the checkout unchanged.
+   it installs the pinned commit through claude plugin, leaves the checkout unchanged, and
+   says DONE only once the files installed for this checkout hash to the pin's tree.
 
 Each ASK line ends with an approval code, a hash of what it shows: for the upgrade the tag, the
 release, and each shown file's path and new text; for the sync the pin. --yes takes that code,
@@ -105,18 +106,18 @@ def isolated_env(**extra):
     return {"PATH": os.environ.get("PATH", os.defpath), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", **extra}
 
 
-def plugin_tree(root):
-    """Return the git tree hash of the files under root, the tree a commit of exactly those files has.
+def plugin_tree(root, step="installed"):
+    """Return the git tree hash of the files under root, the tree a commit of exactly those files has; a git failure names step.
 
     The object database and index are temporary, so nothing is written under root. Ignored files
     count, since an install copies them, and UNHASHED does not. O(size of the files).
     """
     with tempfile.TemporaryDirectory() as tmp:
         env = isolated_env(GIT_DIR=str(Path(tmp) / "git"), GIT_INDEX_FILE=str(Path(tmp) / "index"))
-        git(tmp, "init", "--quiet", "--bare", step="installed", env=env)
+        git(tmp, "init", "--quiet", "--bare", step=step, env=env)
         options = ("-c", "core.autocrlf=false", "-c", f"core.excludesFile={os.devnull}", f"--work-tree={root}")
-        git(root, *options, "add", "-A", "-f", "--", ".", *UNHASHED, step="installed", env=env)
-        return git(root, *options, "write-tree", step="installed", env=env).strip()
+        git(root, *options, "add", "-A", "-f", "--", ".", *UNHASHED, step=step, env=env)
+        return git(root, *options, "write-tree", step=step, env=env).strip()
 
 
 class Pins(NamedTuple):
@@ -555,13 +556,50 @@ def restore_settings(root, head, pristine):
         git(root, "restore", "--worktree", "--source=HEAD", "--", SETTINGS, step="sync")
 
 
+def plugins_root():
+    """Return the folder where Claude Code keeps installed plugins: $CLAUDE_CODE_PLUGIN_CACHE_DIR when set, else ~/.claude/plugins."""
+    found = os.environ.get("CLAUDE_CODE_PLUGIN_CACHE_DIR")
+    return Path(found) if found else Path.home() / ".claude" / "plugins"
+
+
+def install_path(root):
+    """Return the folder of keel@keel installed at project scope for the checkout root, as installed_plugins.json records it; None when no entry does."""
+    try:
+        entries = json.loads((plugins_root() / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"][project_files.PLUGIN]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    project = root.resolve()
+    for entry in entries if isinstance(entries, list) else ():
+        if (
+            isinstance(entry, dict)
+            and entry.get("scope") == "project"
+            and isinstance(entry.get("projectPath"), str)
+            and isinstance(entry.get("installPath"), str)
+            and Path(entry["projectPath"]).resolve() == project
+        ):
+            return Path(entry["installPath"])
+    return None
+
+
+def check_install(root, pin):
+    """Raise Stop unless the files of the Keel installed for the checkout root hash to the tree of the commit pin.
+
+    The entry's version or commit field is only a claim; the files are what run. One gh call and
+    one hash of the installed files.
+    """
+    tree = gh_json("sync", "api", f"repos/{KEEL}/git/commits/{pin}")["tree"]["sha"]
+    path = install_path(root)
+    if path is None or not path.is_dir() or plugin_tree(path, "sync") != tree:
+        raise Stop(f"FAIL sync: the installed Keel is not {pin}; run /keel:upgrade again")
+
+
 def sync(root, pin, yes):
     """Install Keel at the full hash pin on this machine once the owner says yes, the approval code yes, leaving the checkout as it was.
 
     marketplace add rewrites the checkout's settings.json, so on every exit of the two claude
     commands, success, failure, timeout, or interrupt, restore_settings gives it HEAD's copy back when no
     change of the user's is in it. When that restore fails after claude failed, the FAIL line says
-    to restore the file by hand.
+    to restore the file by hand. DONE only once the installed files hash to the pin's tree.
     """
     code = approval_code("sync", pin)
     if yes is None:
@@ -585,6 +623,7 @@ def sync(root, pin, yes):
             if failed is None:
                 raise
             raise Stop(f"{failed}; restore {SETTINGS} by hand") from None
+    check_install(root, pin)
     print(f"DONE sync: installed Keel {pin} on this machine")
     raise Wait("TODO reload: type /reload-plugins")
 
