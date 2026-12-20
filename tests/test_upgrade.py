@@ -654,6 +654,29 @@ class FetchTest(UpgradeCase):
                 sha = self.release({"shared/keel.schema.json": format_2_schema(), "shared/migrations.json": json.dumps({"migrations": [TO_FORMAT_2]}), **files})
                 self.refused(self.routes(sha, LABELLED), last)
 
+    def refuse_a_linked_folder(self, files, last):
+        """Release with the folders of files links to valid files of this machine, and expect the run to end on last."""
+        mine = self.tmp / "mine"
+        write_files(mine, {"keel.schema.json": format_2_schema(), "migrations.json": json.dumps({"migrations": [TO_FORMAT_2]}), "keel-pr-check.yml": NEW_TEMPLATE})
+        sha = self.release({**{path: None for path in files}, **{Path(path).parent.as_posix(): mine for path in files}}, schema=format_2_schema(), migrations=[TO_FORMAT_2])
+        self.refused(self.routes(sha, LABELLED), last)
+
+    def test_a_symbolic_link_to_the_shared_folder_is_never_followed(self):
+        self.refuse_a_linked_folder(["shared/keel_config.py", "shared/keel.schema.json", "shared/migrations.json"], "FAIL upgrade: cannot read the keel.toml format of v0.3.0")
+
+    def test_a_symbolic_link_to_the_pr_check_folder_is_never_followed(self):
+        self.refuse_a_linked_folder(["skills/pr-check/keel-pr-check.yml"], "FAIL upgrade: cannot read the caller of v0.3.0")
+
+    def test_a_caller_or_schema_over_the_size_cap_is_refused(self):
+        cases = {
+            "the caller": ({"skills/pr-check/keel-pr-check.yml": NEW_TEMPLATE + "#" * 2400}, format_2_schema(), "FAIL upgrade: cannot read the caller of v0.3.0"),
+            "the schema": ({}, format_2_schema() + " " * 200, "FAIL upgrade: cannot read the keel.toml format of v0.3.0"),
+        }
+        for name, (files, schema, last) in cases.items():
+            with self.subTest(name), mock.patch.object(upgrade, "FILE_CAP", 2400):
+                sha = self.release(files, schema=schema, migrations=[TO_FORMAT_2])
+                self.refused(self.routes(sha, LABELLED), last)
+
     def test_a_release_format_that_cannot_be_read_is_refused(self):
         cases = {"no schema": None, "not JSON": "{", "a const that is text": '{"properties": {"version": {"const": "2"}}}', "a const that is a bool": '{"properties": {"version": {"const": true}}}'}
         for name, schema in cases.items():
@@ -666,8 +689,10 @@ class FetchTest(UpgradeCase):
 
     def test_a_migration_that_loses_the_owners_or_misses_the_release_format_is_refused(self):
         lose_owners = [step({"op": "remove_key", "table": "project", "key": "owners"}, {"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"})]
+        swap_owners = [step({"op": "remove_key", "table": "project", "key": "owners"}, {"op": "add_default", "table": "project", "key": "owners", "value": ["mallory"]}, {"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"})]
         cases = {
             "a step that removes project.owners": (lose_owners, LABELLED),
+            "a step that swaps project.owners for another login": (swap_owners, LABELLED),
             "a file newer than the release": ([TO_FORMAT_2], LABELLED.replace("version = 1", "version = 3")),
             "a version that is not an integer": ([TO_FORMAT_2], LABELLED.replace("version = 1", 'version = "1"')),
         }
