@@ -690,8 +690,12 @@ def found_row(number, item, claim, spot):
 
 
 def no_test_first(item):
-    """Return whether a proven prior defect stays open only because its fix had no failing test first."""
-    return NO_TEST_FIRST in item["text"].casefold()
+    """Return whether a proven prior defect stays open only because its fix had no failing test first.
+
+    That is when the verifier's whole text is NO_TEST_FIRST, ignoring case, outer space, and a final period, so a
+    text that only mentions the phrase never adds the note.
+    """
+    return item["text"].strip().removesuffix(".").casefold() == NO_TEST_FIRST
 
 
 def status_text(prior, item):
