@@ -65,6 +65,8 @@ class PromptTest(unittest.TestCase):
             "- **Comments against code.**",
             "- **Every way out.**",
             "- **When inputs are read.**",
+            "- **Every part of the input.**",
+            "- **Every place of the kind.**",
             "- **Removed behavior.**",
             "- **Across files.**",
             "Use only this round's diff file and the files it leads you to; never fetch the pull request's diff another way.",
@@ -80,7 +82,8 @@ class PromptTest(unittest.TestCase):
     def test_security_states_its_method(self):
         text = read("security")
         for phrase in ("1. **Map the boundaries.**", "2. **Trace each input.**", "3. **Attack each check.**",
-                       "4. **Cross the privilege line.**"):
+                       "4. **Cross the privilege line.**",
+                       "list every part the checked input can hold"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
