@@ -7,7 +7,8 @@ Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`
 owner's yes, the upgrade adds `DIFF upgrade: <path>` lines, each followed by the unified diff of
 that file with every line indented four spaces:
 
-1. repo: setup's repo step: the one GitHub repository origin names, not a fork, the user an admin.
+1. repo: setup's repo step without its admin check: the one GitHub repository origin names, not a
+   fork. Any user with access may run it; the ticket is guarded by project.owners at --yes.
 2. installed: the Keel commit whose tree equals the installed plugin's files, hashed with a
    temporary object database and index so nothing is written there. The candidates are the
    newest release, the tag of the installed version, both pins, and the checkout's pin.
@@ -517,7 +518,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = setup.ROOT = Path(args.root)
     try:
-        repo = check_repo(target_repo(root))
+        repo = check_repo(target_repo(root), admin=False)
         pins = read_pins(repo)
         tag, release = newest_release()
         installed = installed_commit(root, release, pins)

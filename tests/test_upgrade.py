@@ -209,7 +209,7 @@ class ReadTest(UpgradeCase):
         code, out, fake = self.run_upgrade(keel_routes(V2, V2))
         lines = out.splitlines()
         self.assertEqual(lines[:4], [
-            "PASS repo: acme/notes, public, admin",
+            "PASS repo: acme/notes, public",
             f"PASS installed: Keel {V2}",
             f"PASS release: v0.2.0 at {V2}, on Keel's main",
             f"PASS pins: settings at {V2}, caller at {V2}, equal; installed Keel {V2} equals both pins; newest release v0.2.0 at {V2} equals both pins",

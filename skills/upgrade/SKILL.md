@@ -7,7 +7,7 @@ description: Move the current repository to the newest Keel release through gh, 
 
 Move the repository of the current checkout to the newest Keel release. The script prints one line per step: `PASS` (already set), `DONE` (set now), `ASK` (waits for the user's word), `TODO` (waits for the user to act), or `FAIL` (refused or failed). A `DIFF` line names a file the upgrade pull request changes, and the unified diff of that file follows, each line indented four spaces. Any `FAIL` changes nothing.
 
-The script first proves which Keel commit is installed: only a commit whose tree equals the installed files counts. It reads the newest release and the two pins on the default branch, `.claude/settings.json` and `.github/workflows/keel-pr-check.yml`, and reports whether they equal each other, the installed Keel, and the newest release. It orders commits by ancestry on Keel's `main` only, and never moves a project or a machine to an older Keel commit. The user must be an admin of the repository that the remote `origin` names.
+The script first proves which Keel commit is installed: only a commit whose tree equals the installed files counts. It reads the newest release and the two pins on the default branch, `.claude/settings.json` and `.github/workflows/keel-pr-check.yml`, and reports whether they equal each other, the installed Keel, and the newest release. It orders commits by ancestry on Keel's `main` only, and never moves a project or a machine to an older Keel commit. The user needs no admin rights on the repository that the remote `origin` names; opening the upgrade pull request needs a user listed in `project.owners` of `.claude/keel.toml`.
 
 ## Steps
 

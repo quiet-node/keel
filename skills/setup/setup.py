@@ -224,17 +224,17 @@ def target_repo(root):
     return names.pop()
 
 
-def check_repo(target):
-    """Return the repository JSON of target; raise Stop for another name, a fork, or a user who is not an admin."""
+def check_repo(target, admin=True):
+    """Return the repository JSON of target; raise Stop for another name, a fork, or, with admin, a user who is not an admin."""
     info = gh_json("repo", "api", f"repos/{target}")
     name = info["full_name"]
     if name.lower() != target:
         raise Stop(f"FAIL repo: origin names {target} but GitHub answers {name}; point origin at {name}")
     if info.get("fork"):
         raise Stop(f"FAIL repo: {name} is a fork; run /keel:setup in the repository it was forked from")
-    if (info.get("permissions") or {}).get("admin") is not True:
+    if admin and (info.get("permissions") or {}).get("admin") is not True:
         raise Stop(f"FAIL repo: {name} needs an admin to run /keel:setup")
-    print(f"PASS repo: {name}, {info['visibility']}, admin")
+    print(f"PASS repo: {name}, {info['visibility']}{', admin' if admin else ''}")
     return info
 
 
