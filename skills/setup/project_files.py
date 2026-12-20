@@ -77,15 +77,19 @@ def pin_settings(text, sha):
     """Return settings.json text with Keel pinned at sha and enabled, every other key kept in order.
 
     text is the current file, or None when there is none. Sets extraKnownMarketplaces.keel.source
-    to Keel's GitHub repository at sha, keeping the keel entry's other keys, and sets
-    enabledPlugins["keel@keel"] to true. Raises ValueError for text read_settings refuses, and when
-    extraKnownMarketplaces, its keel entry, or enabledPlugins is not an object. Output is
+    to Keel's GitHub repository at sha, keeping the other keys of the keel entry and of its source,
+    and sets enabledPlugins["keel@keel"] to true. Raises ValueError for text read_settings refuses,
+    when extraKnownMarketplaces, its keel entry, or enabledPlugins is not an object, and when the
+    keel entry's source names anything but Keel's GitHub repository. Output is
     two-space indented with a final newline; non-ASCII text stays as written. O(n) in the size of text.
     """
     settings = {} if text is None else read_settings(text)
     marketplaces = object_at(settings, "extraKnownMarketplaces", "extraKnownMarketplaces")
     keel = object_at(marketplaces, "keel", "extraKnownMarketplaces.keel")
-    keel["source"] = {**KEEL_SOURCE, "ref": sha}
+    source = object_at(keel, "source", "extraKnownMarketplaces.keel.source")
+    if source and any(source.get(key) != value for key, value in KEEL_SOURCE.items()):
+        raise ValueError("extraKnownMarketplaces.keel.source must name Keel's GitHub repository, quiet-node/keel")
+    source.update({**KEEL_SOURCE, "ref": sha})
     object_at(settings, "enabledPlugins", "enabledPlugins")[PLUGIN] = True
     return json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
 
