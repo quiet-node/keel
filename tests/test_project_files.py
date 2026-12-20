@@ -1,4 +1,4 @@
-"""Tests for skills/setup/project_files.py: the Keel pin in settings.json and keel.toml text."""
+"""Tests for shared/project_files.py: the Keel pin in settings.json and keel.toml text."""
 
 import json
 import sys
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "skills" / "setup"))
+sys.path.insert(0, str(ROOT / "shared"))
 
 import project_files  # noqa: E402
 

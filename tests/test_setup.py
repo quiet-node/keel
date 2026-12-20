@@ -17,6 +17,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "setup"))
+sys.path.insert(0, str(ROOT / "shared"))
 
 import project_files  # noqa: E402
 import setup  # noqa: E402
