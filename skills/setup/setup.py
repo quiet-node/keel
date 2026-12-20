@@ -173,18 +173,30 @@ def gh_json(step, *args, payload=None, missing_ok=False):
         raise Stop(f"FAIL {step}: gh printed something that is not JSON") from None
 
 
+def subcommand(args):
+    """Return the git subcommand of args, skipping the options before it and the value each -c or -C takes."""
+    rest = iter(args)
+    for arg in rest:
+        if arg in ("-c", "-C"):
+            next(rest, None)
+        elif not arg.startswith("-"):
+            return arg
+    return args[0]
+
+
 def git(root, *args, step="caller", errors="strict", env=None):
-    """Run git in root, with env or else this process's environment, for at most TIMEOUT seconds; return its stdout, decoded as UTF-8 with errors; raise Stop on failure."""
+    """Run git in root, with env or else this process's environment, for at most TIMEOUT seconds; return its stdout, decoded as UTF-8 with errors; raise Stop on failure naming the subcommand."""
+    name = subcommand(args)
     try:
         done = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors=errors, check=False, timeout=TIMEOUT, env=env)
     except OSError as error:
         raise Stop(f"FAIL {step}: cannot run git: {error.strerror}") from None
     except subprocess.TimeoutExpired:
-        raise Stop(f"FAIL {step}: git {args[0]} did not finish within {TIMEOUT} s") from None
+        raise Stop(f"FAIL {step}: git {name} did not finish within {TIMEOUT} s") from None
     except UnicodeDecodeError:
-        raise Stop(f"FAIL {step}: git {args[0]} printed text that is not UTF-8") from None
+        raise Stop(f"FAIL {step}: git {name} printed text that is not UTF-8") from None
     if done.returncode != 0:
-        raise Stop(f"FAIL {step}: git {args[0]} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
+        raise Stop(f"FAIL {step}: git {name} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
     return done.stdout
 
 
