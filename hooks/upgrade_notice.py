@@ -25,9 +25,12 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # importing upgrade.py writes no __pycache__ into the plugin root
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "upgrade"))
 
-import upgrade  # noqa: E402
+try:
+    import upgrade  # noqa: E402
+except Exception:  # a Keel or a Python the hook cannot import: stay silent
+    sys.exit(0)
 
-API = f"https://api.github.com/repos/{upgrade.KEEL}"
+API = "https://api.github.com/repos"
 BUDGET = 2.0  # seconds all requests of one run may take together
 CAP = 1 << 20  # bytes one answer or the cache file may hold
 CACHE = "upgrade-notice.json"  # the cache file in CLAUDE_PLUGIN_DATA
@@ -40,7 +43,7 @@ def get(path, deadline):
     left = deadline - time.monotonic()
     if left <= 0:
         raise TimeoutError(f"no time left of {BUDGET} s")
-    request = urllib.request.Request(f"{API}/{path}", headers={"Accept": "application/vnd.github+json", "User-Agent": "keel-upgrade-notice"})
+    request = urllib.request.Request(f"{API}/{upgrade.KEEL}/{path}", headers={"Accept": "application/vnd.github+json", "User-Agent": "keel-upgrade-notice"})
     with urllib.request.urlopen(request, timeout=left) as answer:
         data = answer.read(CAP + 1)
     if len(data) > CAP:
