@@ -117,11 +117,17 @@ class AdoptionDocsTest(unittest.TestCase):
             "claude plugin update keel@keel --scope project",
             "bumps `version` in `.claude-plugin/plugin.json`",
             "tags `v<version>` at that commit",
-            "`keel_config.py migrate`",
+            "ships `shared/migrations.json`",
+            "read as data only",
+            "no code of the release runs",
+            "`rename_key`, `remove_key`, `add_default`, and `move_table`",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, updating)
         self.assertNotIn("change `ref` to the new full commit hash", updating)
+        for gone in ("keel_config.py migrate", "migration code", "with no token"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, updating)
 
     def test_readme_has_no_unsettled_markers(self):
         self.assertNotIn("CHECK", README)

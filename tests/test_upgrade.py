@@ -1106,6 +1106,9 @@ class SkillTest(unittest.TestCase):
                 self.assertIn(needle, text)
         self.assertLess(text.index("ASK upgrade"), text.index("--yes"))
         self.assertNotRegex(text, "[\u2013\u2014]")
+        self.assertIn("migrations.json", keys["description"])
+        self.assertIn("No code of a newer release runs", text)
+        self.assertNotIn("own code", keys["description"])
 
     def test_the_script_runs_by_its_path_from_any_folder(self):
         with tempfile.TemporaryDirectory() as cwd:
