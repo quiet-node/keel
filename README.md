@@ -99,6 +99,8 @@ CI reads `keel.toml` from the base commit, never from the pull request, so adopt
 
 Pull requests open at adoption: `branches.grandfathered` exempts the branch name only. Every other check still applies, so retitle each open pull request to a Conventional Commits title whose type is one of Keel's fixed types (`feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `chore`), such as `Add import` to `feat: add import`, and make its body name an owner's ticket with `Closes #n` or `Part of #n`. A grandfathered branch keeps its name, so its title type need not match a branch prefix.
 
+Before the check can pass on a pull request open at adoption, update its branch with the default branch, by a merge or a rebase (the pull request's "Update branch" button does it). Until then the base commit GitHub records for it predates `keel.toml`, so the check judges nothing and stops with a config error that names that commit and says to update the branch with its base branch.
+
 Each pull request open at adoption gets a Keel round 1 that reviews the whole change. Rounds run under the project's earlier review process do not count toward Keel's round number. A pull request that the earlier process sent to split or redesign is split or redesigned before any Keel round.
 
 ## Settings

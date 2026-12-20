@@ -60,6 +60,16 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertNotIn("commits.types", adoption)
         self.assertIn("`feat: add import`", adoption)
 
+    def test_readme_says_open_pull_requests_are_updated_first(self):
+        adoption = section(README, "### Adopting Keel in a project")
+        for needle in (
+            "update its branch with the default branch",
+            "the base commit GitHub records for it predates `keel.toml`",
+            "update the branch with its base branch",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, adoption)
+
     def test_readme_starts_open_pull_requests_at_round_1(self):
         adoption = section(README, "### Adopting Keel in a project")
         for needle in (

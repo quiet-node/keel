@@ -50,6 +50,10 @@ GIT_ENV = {
 }
 ALL_PASS = "PASS ticket-ref\nPASS branch\nPASS title\nSKIP size\nPASS rules-alone\n"
 EPOCH = 1704067200  # 2024-01-01T00:00:00Z
+MISSING_CONFIG = (
+    "the base commit {base} has no .claude/keel.toml: a pull request opened before Keel was adopted "
+    "is judged from that commit, so update the branch with its base branch and run the check again"
+)
 
 
 def config_toml(rules=(), size=None, owners=("acme",)):
@@ -699,7 +703,38 @@ class ConfigSourceTest(TempDirCase):
         base = repo.commit("base")
         code, out, err = self.check(repo, base, base)
         self.assertEqual((code, out), (2, ""))
-        self.assertTrue(err.startswith("config error: "), err)
+        self.assertEqual(err, f"config error: {MISSING_CONFIG.format(base=base)}\n")
+
+    def test_base_that_predates_keel_says_to_update_the_branch(self):
+        """A pull request opened before adoption: its recorded base has no config, the base branch now does."""
+        repo = GitRepo(self.tmp / "repo")
+        repo.put("src/a.rs", "a\n")
+        old_base = repo.commit("before adoption")
+        repo.put("src/b.rs", "b\n")
+        head = repo.commit("open pull request")
+        repo.start(old_base)
+        repo.put(".claude/keel.toml", config_toml())
+        repo.commit("adopt Keel")
+        inputs = self.inputs(title="Add import", body="", branch="old/ci-tidy")
+        code, out, err = self.check(repo, old_base, head, *inputs)
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, f"config error: {MISSING_CONFIG.format(base=old_base)}\n")
+
+    def test_config_added_by_the_head_is_not_read_when_the_base_has_none(self):
+        repo = GitRepo(self.tmp / "repo")
+        repo.put("src/a.rs", "a\n")
+        base = repo.commit("base")
+        repo.put(".claude/keel.toml", config_toml(owners=("stranger",)))
+        head = repo.commit("head")
+        code, out, err = self.check(repo, base, head)
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, f"config error: {MISSING_CONFIG.format(base=base)}\n")
+
+    def test_unreadable_base_config_keeps_the_git_error(self):
+        repo, base = base_repo(self.tmp / "repo", config_toml())
+        with mock.patch.object(keel_config, "git_bytes", side_effect=keel_config.ChangeError("git show failed: boom")):
+            with self.assertRaisesRegex(keel_config.ConfigError, rf"^{base}:\.claude/keel\.toml: cannot read: git show failed: boom$"):
+                check_pr.read_config(repo.path, base)
 
     def test_old_harness_key_is_refused(self):
         repo, base = base_repo(self.tmp / "repo", config_toml() + '\n[paths]\nharness = ["CLAUDE.md"]\n')
