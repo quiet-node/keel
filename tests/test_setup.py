@@ -1043,6 +1043,18 @@ class AdoptionCase(SetupCase):
     def snapshot(self):
         return self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.git("branch", "--list")
 
+    def approved(self, text):
+        """Write text as the keel.toml the user approved and return its path."""
+        path = self.tmp / "approved.toml"
+        path.write_bytes(text.encode("utf-8"))
+        return str(path)
+
+    def with_open_pull_request(self, routes, head_toml=KEEL_TOML):
+        """Add the view of an open adoption pull request at head abc holding head_toml."""
+        routes[("pr", "view")] = ok({"headRefOid": "abc", "baseRefName": "main", "state": "OPEN", "files": []})
+        routes[("GET", f"repos/{REPO}/contents/.claude/keel.toml?ref=abc")] = ok(contents(head_toml))
+        return routes
+
     def assert_nothing_pushed(self, bare, fake):
         self.assertNotIn("chore/keel-adopt", self.git("--git-dir", str(bare), "branch", "--list"))
         self.assertNotIn(("pr", "create"), fake.keys())
@@ -1081,6 +1093,15 @@ class AdoptionDraftTest(AdoptionCase):
         self.assertEqual(config["project"]["owners"], ["admin-person"])
         self.assertIn(("GET", "user"), fake.keys())
 
+    def test_a_draft_the_schema_refuses_is_not_shown(self):
+        self.make_adoption_repos()
+        routes = self.routes(owner_type="Organization")
+        routes[("GET", "user")] = ok({"login": ""})
+        code, out, _, _ = self.run_setup(routes)
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("DRAFT", out)
+        self.assertTrue(out.strip().splitlines()[-1].startswith("FAIL config: "), out)
+
     def test_no_open_pull_requests_and_no_rules_files_leave_those_out(self):
         self.make_adoption_repos(base_settings=None, files=(("README.md", "x\n"),))
         code, out, _, _ = self.run_setup(self.routes(open_branches=()))
@@ -1109,10 +1130,11 @@ class AdoptionDraftTest(AdoptionCase):
         self.assertEqual(code, 2, out)
         self.assertTrue(out.strip().splitlines()[-1].startswith("FAIL config: .claude/settings.json"), out)
 
-    def test_an_open_adoption_pull_request_is_reused(self):
-        code, out, _, fake = self.run_setup(self.routes(adoption=[PR_URL]))
+    def test_an_open_adoption_pull_request_is_reused_and_shown(self):
+        code, out, _, fake = self.run_setup(self.with_open_pull_request(self.routes(adoption=[PR_URL]), head_toml=KEEL_TOML))
         self.assertEqual(code, 1, out)
         self.assertIn(f"PASS config: adoption pull request {PR_URL} open", out)
+        self.assertEqual(drafts(out), {".claude/keel.toml": KEEL_TOML})
         self.assertEqual(out.strip().splitlines()[-1], f"ASK merge: {PR_URL}")
         self.assertNotIn(("pr", "create"), fake.keys())
         (listed,) = [args for key, args, _ in fake.calls if key == ("pr", "list")]
@@ -1120,11 +1142,6 @@ class AdoptionDraftTest(AdoptionCase):
 
 
 class AdoptTest(AdoptionCase):
-    def approved(self, text):
-        path = self.tmp / "approved.toml"
-        path.write_bytes(text.encode("utf-8"))
-        return str(path)
-
     def test_opens_one_pull_request_with_the_approved_bytes(self):
         bare = self.make_adoption_repos()
         approved = 'version = 1\n\n[project]\nowners = ["acme", "zoë"]\n\n[commits]\nscopes = ["api"]  # edited\n'
@@ -1197,6 +1214,17 @@ class AdoptTest(AdoptionCase):
         self.assert_nothing_pushed(bare, fake)
         self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 1)
 
+    def test_an_approved_file_unlike_the_open_pull_request_is_refused(self):
+        routes = self.with_open_pull_request(self.routes(adoption=[PR_URL]), head_toml=KEEL_TOML)
+        edited = KEEL_TOML + '\n[commits]\nscopes = ["api"]\n'
+        for argv in (("--adopt", self.approved(edited)), ("--adopt", self.approved(edited), "--merge")):
+            with self.subTest(argv=argv):
+                code, out, _, fake = self.run_setup(routes, *argv)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(out.strip().splitlines()[-1], f"FAIL config: {PR_URL} holds another .claude/keel.toml than the approved file; close it, or approve its keel.toml")
+                self.assertNotIn(("pr", "merge"), fake.keys())
+                self.assertNotIn(("pr", "create"), fake.keys())
+
     def test_a_left_over_adoption_branch_is_refused(self):
         bare = self.make_adoption_repos()
         self.git("push", "-q", "origin", "main:refs/heads/chore/keel-adopt")
@@ -1227,8 +1255,19 @@ class AdoptionMergeTest(AdoptionCase):
         routes[("GET", f"repos/{REPO}/contents/.claude/settings.json?ref=abc")] = ok(contents(pinned))
         return routes
 
-    def test_merges_then_stops_before_the_caller(self):
+    def merge_run(self, routes):
+        """Run setup with --merge and the approved keel.toml, KEEL_TOML."""
+        return self.run_setup(routes, "--adopt", self.approved(KEEL_TOML), "--merge")
+
+    def test_merge_without_the_approved_file_shows_the_config_and_does_not_merge(self):
         code, out, _, fake = self.run_setup(self.routes(), "--merge")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(drafts(out), {".claude/keel.toml": KEEL_TOML})
+        self.assertEqual(out.strip().splitlines()[-1], f"ASK merge: {PR_URL}")
+        self.assertNotIn(("pr", "merge"), fake.keys())
+
+    def test_merges_then_stops_before_the_caller(self):
+        code, out, _, fake = self.merge_run(self.routes())
         self.assertEqual(code, 1, out)
         (merge,) = [args for key, args, _ in fake.calls if key == ("pr", "merge")]
         self.assertIn("--squash", merge)
@@ -1244,7 +1283,7 @@ class AdoptionMergeTest(AdoptionCase):
         pinned = project_files.pin_settings(BASE_SETTINGS, SHA)
         routes = self.routes(files=((".claude/keel.toml", "ADDED"),), head_settings=pinned)
         routes[("GET", SETTINGS_PATH)] = ok(contents(pinned))
-        code, out, _, fake = self.run_setup(routes, "--merge")
+        code, out, _, fake = self.merge_run(routes)
         self.assertEqual(code, 1, out)
         self.assertIn(("pr", "merge"), fake.keys())
 
@@ -1256,18 +1295,42 @@ class AdoptionMergeTest(AdoptionCase):
             {"files": ((".claude/keel.toml", "ADDED"), (".claude/settings.json", "DELETED"))},
             {"files": ((".claude/settings.json", "MODIFIED"),)},
             {"files": ((".claude/keel.toml", "ADDED"), (".claude/keel.toml", "ADDED"))},
-            {"head_toml": "version = 2\n"},
             {"head_settings": project_files.pin_settings('{"other": 1}', SHA)},
             {"head_settings": project_files.pin_settings(BASE_SETTINGS, "f" * 40)},
         ):
             with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
-                code, out, _, fake = self.run_setup(self.routes(**kwargs), "--merge")
+                code, out, _, fake = self.merge_run(self.routes(**kwargs))
                 self.assertEqual(code, 2, out)
                 self.assertEqual(out.strip().splitlines()[-1], f"FAIL merge: {PR_URL} does more than add .claude/keel.toml and the Keel pin; check it by hand")
                 self.assertNotIn(("pr", "merge"), fake.keys())
 
+    def test_a_pull_request_holding_another_config_is_not_merged(self):
+        for head_toml in ("version = 2\n", 'version = 1\n\n[project]\nowners = ["someone-else"]\n', KEEL_TOML + "\n"):
+            with self.subTest(head_toml=head_toml):
+                code, out, _, fake = self.merge_run(self.routes(head_toml=head_toml))
+                self.assertEqual(code, 2, out)
+                self.assertEqual(out.strip().splitlines()[-1], f"FAIL config: {PR_URL} holds another .claude/keel.toml than the approved file; close it, or approve its keel.toml")
+                self.assertNotIn(("pr", "merge"), fake.keys())
+
+    def test_a_push_after_the_check_is_not_merged(self):
+        routes = self.routes()
+        views = []
+        view = routes[("pr", "view")]
+
+        def moved(args):
+            views.append(args)
+            return ok({**json.loads(view(args)[1]), "headRefOid": "abc" if len(views) == 1 else "def"})
+
+        routes[("pr", "view")] = moved
+        routes[("GET", f"repos/{REPO}/contents/.claude/keel.toml?ref=def")] = ok(contents('version = 1\n\n[project]\nowners = ["someone-else"]\n'))
+        routes[("GET", f"repos/{REPO}/contents/.claude/settings.json?ref=def")] = ok(contents(project_files.pin_settings(BASE_SETTINGS, SHA)))
+        code, out, _, fake = self.merge_run(routes)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.strip().splitlines()[-1], f"FAIL merge: {PR_URL} does more than add .claude/keel.toml and the Keel pin; check it by hand")
+        self.assertNotIn(("pr", "merge"), fake.keys())
+
     def test_a_pull_request_into_another_branch_is_not_merged(self):
-        code, out, _, fake = self.run_setup(self.routes(base="release"), "--merge")
+        code, out, _, fake = self.merge_run(self.routes(base="release"))
         self.assertEqual(code, 2, out)
         self.assertEqual(out.strip().splitlines()[-1], f"FAIL merge: {PR_URL} targets release, not main; check it by hand")
         self.assertNotIn(("pr", "merge"), fake.keys())
@@ -1276,7 +1339,7 @@ class AdoptionMergeTest(AdoptionCase):
         compact = '{"extraKnownMarketplaces": {"keel": {"source": {"source": "github", "repo": "quiet-node/keel", "ref": "%s"}}}, "enabledPlugins": {"keel@keel": true}}' % SHA
         routes = self.routes(files=((".claude/keel.toml", "ADDED"),), head_settings=compact)
         routes[("GET", SETTINGS_PATH)] = ok(contents(compact))
-        code, out, _, fake = self.run_setup(routes, "--merge")
+        code, out, _, fake = self.merge_run(routes)
         self.assertEqual(code, 1, out)
         self.assertIn(("pr", "merge"), fake.keys())
 
@@ -1287,13 +1350,13 @@ class AdoptionMergeTest(AdoptionCase):
         view = routes[("pr", "view")]
         routes[("pr", "merge")] = lambda args: merged.append(args) or failed
         routes[("pr", "view")] = lambda args: ok({**json.loads(view(args)[1]), "state": "MERGED" if merged else "OPEN"})
-        code, out, _, _ = self.run_setup(routes, "--merge")
+        code, out, _, _ = self.merge_run(routes)
         self.assertEqual(code, 1, out)
         self.assertIn(f"DONE merge: merged {PR_URL}", out)
         self.assertEqual(out.strip().splitlines()[-1], "TODO branch: GitHub did not delete chore/keel-adopt; delete it by hand, then run /keel:setup again")
 
     def test_a_refused_merge_leaves_one_todo(self):
-        code, out, _, _ = self.run_setup(self.routes(merge=(1, "", "GraphQL: Base branch policy prohibits the merge\n")), "--merge")
+        code, out, _, _ = self.merge_run(self.routes(merge=(1, "", "GraphQL: Base branch policy prohibits the merge\n")))
         self.assertEqual(code, 1, out)
         self.assertEqual(out.strip().splitlines()[-1], f"TODO merge: merge {PR_URL}, then run /keel:setup again")
 
