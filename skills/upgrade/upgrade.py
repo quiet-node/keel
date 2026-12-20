@@ -328,11 +328,7 @@ def release_files(keel_text, installed, tag, release):
     come from the release's tree, fetched by its hash.
     """
     if release == installed:
-        try:
-            migrated = keel_config.migrate_text(keel_text.encode("utf-8")).decode("utf-8")
-        except ValueError as error:
-            raise Stop(f"FAIL upgrade: cannot write the migrated {KEEL_TOML}: {error}") from None
-        return setup.caller_text(release), migrated
+        return setup.caller_text(release), keel_config.migrate_text(keel_text.encode("utf-8")).decode("utf-8")
     with release_tree(release) as tree:
         try:
             template = (tree / CALLER_TEMPLATE).read_text(encoding="utf-8")
