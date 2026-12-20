@@ -386,6 +386,13 @@ class ApplyMigrations(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.apply(operation), expected)
 
+    def test_add_default_leaves_the_comment_and_blank_line_before_the_next_header_with_it(self):
+        text = "version = 1\n[a]\nx = 1\n\n# about b\n[b]\ny = 2\n"
+        added = self.apply({"op": "add_default", "table": "a", "key": "z", "value": 3}, text=text)
+        self.assertEqual(added, "version = 2\n[a]\nx = 1\nz = 3\n\n# about b\n[b]\ny = 2\n")
+        empty = self.apply({"op": "add_default", "table": "a", "key": "z", "value": 3}, text="version = 1\n[a]\n# about b\n[b]\ny = 2\n")
+        self.assertEqual(empty, "version = 2\n[a]\nz = 3\n# about b\n[b]\ny = 2\n")
+
     def test_steps_run_in_order_from_the_file_format_to_the_target(self):
         steps = [step({"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"}), step({"op": "rename_key", "table": "labels", "from": "split", "to": "plan"}, start=2)]
         self.assertEqual(keel_config.apply_migrations(FORMAT_1, steps, 3), FORMAT_1.replace("version = 1", "version = 3").replace("slice_plan = ", "plan = "))
