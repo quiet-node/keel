@@ -519,7 +519,7 @@ def sync(root, pin, yes):
     """Install Keel at the full hash pin on this machine once the owner says yes, the approval code yes, leaving the checkout as it was.
 
     marketplace add rewrites the checkout's settings.json, so on every exit of the two claude
-    commands, success, failure, or timeout, restore_settings gives it HEAD's copy back when no
+    commands, success, failure, timeout, or interrupt, restore_settings gives it HEAD's copy back when no
     change of the user's is in it. When that restore fails after claude failed, the FAIL line says
     to restore the file by hand.
     """
@@ -531,16 +531,20 @@ def sync(root, pin, yes):
     head = file_at(root, "HEAD", SETTINGS, "sync")
     before = checkout_settings(root)
     pristine = head is not None and before is not None and blob_hash(before) == git(root, "rev-parse", f"HEAD:{SETTINGS}", step="sync").strip()
+    failed = None
     try:
         claude(root, "plugin", "marketplace", "add", f"{KEEL}#{pin}", "--scope", "project")
         claude(root, "plugin", "update", "keel@keel", "--scope", "project")
     except Stop as stop:
+        failed = stop
+        raise
+    finally:
         try:
             restore_settings(root, head, pristine)
         except Stop:
-            raise Stop(f"{stop}; restore {SETTINGS} by hand") from None
-        raise
-    restore_settings(root, head, pristine)
+            if failed is None:
+                raise
+            raise Stop(f"{failed}; restore {SETTINGS} by hand") from None
     print(f"DONE sync: installed Keel {pin} on this machine")
     raise Wait("TODO reload: type /reload-plugins")
 
