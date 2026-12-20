@@ -729,6 +729,15 @@ class OpenTest(UpgradeCase):
         self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: branch chore/7-keel-upgrade exists with no open pull request; delete it or open its pull request, then run /keel:upgrade again"))
         self.assertIn(("issue", "close"), fake.keys())
 
+    def test_the_ticket_counts_one_file_in_the_singular(self):
+        one = upgrade.ticket_body("v0.2.0", V2, f"`{V1}`", {".claude/settings.json": "{}"})
+        self.assertIn("changes `.claude/settings.json` as `/keel:upgrade` showed it, and nothing else", one)
+        self.assertIn("1 file, written by `/keel:upgrade`", one)
+        two = upgrade.ticket_body("v0.2.0", V2, f"`{V1}`", {".claude/settings.json": "{}", ".claude/keel.toml": ""})
+        self.assertIn("as `/keel:upgrade` showed them, and nothing else", two)
+        self.assertIn("2 files, written by `/keel:upgrade`", two)
+        self.assertEqual(check_ticket.problems(one), [])
+
     def test_a_ticket_that_cannot_be_closed_is_named_for_the_owner(self):
         routes = self.routes()
         routes[("pr", "create")] = (1, "", "boom\n")
