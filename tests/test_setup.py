@@ -1093,6 +1093,15 @@ class AdoptionDraftTest(AdoptionCase):
         self.assertEqual(config["project"]["owners"], ["admin-person"])
         self.assertIn(("GET", "user"), fake.keys())
 
+    def test_a_file_name_that_is_not_utf8_does_not_stop_the_draft(self):
+        def run(*args, **kwargs):
+            return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, **kwargs).stdout.strip()
+
+        blob = run("hash-object", "-w", "--stdin", input=b"rules\n")
+        tree = run("mktree", "-z", input=b"".join(b"100644 blob " + blob + b"\t" + name + b"\0" for name in (b"AGENTS\xff.md", b"CLAUDE.md", b"bad\xff.txt")))
+        tip = run("-c", "user.name=a", "-c", "user.email=a@b", "commit-tree", tree.decode(), "-m", "x").decode()
+        self.assertEqual(setup.rules_globs(self.root, tip), [".claude/**", ".github/**", "**/CLAUDE.md"])
+
     def test_a_draft_the_schema_refuses_is_not_shown(self):
         self.make_adoption_repos()
         routes = self.routes(owner_type="Organization")
