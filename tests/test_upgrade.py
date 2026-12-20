@@ -224,6 +224,13 @@ class ReadTest(UpgradeCase):
         self.assertEqual((code, out.splitlines()[0]), (0, "PASS repo: acme/notes, public"), out)
         self.assert_only_reads(fake)
 
+    def test_a_fork_is_refused_naming_upgrade(self):
+        routes = keel_routes()
+        routes[("GET", f"repos/{REPO}")] = ok(repo(fork=True))
+        code, out, fake = self.run_upgrade(routes)
+        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL repo: acme/notes is a fork; run /keel:upgrade in the repository it was forked from"))
+        self.assert_only_reads(fake)
+
     def test_the_pins_line_says_which_pin_each_commit_equals(self):
         self.tree = TREES[V1]
         code, out, fake = self.run_upgrade(keel_routes(V1, V2))
@@ -680,6 +687,14 @@ class OpenTest(UpgradeCase):
         self.assertEqual(code, 2, out)
         self.assertIn(("issue", "close"), fake.keys())
         self.assertNotIn(("pr", "create"), fake.keys())
+
+    def test_a_branch_that_exists_is_refused_naming_upgrade(self):
+        self.git("push", "-q", "origin", "HEAD:refs/heads/chore/7-keel-upgrade")
+        routes = self.routes()
+        routes[("issue", "close")] = (0, "", "")
+        code, out, fake = self.run_upgrade(routes, "--yes")
+        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: branch chore/7-keel-upgrade exists with no open pull request; delete it or open its pull request, then run /keel:upgrade again"))
+        self.assertIn(("issue", "close"), fake.keys())
 
     def test_a_ticket_that_cannot_be_closed_is_named_for_the_owner(self):
         routes = self.routes()
