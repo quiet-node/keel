@@ -366,6 +366,21 @@ class BudgetTest(NoticeCase):
         self.assertFalse(self.data.exists())
 
 
+    def test_a_run_cut_short_by_the_budget_leaves_no_temporary_directory_of_the_hook(self):
+        scratch = self.tmp / "scratch"
+        scratch.mkdir()
+        real_git = upgrade.git
+
+        def slow_git(*args, **kwargs):
+            """Run git after a pause longer than the budget, as a large plugin root does."""
+            time.sleep(0.3)
+            return real_git(*args, **kwargs)
+
+        with mock.patch.object(self.hook, "BUDGET", 0.05), mock.patch.object(upgrade, "git", slow_git), mock.patch.object(tempfile, "tempdir", str(scratch)):
+            self.run_hook()
+        self.assertEqual(list(scratch.iterdir()), [])
+
+
 class ScriptTest(unittest.TestCase):
     def test_exits_0_silently_and_writes_no_bytecode_as_a_command(self):
         with tempfile.TemporaryDirectory() as tmp:
