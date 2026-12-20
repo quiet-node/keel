@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan, check, and record one round of Keel review.
 
-The review skill runs four commands, in order:
+The review skill runs these commands, in order:
 
 - plan: refuse what Keel does not review, count the owner's round markers,
   pick the round, its scope, and its seats, gather the problems still open,
@@ -14,6 +14,8 @@ The review skill runs four commands, in order:
   thread; print the result and each defect that predates the pull request.
 - link: once the review is posted, write review-body.json, its body with each
   problem's place linked to its line comment.
+- cleanup: on any end of the round, remove its head worktree and the scratch
+  root plan made, by the path plan recorded, and nothing else.
 
 Everything that decides a round lives here, so the lead never computes a
 result and never reads the diff or the pull request body.
@@ -25,6 +27,7 @@ Exit 0 when done, 1 when an agent answer is invalid and that agent runs again,
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -354,12 +357,18 @@ def prompt_text(name):
     return (HERE / f"{name.replace('_', '-')}.md").read_text(encoding="utf-8")
 
 
+def scratch_root(out):
+    """Return the round's scratch root: the one folder, out/scratch, where every agent makes its scratch folders."""
+    return Path(out).resolve() / "scratch"
+
+
 def prompt_values(plan, out):
     """Return the fields every prompt shares, from the plan."""
     return {
         "n": plan["n"], "repo": plan["repo"], "dir": Path(out) / "head", "head": plan["head"],
         "base": plan["base"], "diff_file": Path(out) / "diff.patch", "ticket": plan["ticket"],
         "scope": plan["scope"], "since": plan["since"] or "none: round 1", "round": plan["round"],
+        "scratch": plan["scratch"],
     }
 
 
@@ -390,6 +399,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         "seats": [{"seat": seat, "model": MODELS[seat]} for seat in [*seats, "verifier"]],
         "prior_defects": open_defects(series, threads, owners), "markers": len(markers),
         "next_number": last_number(markers) + 1, "anchors": diff_lines(repo_dir, merge_base, head),
+        "scratch": str(scratch_root(out)),
     }
     write_diff(repo_dir, plan, paths, out)
     values = prompt_values(plan, out)
@@ -398,6 +408,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         text = fill(prompt_text(seat) + "\n" + shared, {**values, "seat": seat, "answer_file": Path(out) / f"answer-{seat}.md"})
         (Path(out) / f"prompt-{seat}.md").write_text(text, encoding="utf-8")
     write_json(Path(out) / "plan.json", plan)
+    scratch_root(out).mkdir(exist_ok=True)
     return plan
 
 
@@ -849,6 +860,29 @@ def open_defects(series, threads, owners):
     return list(still.values())
 
 
+def cleanup(out, repo_dir):
+    """Remove the round's head worktree and its scratch root, and return the paths removed.
+
+    The scratch root is removed only when plan.json records exactly out/scratch and it is a folder, never a link;
+    otherwise raise ReviewError(2) and remove nothing. Before plan.json exists there is no root to remove.
+    """
+    out = Path(out).resolve()
+    root, head = scratch_root(out), out / "head"
+    recorded = read_json(out / "plan.json", 2).get("scratch") if (out / "plan.json").is_file() else None
+    if recorded is not None and recorded != str(root):
+        raise ReviewError(2, f"plan.json records the scratch root {recorded}, not {root}: cleanup removes nothing")
+    if recorded is not None and root.is_symlink():
+        raise ReviewError(2, f"{root} is a link, not the folder plan made: cleanup removes nothing")
+    removed = []
+    if head.exists():
+        git(repo_dir, "worktree", "remove", "--force", str(head))
+        removed.append(str(head))
+    if recorded is not None and root.is_dir():
+        shutil.rmtree(root)
+        removed.append(str(root))
+    return removed
+
+
 def escaped(text):
     """Return text with each character that is not printable as its backslash escape.
 
@@ -871,7 +905,8 @@ def main(argv=None):
         plan.add_argument(flag, required=True, help=text)
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
-                       ("link", "link each problem of the posted review to its line comment")):
+                       ("link", "link each problem of the posted review to its line comment"),
+                       ("cleanup", "remove the round's head worktree and scratch root")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
     commands.choices["link"].add_argument("--comments", required=True,
                                           help="gh api --paginate --slurp output of the posted review's comments")
@@ -886,8 +921,10 @@ def main(argv=None):
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
         elif args.command == "finish":
             shown = finish(args.out)
-        else:
+        elif args.command == "link":
             shown = {"links": link(args.out, args.comments)}
+        else:
+            shown = {"removed": cleanup(args.out, Path.cwd())}
     except (keel_config.ConfigError, keel_config.ChangeError, ReviewError) as error:
         print(escaped(str(error)), file=sys.stderr)
         return getattr(error, "code", 2)
