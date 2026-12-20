@@ -748,6 +748,15 @@ class SkillTest(unittest.TestCase):
         self.assertLess(text.index("ASK upgrade"), text.index("--yes"))
         self.assertNotRegex(text, "[\u2013\u2014]")
 
+    def test_the_script_runs_by_its_path_from_any_folder(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            done = subprocess.run(
+                [sys.executable, str(ROOT / "skills" / "upgrade" / "upgrade.py"), "--help"],
+                cwd=cwd, env={"PATH": os.environ.get("PATH", os.defpath)}, capture_output=True, text=True, timeout=30, check=False,
+            )  # fmt: skip
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("--yes", done.stdout)
+
     def test_every_public_function_has_a_docstring(self):
         import inspect
 
