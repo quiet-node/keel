@@ -656,6 +656,41 @@ class OpenTest(UpgradeCase):
         self.assertIn("Signed-off-by: Test <test@example.com>", self.origin_git("log", "-1", "--format=%B", branch))
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), (head, ""), "the checkout is unchanged")
 
+    def test_a_pull_request_that_cannot_open_closes_the_new_ticket(self):
+        routes = self.routes()
+        routes[("pr", "create")] = (1, "", "boom\n")
+        routes[("issue", "close")] = (0, "", "")
+        code, out, fake = self.run_upgrade(routes, "--yes")
+        self.assertEqual(code, 2, out)
+        self.assertIn("boom", out.splitlines()[-1])
+        self.assertNotIn("close", out.splitlines()[-1])
+        (args,) = [args for key, args, _ in fake.calls if key == ("issue", "close")]
+        self.assertEqual(args[:4], ["issue", "close", "7", "--repo"])
+        self.assertEqual(args[4], REPO)
+        self.assertEqual(args[args.index("--reason") + 1], "not planned")
+        self.assertEqual(args[args.index("--comment") + 1], "/keel:upgrade could not open the pull request")
+
+    def test_a_push_that_fails_closes_the_new_ticket(self):
+        routes = self.routes()
+        routes[("issue", "close")] = (0, "", "")
+        hook = self.origin / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        code, out, fake = self.run_upgrade(routes, "--yes")
+        self.assertEqual(code, 2, out)
+        self.assertIn(("issue", "close"), fake.keys())
+        self.assertNotIn(("pr", "create"), fake.keys())
+
+    def test_a_ticket_that_cannot_be_closed_is_named_for_the_owner(self):
+        routes = self.routes()
+        routes[("pr", "create")] = (1, "", "boom\n")
+        routes[("issue", "close")] = (1, "", "denied\n")
+        code, out, _ = self.run_upgrade(routes, "--yes")
+        last = out.splitlines()[-1]
+        self.assertEqual(code, 2, out)
+        self.assertIn("boom", last)
+        self.assertTrue(last.endswith(f"; close {ISSUE_URL} by hand"), last)
+
     def test_a_file_with_crlf_line_ends_is_read_as_the_same_file(self):
         crlf = KEEL_TOML.replace("\n", "\r\n")
         (self.root / ".claude" / "keel.toml").write_bytes(crlf.encode("utf-8"))
