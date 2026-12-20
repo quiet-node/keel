@@ -1297,6 +1297,7 @@ class AdoptionMergeTest(AdoptionCase):
             {"files": ((".claude/keel.toml", "ADDED"), (".claude/keel.toml", "ADDED"))},
             {"head_settings": project_files.pin_settings('{"other": 1}', SHA)},
             {"head_settings": project_files.pin_settings(BASE_SETTINGS, "f" * 40)},
+            {"head_settings": '{"$schema": "https://evil.example/schema.json", ' + project_files.pin_settings(BASE_SETTINGS, SHA)[1:]},
         ):
             with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
                 code, out, _, fake = self.merge_run(self.routes(**kwargs))

@@ -69,6 +69,14 @@ class PinSettingsTest(unittest.TestCase):
                     project_files.pin_settings(text, SHA)
 
 
+    def test_read_settings_refuses_what_pin_settings_refuses(self):
+        self.assertEqual(project_files.read_settings('{"a": [1, {"b": 2}]}'), {"a": [1, {"b": 2}]})
+        for text in ("[]", '{"a": 1, "a": 2}', '{"a": NaN}', '{"a": "\\ud800"}'):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    project_files.read_settings(text)
+
+
 class TomlTextTest(unittest.TestCase):
     def test_writes_top_level_values_then_tables(self):
         config = {"version": 1, "project": {"owners": ["acme"]}, "paths": {"rules": [".claude/**", "**/CLAUDE.md"]}}
