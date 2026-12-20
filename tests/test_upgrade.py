@@ -15,9 +15,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "upgrade"))
 sys.path.insert(0, str(ROOT / "skills" / "setup"))
+sys.path.insert(0, str(ROOT / "skills" / "ticket"))
+sys.path.insert(0, str(ROOT / "shared"))
 
+import check_commit_title  # noqa: E402
+import check_ticket  # noqa: E402
 import project_files  # noqa: E402
 import setup  # noqa: E402
+import ticket_sections  # noqa: E402
 import upgrade  # noqa: E402
 
 from tests.test_keel_config import schema_with_format, to_format_2  # noqa: E402
@@ -560,6 +565,104 @@ class FetchTest(UpgradeCase):
         sha = self.release(template=NEW_TEMPLATE.replace("0" * 40, "main"))
         code, out, _ = self.run_upgrade(self.routes(sha))
         self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL upgrade: the caller of v0.3.0 must hold exactly one zero hash"), out)
+
+
+
+ISSUE_URL = f"https://github.com/{REPO}/issues/7"
+PULL_URL = f"https://github.com/{REPO}/pull/8"
+
+
+class OpenTest(UpgradeCase):
+    """The owner's yes: one chore ticket, one branch, one pull request, and nothing installed."""
+
+    def setUp(self):
+        super().setUp()
+        self.tree = TREES[V2]
+        self.origin = self.bare(REPO)
+        write_files(self.root, {".claude/settings.json": settings_text(V1), ".github/workflows/keel-pr-check.yml": caller_at(V1), ".claude/keel.toml": KEEL_TOML})
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "chore: adopt Keel")
+        self.git("push", "-q", "origin", "main")
+        self.sent = {}
+
+    def capture(self, name, answer):
+        """Return a gh route that keeps the --title and --body-file text it is sent under name, then answers answer."""
+
+        def route(args):
+            body = Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
+            self.sent[name] = (args[args.index("--title") + 1], body, args)
+            return answer
+
+        return route
+
+    def routes(self, login="acme", open_pulls=()):
+        routes = keel_routes(V1, V1)
+        routes[("GET", "user")] = ok({"login": login})
+        routes[("pr", "list")] = ok(list(open_pulls))
+        routes[("issue", "create")] = self.capture("issue", (0, ISSUE_URL + "\n", ""))
+        routes[("pr", "create")] = self.capture("pr", (0, PULL_URL + "\n", ""))
+        return routes
+
+    def origin_git(self, *args):
+        return subprocess.run(["git", "--git-dir", str(self.origin), *args], capture_output=True, text=True, check=True).stdout
+
+    def test_yes_opens_one_chore_ticket_and_one_pull_request(self):
+        head = self.git("rev-parse", "HEAD")
+        code, out, fake = self.run_upgrade(self.routes(), "--yes")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.splitlines()[-3:], [
+            f"DONE ticket: opened {ISSUE_URL}",
+            f"DONE upgrade: opened {PULL_URL} from chore/7-keel-upgrade",
+            f"TODO merge: {PULL_URL}, then run /keel:upgrade to install it",
+        ])  # fmt: skip
+        self.assertNotIn("DIFF", out)
+        title, body, args = self.sent["issue"]
+        self.assertEqual(title, "chore: move Keel to v0.2.0")
+        self.assertEqual(check_ticket.problems(body), [])
+        self.assertEqual(ticket_sections.parse_type(ticket_sections.parse(body)["type"]), "chore")
+        self.assertEqual(args[args.index("--repo") + 1], REPO)
+        title, body, args = self.sent["pr"]
+        self.assertEqual(title, "chore: move Keel to v0.2.0")
+        self.assertEqual(check_commit_title.check_title(title, [], False), [])
+        self.assertEqual(ticket_sections.ticket_refs(body), [(None, 7)])
+        for needle in (V1, V2, "v0.2.0", "rules change"):
+            self.assertIn(needle, body)
+        self.assertEqual((args[args.index("--base") + 1], args[args.index("--head") + 1]), ("main", "chore/7-keel-upgrade"))
+        keys = fake.keys()
+        self.assertLess(keys.index(("issue", "create")), keys.index(("pr", "create")))
+        branch = "refs/heads/chore/7-keel-upgrade"
+        self.assertEqual(self.origin_git("rev-parse", f"{branch}^").strip(), self.origin_git("rev-parse", "main").strip())
+        self.assertEqual(self.origin_git("diff", "--name-only", "main", branch).split(), [".claude/settings.json", ".github/workflows/keel-pr-check.yml"])
+        self.assertEqual(self.origin_git("show", f"{branch}:.claude/settings.json"), project_files.pin_settings(settings_text(V1), V2))
+        self.assertEqual(self.origin_git("show", f"{branch}:.github/workflows/keel-pr-check.yml"), caller_at(V2))
+        self.assertEqual(self.origin_git("log", "-1", "--format=%s", branch).strip(), "chore: move Keel to v0.2.0")
+        self.assertIn("Signed-off-by: Test <test@example.com>", self.origin_git("log", "-1", "--format=%B", branch))
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), (head, ""), "the checkout is unchanged")
+
+    def test_a_signed_in_user_who_is_not_an_owner_is_refused(self):
+        code, out, fake = self.run_upgrade(self.routes(login="mallory"), "--yes")
+        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: mallory is not in project.owners of .claude/keel.toml, so the ticket would not count"))
+        self.assert_only_reads(fake)
+        code, out, _ = self.run_upgrade(self.routes(login="ACME"), "--yes")
+        self.assertEqual(code, 1, out)
+        self.assertIn("DONE ticket", out, "logins compare ignoring case, as GitHub's do")
+
+    def test_an_open_upgrade_pull_request_stops_the_run(self):
+        mine = {"url": PULL_URL, "headRefName": "chore/7-keel-upgrade", "isCrossRepository": False}
+        others = [{"url": "x", "headRefName": "chore/7-keel-upgrade", "isCrossRepository": True}, {"url": "y", "headRefName": "chore/keel-upgrade", "isCrossRepository": False}]
+        code, out, fake = self.run_upgrade(self.routes(open_pulls=[*others, mine]), "--yes")
+        self.assertEqual((code, out.splitlines()[-1]), (1, f"TODO merge: {PULL_URL}, then run /keel:upgrade to install it"))
+        self.assert_only_reads(fake)
+        code, out, fake = self.run_upgrade(self.routes(open_pulls=others), "--yes")
+        self.assertIn(("issue", "create"), fake.keys(), "a fork's or another branch's pull request does not count")
+
+    def test_a_default_branch_that_changed_since_it_was_read_is_refused(self):
+        write_files(self.root, {".claude/keel.toml": KEEL_TOML + "\n[commits]\nscopes = []\n"})
+        self.git("commit", "-q", "-am", "chore: change keel.toml")
+        self.git("push", "-q", "origin", "main")
+        code, out, fake = self.run_upgrade(self.routes(), "--yes")
+        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: main changed while /keel:upgrade read it; run /keel:upgrade again"))
+        self.assert_only_reads(fake)
 
 
 if __name__ == "__main__":
