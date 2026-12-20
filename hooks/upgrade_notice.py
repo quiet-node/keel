@@ -7,10 +7,10 @@ checkout's .claude/settings.json pins, else `Keel <tag> is out. Run /keel:upgrad
 newest release is ahead of that pin. Otherwise, and on any failure, the hook prints nothing.
 
 It reads the checkout's .claude/settings.json, the plugin root, and its cache in
-CLAUDE_PLUGIN_DATA, and writes only the cache. GitHub's API is asked unauthenticated, all
-requests together for at most BUDGET seconds. The cache keeps the newest release for RELEASE_TTL seconds,
-and a commit's tree and a compare of two full hashes, which never change, without expiry; with
-no CLAUDE_PLUGIN_DATA nothing is cached. Exit 0 always.
+CLAUDE_PLUGIN_DATA, and writes only the cache. GitHub's API is asked unauthenticated, and the
+whole lookup ends within BUDGET seconds. The cache keeps the newest release for RELEASE_TTL
+seconds, and a commit's tree and a compare of two full hashes, which never change, without
+expiry; with no CLAUDE_PLUGIN_DATA nothing is cached. Exit 0 always.
 """
 
 import contextlib
@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -31,7 +32,7 @@ except Exception:  # a Keel or a Python the hook cannot import: stay silent
     sys.exit(0)
 
 API = "https://api.github.com/repos"
-BUDGET = 2.0  # seconds all requests of one run may take together
+BUDGET = 2.0  # seconds the whole lookup of one run may take
 CAP = 1 << 20  # bytes one answer or the cache file may hold
 CACHE = "upgrade-notice.json"  # the cache file in CLAUDE_PLUGIN_DATA
 RELEASE_TTL = 24 * 60 * 60  # seconds the newest release stays cached
@@ -133,22 +134,36 @@ def notice(project, plugin_root, cache, now, deadline):
 
 
 def main():
-    """Print the SessionStart output carrying the line notice returns; print nothing on any failure."""
+    """Print the SessionStart output carrying the line notice returns; print nothing on any failure or past BUDGET seconds.
+
+    notice runs in a daemon thread that main waits for at most BUDGET seconds, so a wait no
+    socket timeout bounds, such as a DNS lookup, cannot hold the session. A run cut short leaves
+    the cache as it was.
+    """
+    found = []
+
+    def run(project, plugin_root, cache):
+        """Append the line notice returns to found; append nothing when it raises."""
+        with contextlib.suppress(Exception):
+            found.append(notice(project, plugin_root, cache, time.time(), time.monotonic() + BUDGET))
+
     try:
         data = os.environ.get("CLAUDE_PLUGIN_DATA")
         path = Path(data) / CACHE if data else None
         cache = load(path)
         before = dict(cache)
-        try:
-            project = os.environ.get("CLAUDE_PROJECT_DIR") or json.load(sys.stdin)["cwd"]
-            line = notice(project, os.environ["CLAUDE_PLUGIN_ROOT"], cache, time.time(), time.monotonic() + BUDGET)
-        finally:
-            if path and cache != before:
-                save(path, cache)
+        project = os.environ.get("CLAUDE_PROJECT_DIR") or json.load(sys.stdin)["cwd"]
+        worker = threading.Thread(target=run, args=(project, os.environ["CLAUDE_PLUGIN_ROOT"], cache), daemon=True)
+        worker.start()
+        worker.join(BUDGET)
+        if worker.is_alive():
+            return
+        if path and cache != before:
+            save(path, cache)
     except Exception:
         return
-    if line:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}))
+    if found and found[0]:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": found[0]}}))
 
 
 if __name__ == "__main__":
