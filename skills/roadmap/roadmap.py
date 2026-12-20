@@ -22,17 +22,23 @@ MAX_INPUT = 64 * 1024
 MAX_TEXT = 120
 MAX_ITEMS = 20
 MAX_STEPS = 20
+OPEN_MARK = " (now): "
 ITEM_STATES = ("done", "now", "todo")
 STEP_STATES = ("done", "todo")
 PLAN_KEYS = {"name", "asked", "items"}
 ITEM_KEYS = {"title", "state", "who", "steps"}
 STEP_KEYS = {"title", "state"}
-MARKUP = re.compile(r"[*~\[\]]|\d{4}-\d{2}-\d{2}|\d+\s*(?:of|/)\s*\d+")
+MARKUP = re.compile(r"[*~_<>|`\\\[\]]|\d{4}-\d{2}-\d{2}|\d+\s*(?:of|/)\s*\d+")
+HIDDEN = ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
 PLAIN_WORDS = "must be plain words, with no markup, icon, checkbox, date, or count"
 
 
-def _text_errors(path, value):
+def _text_errors(path, value, starts_line=False):
     """Return the errors for one text field: a non-empty clean line of plain words, at most MAX_TEXT long.
+
+    A field that starts a list item (`starts_line`) must not start with `#`, which would make a heading.
+    Control, format, surrogate, private-use, and unassigned characters are refused: format characters
+    such as U+202E reorder or hide text on the terminal.
 
     Errors name the field and never quote its value, so a control character in the input cannot
     reach the terminal through an error message.
@@ -43,11 +49,16 @@ def _text_errors(path, value):
         return [f"{path}: has leading or trailing space"]
     if len(value) > MAX_TEXT:
         return [f"{path}: longer than {MAX_TEXT} characters"]
-    if any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value):
-        return [f"{path}: must be one line with no control character"]
-    if MARKUP.search(value) or any(unicodedata.category(char) in ("So", "Sk") for char in value):
+    if any(unicodedata.category(char) in HIDDEN for char in value):
+        return [f"{path}: must be one line with no control or invisible character"]
+    if MARKUP.search(value) or (starts_line and value.startswith("#")) or any(unicodedata.category(char) in ("So", "Sk") for char in value):
         return [f"{path}: {PLAIN_WORDS}"]
     return []
+
+
+def _open_line(item):
+    """Return the printed line of the open item: bold, `(now)`, and the who-acts-next clause."""
+    return f"- **{item['title']}{OPEN_MARK}{item['who']}**"
 
 
 def _unknown_keys(path, value, allowed):
@@ -68,7 +79,7 @@ def _step_errors(path, steps):
             errors.append(f"{where}: must be an object")
             continue
         errors += _unknown_keys(where, step, STEP_KEYS)
-        errors += _text_errors(f"{where}.title", step.get("title"))
+        errors += _text_errors(f"{where}.title", step.get("title"), starts_line=True)
         if step.get("state") not in STEP_STATES:
             errors.append(f"{where}.state: must be done or todo")
     return errors
@@ -79,7 +90,7 @@ def _item_errors(number, item):
     where = f"items[{number}]"
     if not isinstance(item, dict):
         return [f"{where}: must be an object"]
-    errors = _unknown_keys(where, item, ITEM_KEYS) + _text_errors(f"{where}.title", item.get("title"))
+    errors = _unknown_keys(where, item, ITEM_KEYS) + _text_errors(f"{where}.title", item.get("title"), starts_line=True)
     state = item.get("state")
     if state not in ITEM_STATES:
         errors.append(f"{where}.state: must be done, now, or todo")
@@ -89,6 +100,8 @@ def _item_errors(number, item):
         ]
     elif "who" in item:
         errors.append(f"{where}.who: only the open item has one")
+    if state == "now" and not errors and len(_open_line(item)) > MAX_TEXT:
+        errors.append(f"{where}: the open line is longer than {MAX_TEXT} characters")
     if "steps" in item:
         errors += _step_errors(f"{where}.steps", item["steps"])
     return errors
@@ -120,7 +133,7 @@ def render(plan, detail):
         if state == "done":
             lines.append(f"- ~~{item['title']}~~")
         elif state == "now":
-            lines.append(f"- **{item['title']} (now): {item['who']}**")
+            lines.append(_open_line(item))
         else:
             lines.append(f"- {item['title']}")
         if detail or state == "now":

@@ -26,7 +26,7 @@ Show the roadmap of this session's work. The layout is fixed by `roadmap.py`; yo
    - You decide every item. Keep them high level: a handful, in order. A sub-session is an ordinary item, listed only when you see fit.
    - `"state"` of an item is `done`, `now`, or `todo`. At most one item is `now`, and it alone has `"who"`: one short clause saying who acts next, such as "waiting on you for X" or "the agent is doing X".
    - `"steps"` are optional, each `done` or `todo`. A done item prints as one struck line; its steps stay hidden unless the user asks for detail.
-   - Use plain words: no markup, icon, emoji, checkbox, date, or count, and at most 120 characters per line.
+   - Use plain words: no markup, icon, emoji, checkbox, date, or count, and at most 120 characters per printed line.
 2. Run it, with the plan on stdin through a quoted heredoc:
 
    ```
