@@ -1,7 +1,33 @@
 #!/usr/bin/env python3
 """Move the project whose checkout is --root to the newest Keel release.
 
-Python 3.13 or later, standard library only.
+    upgrade.py [--yes] [--root DIR]
+
+Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`; before the
+owner's yes, the upgrade adds `DIFF upgrade: <path>` lines, each followed by the unified diff of
+that file with every line indented four spaces:
+
+1. repo: setup's repo step: the one GitHub repository origin names, not a fork, the user an admin.
+2. installed: the Keel commit whose tree equals the installed plugin's files, hashed with a
+   temporary object database and index so nothing is written there. The candidates are the
+   newest release, the tag of the installed version, both pins, and the checkout's pin.
+3. release: Keel's newest release, its tag peeled to a commit, which must be on Keel's main.
+4. pins: the .claude/settings.json pin and the caller's pin on the default branch, each a full
+   hash, and whether they equal each other, the installed commit, and the newest release.
+5. upgrade or sync, decided by ancestry alone, never by dates or names. When the newest release
+   is ahead of a pin and behind none, the upgrade pull request: the settings pin moved with every
+   other key kept, the whole caller replaced by the release's, and keel.toml rewritten when the
+   release's own migrate command changes it. A release other than the installed one is fetched
+   by its full hash into a temporary folder, and its migrate command runs there with PATH alone.
+   Without --yes the run shows each file and asks; with --yes it opens one chore ticket, pushes
+   chore/<n>-keel-upgrade from a temporary worktree, opens the pull request, and installs
+   nothing. Else, when both pins are equal and ahead of the installed Keel, the sync: with --yes
+   it installs exactly the pinned commit through claude plugin and leaves the checkout unchanged.
+
+Nothing is written before every read passes, and nothing moves to an older commit or off Keel's
+main. Exit 0 when everything is up to date, 1 when a step waits for the user (ASK or TODO), 2
+when a step is refused or fails. Every command runs with a timeout and no shell. Python 3.13 or
+later, standard library only.
 """
 
 import argparse

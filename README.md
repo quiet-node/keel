@@ -1,10 +1,10 @@
 # Keel
 
-Keel is a Claude Code plugin that gives a repository one way to write tickets, check pull requests, review changes, and write commits. Agents and people follow the same format, so every change traces to one ticket, arrives on a named branch, carries a standard title, and passes the same review. Keel has six commands, one settings file (`.claude/keel.toml`), one reusable CI workflow, and this manual.
+Keel is a Claude Code plugin that gives a repository one way to write tickets, check pull requests, review changes, and write commits. Agents and people follow the same format, so every change traces to one ticket, arrives on a named branch, carries a standard title, and passes the same review. Keel has seven commands, one settings file (`.claude/keel.toml`), one reusable CI workflow, and this manual.
 
 The examples use a project called `acme/notes` and its ticket #12, "export notes to CSV".
 
-## The six commands
+## The seven commands
 
 ### `/keel:ticket`
 
@@ -35,6 +35,12 @@ Example: on `feat/12-export-csv`, Keel commits `feat: export notes to CSV` with 
 Turns on the pull request check in the current repository through `gh`, so nobody visits a GitHub settings page by hand. In a project with no `.claude/keel.toml` on the default branch, it first drafts the adoption pull request that adds `keel.toml` and the Keel pin. Run it from the root of the project's checkout, as an admin of the repository. It prints one line per step (`PASS` when already set, `DONE` when set now, `ASK` when it waits for your word, `TODO` when it waits for you to act, `FAIL` when a step is refused or fails), and running it again changes nothing already set. See Install for the steps.
 
 Example: in `acme/notes`, after the adoption pull request has merged, `/keel:setup` allows `pull_request_target` for the caller, opens a pull request that adds `.github/workflows/keel-pr-check.yml`, and asks once whether to merge it. On yes, it merges it. Once `pr-check / check` has passed on one pull request, a later run requires that check on the default branch and makes every merge wait until each review conversation, Keel's review threads included, is resolved.
+
+### `/keel:upgrade`
+
+Moves the project to the newest Keel release. It proves which Keel commit is installed from the plugin's files, reads the newest release and the two pins on the default branch, and prints whether they agree. When a newer release exists than the pins, it shows what changes and, on your word, opens one chore ticket and one pull request that move both pins. When the pins are newer than the installed Keel, it installs exactly the pinned commit on this machine. See Updating Keel.
+
+Example: Keel releases `v0.3.0` while `acme/notes` pins `v0.2.0`. `/keel:upgrade` shows the new `.claude/settings.json` pin and caller and asks once; on yes it opens the pull request `chore/31-keel-upgrade`. After the merge, each clone runs `/keel:upgrade` again, which installs `v0.3.0` and asks you to type `/reload-plugins`.
 
 ### `/keel:roadmap`
 
@@ -328,14 +334,21 @@ From round 2 on, the table of the previous round's issues lists every problem st
 
 ## Updating Keel
 
-The pin in `.claude/settings.json` fixes every Keel file. To move it, change `ref` to the new full commit hash, change the hash in the CI caller's `uses:` line to the same value, then run:
+Run `/keel:upgrade` from the root of the checkout, as an admin of the repository. It never moves a project or a machine to an older Keel commit, and only to a commit on Keel's `main`, judged by ancestry, never by dates or names. Any `FAIL` changes nothing.
+
+1. When a newer release exists than the two pins on the default branch, it shows the change and, on your word, opens one chore ticket and one pull request on the branch `chore/<n>-keel-upgrade`. The pull request sets the `.claude/settings.json` pin to the release's full commit hash and keeps every other key, replaces `.github/workflows/keel-pr-check.yml` with the release's caller pinned at the same hash, and, when the release changed the `keel.toml` format, rewrites `.claude/keel.toml` with the release's own migration code, fetched by its full commit hash and run with no token. It installs nothing. Review it as a rules change: it changes the checks that judge every other pull request. When `keel.toml` changes, or only one of the two files is a rules path, list both `.claude/settings.json` and `.github/workflows/keel-pr-check.yml` in `paths.rules` first, so the pull request changes rules paths alone. A caller edited by hand is refused: move it by hand.
+2. Merge the pull request, then run `/keel:upgrade` again in this and every other clone, after pulling. When the pins are newer than the installed Keel, it installs exactly the pinned commit on that machine, leaves the checkout unchanged, and asks you to type `/reload-plugins`, which Claude Code runs only when you type it.
+
+A project on `v0.1.0` takes one manual step first, since `v0.1.0` has no `/keel:upgrade`. With `<v0.2.0-sha>` the full commit hash of tag `v0.2.0`, run:
 
 ```bash
-claude plugin marketplace add "quiet-node/keel#<new-keel-sha>" --scope project
+claude plugin marketplace add "quiet-node/keel#<v0.2.0-sha>" --scope project
 claude plugin update keel@keel --scope project
 ```
 
-Review the pull request that moves the pin as a rules change: it changes the checks that judge every other pull request.
+Then type `/reload-plugins` and run `/keel:upgrade`, which opens the upgrade pull request with its own code.
+
+Releases follow one rule: every release bumps `version` in `.claude-plugin/plugin.json` and tags `v<version>` at that commit, and keeps the command `python3 shared/keel_config.py migrate` (`keel_config.py migrate`: `keel.toml` text on stdin, the migrated text on stdout), which later upgrades run from the release.
 
 ## Development
 
