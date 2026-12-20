@@ -1,10 +1,10 @@
 # Keel
 
-Keel is a Claude Code plugin that gives a repository one way to write tickets, check pull requests, review changes, and write commits. Agents and people follow the same format, so every change traces to one ticket, arrives on a named branch, carries a standard title, and passes the same review. Keel has five commands, one settings file (`.claude/keel.toml`), one reusable CI workflow, and this manual.
+Keel is a Claude Code plugin that gives a repository one way to write tickets, check pull requests, review changes, and write commits. Agents and people follow the same format, so every change traces to one ticket, arrives on a named branch, carries a standard title, and passes the same review. Keel has six commands, one settings file (`.claude/keel.toml`), one reusable CI workflow, and this manual.
 
 The examples use a project called `acme/notes` and its ticket #12, "export notes to CSV".
 
-## The five commands
+## The six commands
 
 ### `/keel:ticket`
 
@@ -35,6 +35,27 @@ Example: on `feat/12-export-csv`, Keel commits `feat: export notes to CSV` with 
 Turns on the pull request check in the current repository through `gh`, so nobody visits a GitHub settings page by hand. Run it once, from the root of the project's checkout, as an admin of the repository. It prints one line per step (`PASS` when already set, `DONE` when set now, `ASK` when it waits for your word, `TODO` when it waits for you to act, `FAIL` when a step is refused or fails), and running it again changes nothing already set. See Install for the steps.
 
 Example: in `acme/notes`, `/keel:setup` allows `pull_request_target` for the caller, opens a pull request that adds `.github/workflows/keel-pr-check.yml`, and asks once whether to merge it. On yes, it merges, requires the check `pr-check / check` on the default branch, and makes every merge wait until each review conversation, Keel's review threads included, is resolved.
+
+### `/keel:roadmap`
+
+Shows the session's roadmap in one fixed layout, the same in every project and for every kind of session: one ticket, many tickets, sub-sessions, or none. The session decides its items and writes them as a small JSON plan; `roadmap.py` checks the plan and prints the layout, so no session can drift from it. The output is a `# <name>: roadmap` title, one `Asked:` line, then the items at one level. A done item is one struck line, a not-done item is plain, and the one item open now is bold with `(now)` and a clause saying who acts next. Only that item lists its steps; `--detail` lists every item's steps. No icon, emoji, checkbox, date, or count appears. "Roadmap for item X" prints the same layout scoped to X.
+
+The roadmap shows at the start of a session's work through a `SessionStart` hook that ships with Keel: at session start there is no request yet, so the hook adds one fixed instruction to the session's context, "show the roadmap when the first request that needs work arrives", and nothing else. It runs on startup, resume, `/clear`, and compaction, reads no file, and writes nothing. A session follows the instruction, as it follows any other. Ask for the roadmap at any time with `/keel:roadmap`.
+
+Example: a session asked to find why login takes 8 seconds prints
+
+```
+# Slow login: roadmap
+
+Asked: Find why login takes 8 seconds and fix it.
+
+- ~~Reproduce the 8 seconds~~
+- **Find the cause (now): waiting on you for production timings**
+  - ~~Time each login stage~~
+  - Read the session lookup
+- Fix it
+- Prove it with before and after timings
+```
 
 ## Install
 

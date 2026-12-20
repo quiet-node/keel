@@ -30,8 +30,8 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertIn("setup", named)
         commands = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
         self.assertEqual(named, commands)
-        self.assertIn("Keel has five commands", README)
-        self.assertIn("## The five commands", README)
+        self.assertIn("Keel has six commands", README)
+        self.assertIn("## The six commands", README)
         self.assertIn("run `/keel:setup`", section(README, "## Install", deepest=3))
         for name in named:
             with self.subTest(skill=name):
