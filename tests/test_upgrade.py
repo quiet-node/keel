@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ import project_files  # noqa: E402
 import setup  # noqa: E402
 import upgrade  # noqa: E402
 
+from tests.test_keel_config import schema_with_format, to_format_2  # noqa: E402
 from tests.test_setup import NOT_FOUND, REPO, FakeGh, SetupCase, contents, ok, repo  # noqa: E402
 
 KEEL = "quiet-node/keel"
@@ -31,6 +33,7 @@ SETTINGS_PATH = f"repos/{REPO}/contents/.claude/settings.json?ref=main"
 CALLER_PATH = f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=main"
 KEEL_PATH = f"repos/{REPO}/contents/.claude/keel.toml?ref=main"
 KEEL_TOML = 'version = 1\n\n[project]\nowners = ["acme"]\n\n[paths]\nrules = [".claude/**", ".github/**"]\n'
+RULES_ERROR = "FAIL pins: add .claude/settings.json and .github/workflows/keel-pr-check.yml to paths.rules first; the required check refuses a pull request that changes a rules path beside other files"
 
 COMMIT_ENV = {
     "PATH": os.environ.get("PATH", os.defpath),
@@ -338,6 +341,117 @@ class DecideTest(UpgradeCase):
             with self.subTest(name):
                 got, out, fake = self.decide(*state)
                 self.assertEqual((got, out.splitlines()[-1]), (2, last), out)
+                self.assert_only_reads(fake)
+
+
+
+class PlanTest(UpgradeCase):
+    """The upgrade pull request a run shows before the owner's yes, built by the installed Keel, which is the newest release."""
+
+    def setUp(self):
+        super().setUp()
+        self.tree = TREES[V2]
+
+    def future_format(self):
+        """Patch keel_config to a format 2 that its MIGRATIONS reach from format 1 with to_format_2."""
+        tmp, path = schema_with_format(2)
+        self.addCleanup(tmp.cleanup)
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        schema["properties"]["labels"]["properties"] = {"split": {"type": "string", "minLength": 1}}
+        schema["properties"]["labels"]["required"] = ["split"]
+        path.write_text(json.dumps(schema), encoding="utf-8")
+        for patch in (
+            mock.patch.object(upgrade.keel_config, "SCHEMA_PATH", path),
+            mock.patch.object(upgrade.keel_config, "FORMAT", 2),
+            mock.patch.dict(upgrade.keel_config.MIGRATIONS, {1: to_format_2}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_shows_each_changed_file_as_a_diff_then_asks(self):
+        code, out, fake = self.run_upgrade(keel_routes(V1, V1))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.splitlines()[-1], f"ASK upgrade: move Keel from {V1} to v0.2.0 ({V2})")
+        for line in (
+            "DIFF upgrade: .claude/settings.json",
+            "    --- a/.claude/settings.json",
+            "    +++ b/.claude/settings.json",
+            f'    -        "ref": "{V1}"',
+            f'    +        "ref": "{V2}"',
+            "DIFF upgrade: .github/workflows/keel-pr-check.yml",
+            f"    -    uses: quiet-node/keel/.github/workflows/pr-check.yml@{V1}",
+            f"    +    uses: quiet-node/keel/.github/workflows/pr-check.yml@{V2}",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line + "\n", out)
+        self.assertNotIn("Bash(ls)", "".join(line for line in out.splitlines(keepends=True) if line.startswith(("    -", "    +"))), "other keys are kept")
+        self.assertNotIn(".claude/keel.toml", out)
+        self.assert_only_reads(fake)
+
+    def test_a_current_keel_toml_is_left_byte_for_byte(self):
+        text = '# Keel settings.\nversion = 1\n\n[project]\nowners = ["acme"]  # one owner\n\n[pull_requests.size]\nlimit = 400\nproduct_paths = ["src/**"]\n\n[paths]\nrules = [".claude/**", ".github/**"]\n'
+        code, out, _ = self.run_upgrade(keel_routes(V1, V1, keel_toml=text))
+        self.assertEqual(code, 1, out)
+        self.assertNotIn(".claude/keel.toml", out)
+
+    def test_the_whole_caller_becomes_the_release_s_caller(self):
+        old_template = TEMPLATE.replace("name: Keel pull request check", "name: Keel check")
+        routes = keel_routes(V1, V1)
+        routes[("GET", f"repos/{KEEL}/contents/skills/pr-check/keel-pr-check.yml?ref={V1}")] = ok(contents(old_template))
+        routes[("GET", CALLER_PATH)] = ok(contents(old_template.replace("0" * 40, V1)))
+        code, out, _ = self.run_upgrade(routes)
+        self.assertEqual(code, 1, out)
+        self.assertIn("    -name: Keel check\n    +name: Keel pull request check\n", out)
+
+    def test_a_caller_edited_by_hand_is_refused(self):
+        routes = keel_routes(V1, V1)
+        routes[("GET", CALLER_PATH)] = ok(contents(caller_at(V1) + "# ours\n"))
+        code, out, fake = self.run_upgrade(routes)
+        self.assertEqual(code, 2)
+        self.assertTrue(out.splitlines()[-1].startswith("FAIL pins: the caller was edited by hand; "), out)
+        self.assertNotIn("DIFF", out)
+        self.assert_only_reads(fake)
+
+    def test_settings_and_caller_must_both_be_rules_paths_or_neither(self):
+        cases = {
+            "only settings is a rules path": ('version = 1\n\n[project]\nowners = ["acme"]\n\n[paths]\nrules = [".claude/**"]\n', 2),
+            "neither is a rules path": ('version = 1\n\n[project]\nowners = ["acme"]\n', 1),
+            "both are rules paths": (KEEL_TOML, 1),
+        }
+        for name, (text, code) in cases.items():
+            with self.subTest(name):
+                got, out, fake = self.run_upgrade(keel_routes(V1, V1, keel_toml=text))
+                self.assertEqual(got, code, out)
+                if code == 2:
+                    self.assertEqual(out.splitlines()[-1], RULES_ERROR)
+                    self.assertNotIn("DIFF", out)
+                self.assert_only_reads(fake)
+
+    def test_a_keel_toml_in_an_older_format_is_migrated_by_the_installed_keel(self):
+        self.future_format()
+        text = KEEL_TOML + '\n[labels]\nslice_plan = "needs-slices"\n'
+        code, out, _ = self.run_upgrade(keel_routes(V1, V1, keel_toml=text))
+        self.assertEqual(code, 1, out)
+        self.assertIn("DIFF upgrade: .claude/keel.toml\n", out)
+        self.assertIn("    -version = 1\n", out)
+        self.assertIn("    +version = 2\n", out)
+        self.assertIn('    +split = "needs-slices"\n', out)
+
+    def test_a_migrated_keel_toml_needs_both_files_as_rules_paths(self):
+        self.future_format()
+        text = 'version = 1\n\n[project]\nowners = ["acme"]\n\n[labels]\nslice_plan = "needs-slices"\n'
+        code, out, fake = self.run_upgrade(keel_routes(V1, V1, keel_toml=text))
+        self.assertEqual((code, out.splitlines()[-1]), (2, RULES_ERROR), out)
+        self.assert_only_reads(fake)
+
+    def test_a_keel_toml_that_is_missing_or_not_toml_is_refused(self):
+        for answer in (NOT_FOUND, ok(contents("version = "))):
+            with self.subTest(answer=answer):
+                routes = keel_routes(V1, V1)
+                routes[("GET", KEEL_PATH)] = answer
+                code, out, fake = self.run_upgrade(routes)
+                self.assertEqual(code, 2, out)
+                self.assertTrue(out.splitlines()[-1].startswith("FAIL upgrade: "), out)
                 self.assert_only_reads(fake)
 
 
