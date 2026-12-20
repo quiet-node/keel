@@ -334,11 +334,12 @@ def release_format(tree, tag):
     return found
 
 
-def migrate(keel_text, target, migrations, tag, default):
+def migrate(keel_text, owners, target, migrations, tag, default):
     """Return keel_text moved to format target by the steps of migrations(), the bytes of a migrations.json, read only when the format changed.
 
     The steps are data that this Keel applies with its own code, so nothing of the release runs. A
-    file already in format target is returned as it is.
+    file already in format target is returned as it is; any other result must keep owners as
+    project.owners and be in format target.
     """
     version = tomllib.loads(keel_text).get("version")
     if type(version) is int and version == target:
@@ -348,12 +349,17 @@ def migrate(keel_text, target, migrations, tag, default):
     except (OSError, ValueError):
         raise Stop(f'FAIL upgrade: {tag} needs a keel.toml change this Keel cannot apply; install {tag} by hand (README "Updating Keel"), type /reload-plugins, then run /keel:upgrade') from None
     try:
-        return keel_config.apply_migrations(keel_text, steps, target)
+        text = keel_config.apply_migrations(keel_text, steps, target)
     except ValueError as error:
         raise Stop(f"FAIL upgrade: cannot migrate {KEEL_TOML} on {default} to {tag}: {error}; fix it by hand") from None
+    config = tomllib.loads(text)
+    project = config.get("project")
+    if type(config.get("version")) is not int or config["version"] != target or not isinstance(project, dict) or project.get("owners") != owners:
+        raise Stop(f"FAIL upgrade: the migration of {tag} gave no valid keel.toml; check it by hand")
+    return text
 
 
-def release_files(keel_text, installed, tag, release, default):
+def release_files(keel_text, owners, installed, tag, release, default):
     """Return (caller text, keel.toml text) as the release writes them: its caller pinned at itself, and keel.toml in its format.
 
     When the release is installed, the caller template, the format, and migrations.json are this
@@ -361,7 +367,7 @@ def release_files(keel_text, installed, tag, release, default):
     the release's tree, fetched by its hash, and no file of it runs.
     """
     if release == installed:
-        text = migrate(keel_text, keel_config.FORMAT, keel_config.MIGRATIONS_PATH.read_bytes, tag, default)
+        text = migrate(keel_text, owners, keel_config.FORMAT, keel_config.MIGRATIONS_PATH.read_bytes, tag, default)
         keel_config.loads(text.encode("utf-8"), KEEL_TOML)
         return setup.caller_text(release), text
     with release_tree(release) as tree:
@@ -371,7 +377,7 @@ def release_files(keel_text, installed, tag, release, default):
             raise Stop(f"FAIL upgrade: cannot read the caller of {tag}") from None
         if template.count(ZEROS) != 1:
             raise Stop(f"FAIL upgrade: the caller of {tag} must hold exactly one zero hash")
-        migrated = migrate(keel_text, release_format(tree, tag), lambda: release_bytes(tree, MIGRATIONS, keel_config.MIGRATIONS_CAP), tag, default)
+        migrated = migrate(keel_text, owners, release_format(tree, tag), lambda: release_bytes(tree, MIGRATIONS, keel_config.MIGRATIONS_CAP), tag, default)
         return template.replace(ZEROS, release), migrated
 
 
@@ -470,7 +476,7 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
         settings = project_files.pin_settings(pins.settings_text, release)
     except ValueError as error:
         raise Stop(f"FAIL upgrade: {SETTINGS} on {default} {error}; fix it by hand") from None
-    caller, migrated = release_files(keel_text, installed, tag, release, default)
+    caller, migrated = release_files(keel_text, owners, installed, tag, release, default)
     base = {SETTINGS: pins.settings_text, CALLER: pins.caller_text, KEEL_TOML: keel_text}
     files = {path: text for path, text in {SETTINGS: settings, CALLER: caller, KEEL_TOML: migrated}.items() if text != base[path]}
     rules = [keel_config.matches(path, globs) for path in files]
