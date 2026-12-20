@@ -1,31 +1,43 @@
 #!/usr/bin/env python3
 """Turn on the Keel pull request check in the repository whose checkout is --root.
 
-    setup.py [--allow-actions] [--merge] [--root DIR]
+    setup.py [--adopt FILE] [--allow-actions] [--merge] [--root DIR]
 
-Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`:
+Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`; a draft adds
+`DRAFT <step>: <path>` lines, each followed by the drafted file with every line indented four spaces:
 
 1. repo: the GitHub repository that remote origin of --root fetches from and pushes to, after
    insteadOf, pushInsteadOf and pushurl; refused unless every such URL names that one repository,
    GitHub answers with that name, it is not a fork, and the user is an admin. Nothing is written
    before this step passes, and every gh call names the repository explicitly, or its
-   organization for the read-only organization calls of the actions step.
-2. policy: in a public repository, the Actions policy that allows pull_request_target for the
+   organization for the read-only organization calls of the actions step, except the one that
+   reads the signed-in user's login.
+2. config: when the default branch has no .claude/keel.toml, the adoption pull request. Without
+   --adopt the run drafts keel.toml from what the repository shows (version, project.owners,
+   branches.grandfathered, paths.rules) and the .claude/settings.json of the default branch with
+   the checkout's Keel pin added, prints both, and stops with `ASK adopt`. With --adopt FILE it
+   commits FILE, the keel.toml the user approved, byte for byte, beside that settings.json, on
+   the branch chore/keel-adopt, opens a pull request, and stops with `ASK merge: <url>`. With
+   --adopt FILE and --merge it squash merges that pull request once it adds exactly FILE and the
+   pin and does nothing else, then stops, so one --merge never merges two pull requests. An open
+   adoption pull request that holds another keel.toml than FILE is refused; without --adopt, the
+   run prints the open pull request's keel.toml as a draft and asks.
+3. policy: in a public repository, the Actions policy that allows pull_request_target for the
    caller workflow only. GitHub blocks that event in public repositories by default. An equal
    policy under any name counts; one with POLICY's name and other content is refused.
-3. actions: the repository's allowed actions let Keel's reusable workflow and every action it uses
+4. actions: the repository's allowed actions let Keel's reusable workflow and every action it uses
    run. When a selected list leaves one out, the run stops with `ASK actions: add <patterns>`; with
    --allow-actions it adds one `<owner>/<path>@*` pattern each and keeps every pattern already
    there. A ! pattern that blocks Keel, a local_only setting, or an organization's list that
    leaves Keel out is left to the owner or an organization admin with a TODO: organization and
    enterprise settings are read, never changed.
-4. caller: when the default branch has no caller, commit it pinned at the full hash
+5. caller: when the default branch has no caller, commit it pinned at the full hash
    `.claude/settings.json` pins Keel at, in a temporary detached worktree, push it to the branch
    chore/keel-setup, and open a pull request. The user's checkout is never changed. Without
    --merge the run stops with `ASK merge: <url>`; with --merge it squash merges that pull request
    once it targets the default branch and adds the caller and does nothing else, and deletes the
    remote branch.
-5. check: once the caller is on the default branch, a ruleset that requires the check from the
+6. check: once the caller is on the default branch, a ruleset that requires the check from the
    GitHub Actions app and every review conversation resolved before a merge; a ruleset that
    lacks either, or requires the check from any other source, does not count. It waits
    for the merge because pull_request_target runs the default branch's copy of the caller: the
@@ -48,6 +60,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))  # the shared modules live in shared/, beside skills/
+
+import keel_config  # noqa: E402
+import project_files  # noqa: E402
+
 ROOT = Path(".")  # the project's checkout; main sets it from --root
 STEP = "repo"  # the step of the last gh call, named when its answer lacks a field
 CALLER = ".github/workflows/keel-pr-check.yml"
@@ -61,6 +78,13 @@ FULL_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 GITHUB_URL = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", re.ASCII)
 BRANCH = "chore/keel-setup"
 TITLE = "chore: add the Keel pull request check"
+KEEL_TOML = ".claude/keel.toml"
+SETTINGS = ".claude/settings.json"
+ADOPT_BRANCH = "chore/keel-adopt"
+ADOPT_TITLE = "chore: adopt Keel"
+ADOPTION = f"add {KEEL_TOML} and the Keel pin"
+OPEN_LIMIT = 1000  # open pull requests read for branches.grandfathered; reaching it is refused
+RULES_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")  # agent instruction files drafted into paths.rules wherever found
 CHECK = "pr-check / check"  # the caller's job pr-check, then the reusable workflow's job check
 ACTIONS_APP_ID = 15368  # the GitHub Actions app, so only an Actions run can report the check
 POLICY = {
@@ -146,12 +170,14 @@ def gh_json(step, *args, payload=None, missing_ok=False):
         raise Stop(f"FAIL {step}: gh printed something that is not JSON") from None
 
 
-def git(root, *args, step="caller"):
-    """Run git in root and return its stdout; raise Stop on failure."""
+def git(root, *args, step="caller", errors="strict"):
+    """Run git in root and return its stdout, decoded as UTF-8 with errors; raise Stop on failure."""
     try:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors=errors, check=False)
     except OSError as error:
         raise Stop(f"FAIL {step}: cannot run git: {error.strerror}") from None
+    except UnicodeDecodeError:
+        raise Stop(f"FAIL {step}: git {args[0]} printed text that is not UTF-8") from None
     if done.returncode != 0:
         raise Stop(f"FAIL {step}: git {args[0]} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
     return done.stdout
@@ -165,7 +191,7 @@ def keel_sha(root):
     except (OSError, ValueError, KeyError, TypeError):
         ref = None
     if not isinstance(ref, str) or not FULL_SHA.fullmatch(ref):
-        raise Stop("FAIL caller: .claude/settings.json must pin Keel at a full 40-character commit hash (extraKnownMarketplaces.keel.source.ref)")
+        raise Stop("FAIL caller: .claude/settings.json must pin Keel at a full 40-character commit hash (extraKnownMarketplaces.keel.source.ref); the two install commands in the README write it")
     return ref
 
 
@@ -305,62 +331,92 @@ def ensure_actions(repo, sha, add_now):
     print(f"DONE actions: added {', '.join(missing)} to the allowed actions of {name}{unread}")
 
 
-def caller_on(repo, ref):
-    """Return the caller's text on ref, or None when it is not there."""
+def file_on(repo, path, ref, step):
+    """Return the text of path on ref, or None when it is not there."""
     try:
-        found = gh_json("caller", "api", f"repos/{repo['full_name']}/contents/{CALLER}?ref={ref}", missing_ok=True)
+        found = gh_json(step, "api", f"repos/{repo['full_name']}/contents/{path}?ref={ref}", missing_ok=True)
     except NotFound:
         return None
-    return base64.b64decode(found["content"]).decode("utf-8")
+    try:
+        return base64.b64decode(found["content"]).decode("utf-8")
+    except UnicodeDecodeError:
+        raise Stop(f"FAIL {step}: {path} is not UTF-8") from None
 
 
-def open_pull_request(repo):
-    """Return the URL of the open pull request from BRANCH of this repository, never a fork's, or None."""
-    found = gh_json("caller", "pr", "list", "--repo", repo["full_name"], "--head", BRANCH, "--state", "open", "--json", "url,isCrossRepository")
+def open_pull_request(repo, branch, step):
+    """Return the URL of the open pull request from branch of this repository, never a fork's, or None."""
+    found = gh_json(step, "pr", "list", "--repo", repo["full_name"], "--head", branch, "--state", "open", "--json", "url,isCrossRepository")
     own = [pull["url"] for pull in found if pull.get("isCrossRepository") is False]
     return own[0] if own else None
 
 
-def push_caller(root, repo, text):
-    """Commit the caller on the default branch's tip in a temporary worktree and push it to BRANCH of origin."""
-    if git(root, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}").strip():
-        raise Stop(f"FAIL caller: branch {BRANCH} exists with no open pull request; delete it or open its pull request, then run /keel:setup again")
-    git(root, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{repo['default_branch']}")
-    tip = git(root, "rev-parse", "FETCH_HEAD").strip()
+def fetch_tip(root, repo, step):
+    """Fetch the default branch from origin and return its tip commit."""
+    git(root, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{repo['default_branch']}", step=step)
+    return git(root, "rev-parse", "FETCH_HEAD", step=step).strip()
+
+
+def file_at(root, tip, path, step):
+    """Return the text of path in commit tip, or None when the commit has no such file."""
+    if git(root, "ls-tree", "--name-only", tip, "--", path, step=step).strip() != path:
+        return None
+    return git(root, "show", f"{tip}:{path}", step=step)
+
+
+def commit_files(root, tip, branch, title, files, step):
+    """Commit files, {path: text}, on tip in a temporary worktree and push the commit to branch of origin.
+
+    Refuses when branch exists on origin, and when a path or any folder above it is a symbolic
+    link in tip, so a link on the default branch cannot send a write outside the worktree. Each
+    text is written byte for byte, with no newline translation. The user's checkout is never
+    changed.
+    """
+    if git(root, "ls-remote", "--heads", "origin", f"refs/heads/{branch}", step=step).strip():
+        raise Stop(f"FAIL {step}: branch {branch} exists with no open pull request; delete it or open its pull request, then run /keel:setup again")
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp) / "tree"
-        git(root, "worktree", "add", "--quiet", "--detach", str(tree), tip)
+        git(root, "worktree", "add", "--quiet", "--detach", str(tree), tip, step=step)
         try:
-            (tree / CALLER).parent.mkdir(parents=True, exist_ok=True)
-            (tree / CALLER).write_text(text, encoding="utf-8")
-            git(tree, "add", CALLER)
-            git(tree, "commit", "--quiet", "-s", "-m", TITLE)
-            git(tree, "push", "--quiet", "origin", f"HEAD:refs/heads/{BRANCH}")
+            for path, text in files.items():
+                place = tree
+                for part in Path(path).parts:
+                    place = place / part
+                    if place.is_symlink():
+                        raise Stop(f"FAIL {step}: {path} passes through a symbolic link on the default branch; remove the link, then run /keel:setup again")
+                try:
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    place.write_text(text, encoding="utf-8", newline="")
+                except OSError as error:
+                    raise Stop(f"FAIL {step}: cannot write {path}: {error.strerror}") from None
+            git(tree, "add", "--", *files, step=step)
+            git(tree, "commit", "--quiet", "-s", "-m", title, step=step)
+            git(tree, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", step=step)
         finally:
-            git(root, "worktree", "remove", "--force", str(tree))
+            git(root, "worktree", "remove", "--force", str(tree), step=step)
 
 
-def create_pull_request(repo, sha):
-    """Open the pull request from BRANCH and return its URL."""
-    body = f"Adds `{CALLER}`, the Keel pull request check, pinned at Keel commit `{sha}`. Opened by `/keel:setup`.\n"
+def create_pull_request(repo, branch, title, body, step):
+    """Open the pull request from branch into the default branch and return its URL."""
     with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as file:
         file.write(body)
         file.flush()
-        out = gh("caller", "pr", "create", "--repo", repo["full_name"], "--base", repo["default_branch"], "--head", BRANCH, "--title", TITLE, "--body-file", file.name)
+        out = gh(step, "pr", "create", "--repo", repo["full_name"], "--base", repo["default_branch"], "--head", branch, "--title", title, "--body-file", file.name)
     return out.strip().splitlines()[-1]
 
 
-def merge(repo, url, text):
-    """Squash merge the pull request at url into the default branch once it adds the caller and does nothing else; raise Wait when GitHub refuses."""
+def merge(repo, url, branch, approves, what):
+    """Squash merge the pull request at url from branch into the default branch once approves(files, head) holds; raise Wait when GitHub refuses.
+
+    approves gets gh's files field, each file with its changeType, and the head commit; what
+    names, for the refusal, what the pull request may do.
+    """
     name, default = repo["full_name"], repo["default_branch"]
     view = gh_json("merge", "pr", "view", url, "--repo", name, "--json", "headRefOid,baseRefName,files")
     if view["baseRefName"] != default:
         raise Stop(f"FAIL merge: {url} targets {view['baseRefName']}, not {default}; check it by hand")
     head = view["headRefOid"]
-    # gh's files field carries each file's changeType. Only an added caller counts: a rename onto
-    # CALLER would delete its source file when merged.
-    if [(file["path"], file["changeType"]) for file in view["files"]] != [(CALLER, "ADDED")] or caller_on(repo, head) != text:
-        raise Stop(f"FAIL merge: {url} does more than add the caller; check it by hand")
+    if not approves(view["files"], head):
+        raise Stop(f"FAIL merge: {url} does more than {what}; check it by hand")
     try:
         gh("merge", "pr", "merge", url, "--repo", name, "--squash", "--delete-branch", "--match-head-commit", head)
     except Stop:
@@ -368,29 +424,193 @@ def merge(repo, url, text):
         if gh_json("merge", "pr", "view", url, "--repo", name, "--json", "state")["state"] != "MERGED":
             raise Wait(f"TODO merge: merge {url}, then run /keel:setup again") from None
         print(f"DONE merge: merged {url}")
-        raise Wait(f"TODO branch: GitHub did not delete {BRANCH}; delete it by hand, then run /keel:setup again") from None
+        raise Wait(f"TODO branch: GitHub did not delete {branch}; delete it by hand, then run /keel:setup again") from None
     print(f"DONE merge: merged {url}")
 
 
 def ensure_caller(root, repo, sha, merge_now):
     """Get the caller onto the default branch, through a pull request the user approves."""
     default = repo["default_branch"]
-    if caller_on(repo, default) is not None:
+    if file_on(repo, CALLER, default, "caller") is not None:
         print(f"PASS caller: on {default}")
         return
     text = caller_text(sha)
-    url = open_pull_request(repo)
+    url = open_pull_request(repo, BRANCH, "caller")
     if url:
         print(f"PASS caller: pull request {url} open")
     else:
-        push_caller(root, repo, text)
-        url = create_pull_request(repo, sha)
+        commit_files(root, fetch_tip(root, repo, "caller"), BRANCH, TITLE, {CALLER: text}, "caller")
+        body = f"Adds `{CALLER}`, the Keel pull request check, pinned at Keel commit `{sha}`. Opened by `/keel:setup`.\n"
+        url = create_pull_request(repo, BRANCH, TITLE, body, "caller")
         print(f"DONE caller: opened {url}, pinned at {sha}")
     if not merge_now:
         raise Wait(f"ASK merge: {url}")
-    merge(repo, url, text)
-    if caller_on(repo, default) is None:
+
+    def adds_only_the_caller(files, head):
+        # Only an added caller counts: a rename onto CALLER would delete its source file when merged.
+        return [(file["path"], file["changeType"]) for file in files] == [(CALLER, "ADDED")] and file_on(repo, CALLER, head, "merge") == text
+
+    merge(repo, url, BRANCH, adds_only_the_caller, "add the caller")
+    if file_on(repo, CALLER, default, "caller") is None:
         raise Wait(f"TODO caller: not on {default} yet; run /keel:setup again")
+
+
+def pinned_ref(text):
+    """Return the Keel ref settings.json text pins, or None when it pins none or is not JSON."""
+    try:
+        return json.loads(text)["extraKnownMarketplaces"]["keel"]["source"]["ref"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def same_settings(text, other):
+    """Return True when the settings.json texts hold the same JSON, whatever their layout; None is no file.
+
+    Both are read as project_files.read_settings reads them, so a text that repeats a key, which
+    one reader would take as its first copy and another as its last, is never the same. They are
+    compared as canonical JSON, not with ==, so true, 1 and 1.0 stay different values.
+    """
+    if text is None or other is None:
+        return text is other
+
+    def canonical(settings_text):
+        return json.dumps(project_files.read_settings(settings_text), sort_keys=True, ensure_ascii=False)
+
+    try:
+        return canonical(text) == canonical(other)
+    except ValueError:
+        return False
+
+
+def adoption_settings(text, sha):
+    """Return the default branch's settings.json text with Keel pinned at sha; raise Stop for one that pins another commit or cannot be kept whole."""
+    if text is not None and pinned_ref(text) not in (None, sha):
+        raise Stop(f"FAIL config: {SETTINGS} on the default branch pins Keel at {pinned_ref(text)}, this checkout at {sha}; make them equal, then run /keel:setup again")
+    try:
+        return project_files.pin_settings(text, sha)
+    except ValueError as error:
+        raise Stop(f"FAIL config: {SETTINGS} on the default branch {error}; fix it by hand") from None
+
+
+def owner_login(repo):
+    """Return the login drafted into project.owners: the owner when a person, else the admin running setup, as an organization writes no issues."""
+    if repo["owner"]["type"] == "User":
+        return repo["owner"]["login"]
+    return gh_json("config", "api", "user")["login"]
+
+
+def open_branches(repo):
+    """Return the head branch of every open pull request, sorted, each once; raise Stop at OPEN_LIMIT."""
+    found = gh_json("config", "pr", "list", "--repo", repo["full_name"], "--state", "open", "--limit", str(OPEN_LIMIT), "--json", "headRefName")
+    if len(found) >= OPEN_LIMIT:
+        raise Stop(f"FAIL config: {OPEN_LIMIT} or more open pull requests; write {KEEL_TOML} by hand")
+    return sorted({pull["headRefName"] for pull in found})
+
+
+def rules_globs(root, tip):
+    """Return the drafted paths.rules: .claude/** and .github/**, then **/<name> for each RULES_FILES name tip holds at any depth, ignoring case."""
+    # A name that is not UTF-8 cannot equal a RULES_FILES name, so it is decoded without failing.
+    listed = git(root, "ls-tree", "-r", "-z", "--name-only", tip, step="config", errors="surrogateescape")
+    names = {Path(path).name.casefold() for path in listed.split("\0") if path}
+    return [".claude/**", ".github/**", *(f"**/{name}" for name in RULES_FILES if name.casefold() in names)]
+
+
+def draft_config(root, repo, tip):
+    """Return the drafted keel.toml text: only values read from the repository, checked against the schema."""
+    config = {"version": 1, "project": {"owners": [owner_login(repo)]}}
+    branches = open_branches(repo)
+    if branches:
+        config["branches"] = {"grandfathered": branches}
+    config["paths"] = {"rules": rules_globs(root, tip)}
+    try:
+        text = project_files.toml_text(config)
+    except ValueError as error:
+        raise Stop(f"FAIL config: cannot draft {KEEL_TOML}: {error}") from None
+    keel_config.loads(text.encode("utf-8"), "the drafted keel.toml")
+    return text
+
+
+def print_draft(path, text):
+    """Print a DRAFT line naming path, then text with every line indented four spaces."""
+    print(f"DRAFT config: {path}")
+    for line in text.removesuffix("\n").split("\n"):
+        print(f"    {line}")
+
+
+def approved_config(path):
+    """Return the text of the keel.toml file the user approved; raise Stop unless it reads and validates."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError as error:
+        raise Stop(f"FAIL config: cannot read {path}: {error.strerror}") from None
+    try:
+        keel_config.loads(data, path)
+    except keel_config.ConfigError as error:
+        raise Stop("FAIL config: " + "; ".join(str(error).splitlines())) from None
+    return data.decode("utf-8")
+
+
+def merge_adoption(repo, url, sha, approved):
+    """Squash merge the adoption pull request once it adds exactly the approved keel.toml and the pin and does nothing else."""
+
+    def adds_only_the_adoption(files, head):
+        changes = [(file["path"], file["changeType"]) for file in files]
+        allowed = {(KEEL_TOML, "ADDED"), (SETTINGS, "ADDED"), (SETTINGS, "MODIFIED")}
+        paths = [path for path, _ in changes]
+        if (KEEL_TOML, "ADDED") not in changes or not set(changes) <= allowed or len(set(paths)) != len(paths):
+            return False
+        if file_on(repo, KEEL_TOML, head, "merge") != approved:
+            return False
+        return same_settings(file_on(repo, SETTINGS, head, "merge"), adoption_settings(file_on(repo, SETTINGS, repo["default_branch"], "merge"), sha))
+
+    merge(repo, url, ADOPT_BRANCH, adds_only_the_adoption, ADOPTION)
+
+
+def open_config(repo, url):
+    """Return the keel.toml text at the head of the open adoption pull request at url, or None when it holds none."""
+    head = gh_json("config", "pr", "view", url, "--repo", repo["full_name"], "--json", "headRefOid")["headRefOid"]
+    return file_on(repo, KEEL_TOML, head, "config")
+
+
+def ensure_config(root, repo, sha, adopt, merge_now):
+    """Get keel.toml and the Keel pin onto the default branch, through a pull request the user approves.
+
+    adopt is the path of the keel.toml the user approved. An open adoption pull request merges only
+    when it holds exactly that file; without one, the run shows the pull request's keel.toml and asks.
+    """
+    default = repo["default_branch"]
+    if file_on(repo, KEEL_TOML, default, "config") is not None:
+        print(f"PASS config: {KEEL_TOML} on {default}")
+        return
+    approved = None if adopt is None else approved_config(adopt)
+    url = open_pull_request(repo, ADOPT_BRANCH, "config")
+    if url:
+        print(f"PASS config: adoption pull request {url} open")
+        held = open_config(repo, url)
+        if approved is None:
+            print_draft(KEEL_TOML, held or "")
+            raise Wait(f"ASK merge: {url}")
+        if held != approved:
+            raise Stop(f"FAIL config: {url} holds another {KEEL_TOML} than the approved file; close it, or approve its keel.toml")
+    else:
+        tip = fetch_tip(root, repo, "config")
+        base = file_at(root, tip, SETTINGS, "config")
+        settings = adoption_settings(base, sha)
+        if adopt is None:
+            print_draft(KEEL_TOML, draft_config(root, repo, tip))
+            print_draft(SETTINGS, settings)
+            raise Wait(f"ASK adopt: open a pull request that adds {KEEL_TOML} and the Keel pin")
+        files = {KEEL_TOML: approved}
+        if not same_settings(settings, base):
+            files[SETTINGS] = settings
+        commit_files(root, tip, ADOPT_BRANCH, ADOPT_TITLE, files, "config")
+        body = f"Adopts Keel: adds `{KEEL_TOML}` and pins Keel at commit `{sha}` in `{SETTINGS}`. Opened by `/keel:setup`.\n"
+        url = create_pull_request(repo, ADOPT_BRANCH, ADOPT_TITLE, body, "config")
+        print(f"DONE config: opened {url}")
+    if not merge_now:
+        raise Wait(f"ASK merge: {url}")
+    merge_adoption(repo, url, sha, approved)
+    raise Wait("TODO config: run /keel:setup again to add the CI caller")
 
 
 def pins_check(rule):
@@ -443,7 +663,8 @@ def ensure_check(repo):
 def main(argv=None):
     """Run every step in order and return the exit code."""
     parser = argparse.ArgumentParser(prog="setup.py", description="Turn on the Keel pull request check.")
-    parser.add_argument("--merge", action="store_true", help="the user confirmed: merge the caller pull request")
+    parser.add_argument("--adopt", metavar="FILE", help="the user approved FILE as keel.toml: open the adoption pull request")
+    parser.add_argument("--merge", action="store_true", help="the user confirmed: merge the pull request the last run asked about")
     parser.add_argument("--allow-actions", action="store_true", help="the user confirmed: add Keel to the repository's allowed actions")
     parser.add_argument("--root", default=".", help="the project's checkout (default: .)")
     args = parser.parse_args(argv)
@@ -452,6 +673,7 @@ def main(argv=None):
     try:
         sha = keel_sha(root)
         repo = check_repo(target_repo(root))
+        ensure_config(root, repo, sha, args.adopt, args.merge)
         ensure_policy(repo)
         ensure_actions(repo, sha, args.allow_actions)
         ensure_caller(root, repo, sha, args.merge)
@@ -461,6 +683,9 @@ def main(argv=None):
         return 1
     except Stop as stop:
         print(stop)
+        return 2
+    except keel_config.ConfigError as error:
+        print(f"FAIL config: {'; '.join(str(error).splitlines())}")
         return 2
     except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
         print(f"FAIL {STEP}: gh answered without the expected fields ({type(error).__name__}: {error})")
