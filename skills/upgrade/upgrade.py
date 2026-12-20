@@ -5,10 +5,12 @@ Python 3.13 or later, standard library only.
 """
 
 import argparse
+import contextlib
 import difflib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -24,6 +26,9 @@ from setup import CALLER, FULL_SHA, KEEL_TOML, KEEL_WORKFLOW, SETTINGS, USES, ZE
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]  # the installed Keel
 KEEL = "quiet-node/keel"
+KEEL_URL = "https://github.com/quiet-node/keel"  # fetched by a full commit hash only, never a name
+MIGRATE_TIMEOUT = 30  # seconds the release's migrate command may run
+OUTPUT_CAP = 1 << 20  # bytes of keel.toml the release's migrate command may print
 KEEL_REPO = {"full_name": KEEL}  # Keel's repository, as setup.file_on takes it
 CALLER_TEMPLATE = "skills/pr-check/keel-pr-check.yml"  # the caller, with zeros for the pin, in Keel's tree
 STATUSES = ("ahead", "behind", "identical", "diverged")  # where the compare API puts its head against its base
@@ -205,13 +210,84 @@ def check_old_caller(pins):
         raise Stop(f"FAIL pins: the caller was edited by hand; make {CALLER} Keel's caller at {pins.caller} again, or move Keel by hand")
 
 
-def release_files(keel_text, release):
-    """Return (caller text, keel.toml text) as the release writes them: its caller pinned at itself, and keel.toml migrated by its code."""
+def shown(data):
+    """Return the first line of data, bytes a fetched command wrote, with each character a terminal could act on as ?."""
+    line = next((line for line in data.decode("utf-8", "replace").splitlines() if line.strip()), "no message")
+    return "".join(char if char.isprintable() else "?" for char in line.strip())
+
+
+@contextlib.contextmanager
+def release_tree(release):
+    """Yield a temporary checkout of Keel at the commit release, fetched by its full hash and nothing else.
+
+    git checks every object against its hash, and FETCH_HEAD must equal release, so the files are
+    exactly that commit's. git reads no user or system config, so no url.insteadOf, filter, or
+    hook applies. The checkout is removed on exit.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tree, env = Path(tmp) / "keel", isolated_env(GIT_TERMINAL_PROMPT="0")
+        git(tmp, "init", "--quiet", str(tree), step="upgrade", env=env)
+        git(tree, "fetch", "--quiet", "--depth", "1", "--no-tags", KEEL_URL, release, step="upgrade", env=env)
+        fetched = git(tree, "rev-parse", "FETCH_HEAD", step="upgrade", env=env).strip()
+        if fetched != release:
+            raise Stop(f"FAIL upgrade: fetched {fetched}, not the release {release}")
+        git(tree, "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", release, step="upgrade", env=env)
+        yield tree
+
+
+def run_migration(tree, keel_text, tag):
+    """Return keel_text as the migrate command of the release checked out at tree prints it.
+
+    The command is the release's code, run before any review, so it gets only PATH: no GH_TOKEN or
+    other secret. It runs in the temporary folder, for at most MIGRATE_TIMEOUT seconds, and what it
+    prints is read up to OUTPUT_CAP bytes and must be UTF-8 TOML. Its output goes through files,
+    so memory stays bounded whatever it prints.
+    """
+    command = [sys.executable, "-I", str(tree / "shared" / "keel_config.py"), "migrate"]
+    with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        given.write(keel_text.encode("utf-8"))
+        given.seek(0)
+        try:
+            done = subprocess.run(command, stdin=given, stdout=out, stderr=err, cwd=tree.parent, env={"PATH": os.environ.get("PATH", os.defpath)}, timeout=MIGRATE_TIMEOUT, check=False)
+        except subprocess.TimeoutExpired:
+            raise Stop(f"FAIL upgrade: the migration of {tag} did not finish within {MIGRATE_TIMEOUT} s") from None
+        except OSError as error:
+            raise Stop(f"FAIL upgrade: cannot run the migration of {tag}: {error.strerror}") from None
+        if done.returncode != 0:
+            err.seek(0)
+            raise Stop(f"FAIL upgrade: the migration of {tag} failed: {shown(err.read(OUTPUT_CAP))}")
+        out.seek(0)
+        data = out.read(OUTPUT_CAP + 1)
+    if len(data) > OUTPUT_CAP:
+        raise Stop(f"FAIL upgrade: the migration of {tag} printed more than {OUTPUT_CAP} bytes")
     try:
-        migrated = keel_config.migrate_text(keel_text.encode("utf-8")).decode("utf-8")
-    except ValueError as error:
-        raise Stop(f"FAIL upgrade: cannot write the migrated {KEEL_TOML}: {error}") from None
-    return setup.caller_text(release), migrated
+        text = data.decode("utf-8")
+        tomllib.loads(text)
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise Stop(f"FAIL upgrade: the migration of {tag} printed no keel.toml") from None
+    return text
+
+
+def release_files(keel_text, installed, tag, release):
+    """Return (caller text, keel.toml text) as the release writes them: its caller pinned at itself, and keel.toml migrated by its code.
+
+    When the release is installed, that is this Keel's own template and migrate; otherwise both
+    come from the release's tree, fetched by its hash.
+    """
+    if release == installed:
+        try:
+            migrated = keel_config.migrate_text(keel_text.encode("utf-8")).decode("utf-8")
+        except ValueError as error:
+            raise Stop(f"FAIL upgrade: cannot write the migrated {KEEL_TOML}: {error}") from None
+        return setup.caller_text(release), migrated
+    with release_tree(release) as tree:
+        try:
+            template = (tree / CALLER_TEMPLATE).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise Stop(f"FAIL upgrade: cannot read the caller of {tag}") from None
+        if template.count(ZEROS) != 1:
+            raise Stop(f"FAIL upgrade: the caller of {tag} must hold exactly one zero hash")
+        return template.replace(ZEROS, release), run_migration(tree, keel_text, tag)
 
 
 def upgrade(repo, pins, installed, tag, release, yes):
@@ -231,7 +307,7 @@ def upgrade(repo, pins, installed, tag, release, yes):
         settings = project_files.pin_settings(pins.settings_text, release)
     except ValueError as error:
         raise Stop(f"FAIL upgrade: {SETTINGS} on {default} {error}; fix it by hand") from None
-    caller, migrated = release_files(keel_text, release)
+    caller, migrated = release_files(keel_text, installed, tag, release)
     base = {SETTINGS: pins.settings_text, CALLER: pins.caller_text, KEEL_TOML: keel_text}
     files = {path: text for path, text in {SETTINGS: settings, CALLER: caller, KEEL_TOML: migrated}.items() if text != base[path]}
     rules = [keel_config.matches(path, globs) for path in files]
