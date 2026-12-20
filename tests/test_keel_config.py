@@ -3,6 +3,7 @@
 import json
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path, PurePosixPath
 from unittest import mock
@@ -392,6 +393,14 @@ class ApplyMigrations(unittest.TestCase):
         self.assertEqual(added, "version = 2\n[a]\nx = 1\nz = 3\n\n# about b\n[b]\ny = 2\n")
         empty = self.apply({"op": "add_default", "table": "a", "key": "z", "value": 3}, text="version = 1\n[a]\n# about b\n[b]\ny = 2\n")
         self.assertEqual(empty, "version = 2\n[a]\nz = 3\n# about b\n[b]\ny = 2\n")
+
+    def test_add_default_goes_after_a_multi_line_string_whose_last_line_starts_with_a_hash(self):
+        for quote in ('"""', "'''"):
+            with self.subTest(quote=quote):
+                text = f"version = 1\n[a]\nx = {quote}\nfoo\n# bar{quote}\n\n# about b\n[b]\ny = 2\n"
+                added = self.apply({"op": "add_default", "table": "a", "key": "z", "value": 3}, text=text)
+                self.assertEqual(added, f"version = 2\n[a]\nx = {quote}\nfoo\n# bar{quote}\nz = 3\n\n# about b\n[b]\ny = 2\n")
+                self.assertEqual(tomllib.loads(added)["a"], {"x": "foo\n# bar", "z": 3})
 
     def test_steps_run_in_order_from_the_file_format_to_the_target(self):
         steps = [step({"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"}), step({"op": "rename_key", "table": "labels", "from": "split", "to": "plan"}, start=2)]
