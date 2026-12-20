@@ -52,10 +52,17 @@ class PromptTest(unittest.TestCase):
         self.assertIn("Do the tests prove the acceptance criteria?", read("tests"))
         self.assertIn("Does the change weaken a rule? Ask only this.", read("rules-weakening"))
 
-    def test_only_correctness_runs_code_review(self):
-        for name in SEATS + ("verifier",):
-            with self.subTest(prompt=name):
-                self.assertEqual("/code-review high {n}" in read(name), name == "correctness")
+    def test_correctness_step_1_is_keels_own_finder(self):
+        text = read("correctness")
+        for phrase in (
+            "This step is for recall, not judgment",
+            "- **Line and function.**",
+            "- **Removed behavior.**",
+            "- **Across files.**",
+            "Use only this round's diff file and the files it leads you to; never fetch the pull request's diff another way.",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
 
     def test_correctness_reads_the_project_rules_at_the_base(self):
         text = read("correctness")
