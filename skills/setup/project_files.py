@@ -37,6 +37,23 @@ def refuse_constant(name):
     raise ValueError(f"holds {name}, which is not JSON")
 
 
+def read_settings(text):
+    """Return settings.json text as a dict; raise ValueError for text it cannot write back whole.
+
+    Refused: text that is not a JSON object, that repeats a key, that holds NaN, Infinity or a
+    number too large for a float, or that holds a lone surrogate escape such as \\ud800, which no
+    UTF-8 file can hold. O(n) in the size of text.
+    """
+    settings = json.loads(text, object_pairs_hook=unique_object, parse_float=finite, parse_constant=refuse_constant)
+    if not isinstance(settings, dict):
+        raise ValueError("must hold a JSON object")
+    try:
+        json.dumps(settings, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("holds a lone surrogate escape, which is not text") from None
+    return settings
+
+
 def object_at(parent, key, label):
     """Return parent[key], set to {} when absent; raise ValueError when it is not an object."""
     value = parent.setdefault(key, {})
@@ -50,17 +67,11 @@ def pin_settings(text, sha):
 
     text is the current file, or None when there is none. Sets extraKnownMarketplaces.keel.source
     to Keel's GitHub repository at sha, keeping the keel entry's other keys, and sets
-    enabledPlugins["keel@keel"] to true. Raises ValueError for text that is not a JSON object, that
-    repeats a key, or that holds a number it cannot write back, and when extraKnownMarketplaces,
-    its keel entry, or enabledPlugins is not an object. Output is two-space indented with a final
-    newline; non-ASCII text stays as written. O(n) in the size of text.
+    enabledPlugins["keel@keel"] to true. Raises ValueError for text read_settings refuses, and when
+    extraKnownMarketplaces, its keel entry, or enabledPlugins is not an object. Output is
+    two-space indented with a final newline; non-ASCII text stays as written. O(n) in the size of text.
     """
-    if text is None:
-        settings = {}
-    else:
-        settings = json.loads(text, object_pairs_hook=unique_object, parse_float=finite, parse_constant=refuse_constant)
-        if not isinstance(settings, dict):
-            raise ValueError("must hold a JSON object")
+    settings = {} if text is None else read_settings(text)
     marketplaces = object_at(settings, "extraKnownMarketplaces", "extraKnownMarketplaces")
     keel = object_at(marketplaces, "keel", "extraKnownMarketplaces.keel")
     keel["source"] = {**KEEL_SOURCE, "ref": sha}
