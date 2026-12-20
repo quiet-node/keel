@@ -276,7 +276,8 @@ def ensure_actions(repo, sha, add_now):
         except Stop as error:
             if not DENIED.search(str(error)):
                 raise
-            # Reading needs an organization admin; the check after any change covers what it would show.
+            # Reading needs an organization admin. The organization may still block Keel, so every
+            # PASS or DONE line of this step says its limits were not read.
             org_allowed, unread = "all", f"; the limits of the organization {owner} were not read, which needs an organization admin"
         if org_allowed != "all" and (missing := missing_from(org_listed)):
             raise Wait(f"TODO actions: the organization {owner} does not allow {', '.join(missing)}; an organization admin must allow it, then run /keel:setup again")
@@ -301,7 +302,7 @@ def ensure_actions(repo, sha, add_now):
     gh("actions", "api", "--method", "PUT", f"repos/{name}/actions/permissions/selected-actions", payload={**kept, "patterns_allowed": [*patterns, *missing]})
     if missing_from(gh_json("actions", "api", f"repos/{name}/actions/permissions/selected-actions")):
         raise Wait(f"TODO actions: GitHub still does not allow {', '.join(missing)} in {name}; check its Actions settings and any organization or enterprise policy, then run /keel:setup again")
-    print(f"DONE actions: added {', '.join(missing)} to the allowed actions of {name}")
+    print(f"DONE actions: added {', '.join(missing)} to the allowed actions of {name}{unread}")
 
 
 def caller_on(repo, ref):
