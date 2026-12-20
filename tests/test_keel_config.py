@@ -1,7 +1,12 @@
 """Tests for the shared/keel_config.py API that Keel's skills and checks import."""
 
+import io
+import json
+import os
+import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path, PurePosixPath
 from unittest import mock
@@ -10,6 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "shared"))
 
 import keel_config  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "skills" / "setup"))
+
+import project_files  # noqa: E402
 
 VALID = """\
 version = 1
@@ -235,6 +244,117 @@ class Load(unittest.TestCase):
             keel_config.loads((VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n').encode(), "x")
         self.assertIs(type(caught.exception), keel_config.ConfigError)
         self.assertEqual(caught.exception.args, ("paths.harness: unknown key",))
+
+
+# A current keel.toml with comments and a nested table, which toml_text cannot write back.
+COMMENTED = """\
+# Keel settings for acme/notes.
+version = 1
+
+[project]
+owners = ["acme"]  # the one owner
+
+[pull_requests.size]
+limit = 400
+product_paths = ["src/**"]
+"""
+
+
+def schema_with_format(number):
+    """Return a temp schema file, as keel.schema.json with version.const set to number."""
+    schema = json.loads(keel_config.SCHEMA_PATH.read_text(encoding="utf-8"))
+    schema["properties"]["version"]["const"] = number
+    tmp = tempfile.TemporaryDirectory()
+    path = Path(tmp.name) / "keel.schema.json"
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    return tmp, path
+
+
+def to_format_2(config):
+    """A migration from format 1 to format 2 for the tests: renames labels.slice_plan to labels.split."""
+    labels = {**config.get("labels", {})}
+    if "slice_plan" in labels:
+        labels["split"] = labels.pop("slice_plan")
+    return {**config, "version": 2, **({"labels": labels} if labels else {})}
+
+
+class Migrate(unittest.TestCase):
+    def future(self):
+        """Patch keel_config to a format 2 that MIGRATIONS reaches from format 1 with to_format_2."""
+        tmp, path = schema_with_format(2)
+        self.addCleanup(tmp.cleanup)
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        schema["properties"]["labels"]["properties"] = {"split": {"type": "string", "minLength": 1}}
+        schema["properties"]["labels"]["required"] = ["split"]
+        path.write_text(json.dumps(schema), encoding="utf-8")
+        for patch in (
+            mock.patch.object(keel_config, "SCHEMA_PATH", path),
+            mock.patch.object(keel_config, "FORMAT", 2),
+            mock.patch.dict(keel_config.MIGRATIONS, {1: to_format_2}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_format_is_the_schema_version(self):
+        schema = json.loads(keel_config.SCHEMA_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(keel_config.FORMAT, schema["properties"]["version"]["const"])
+        self.assertEqual(keel_config.MIGRATIONS, {})
+
+    def test_migrate_runs_each_step_from_the_file_format_to_format(self):
+        steps = {1: lambda config: {**config, "version": 2, "two": True}, 2: lambda config: {**config, "version": 3, "three": True}}
+        old = {"version": 1, "project": {"owners": ["acme"]}}
+        with mock.patch.object(keel_config, "FORMAT", 3), mock.patch.dict(keel_config.MIGRATIONS, steps):
+            self.assertEqual(keel_config.migrate(old), {"version": 3, "project": {"owners": ["acme"]}, "two": True, "three": True})
+            self.assertEqual(keel_config.migrate({**old, "version": 2}), {**old, "version": 3, "three": True})
+        self.assertEqual(old, {"version": 1, "project": {"owners": ["acme"]}}, "the input is left as it was")
+
+    def test_migrate_leaves_a_config_it_has_no_step_for_alone(self):
+        steps = {1: lambda config: {**config, "version": 2}}
+        with mock.patch.object(keel_config, "FORMAT", 2), mock.patch.dict(keel_config.MIGRATIONS, steps):
+            for config in ({"version": 2}, {"version": 3}, {"version": 0}, {"version": True}, {"version": "1"}, {}):
+                with self.subTest(config=config):
+                    self.assertIs(keel_config.migrate(config), config)
+
+    def test_load_migrates_an_older_format_in_memory_before_validation(self):
+        self.future()
+        with project_with(VALID + '\n[labels]\nslice_plan = "split"\n') as project:
+            config = keel_config.load(project)
+            self.assertEqual(config, {"version": 2, "project": {"owners": ["acme"]}, "labels": {"split": "split"}})
+            self.assertIn("slice_plan", (Path(project) / ".claude" / "keel.toml").read_text(encoding="utf-8"), "the file is not rewritten")
+
+    def migrate_cli(self, data):
+        """Run shared/keel_config.py migrate as /keel:upgrade runs a fetched copy: -I, a foreign cwd, PATH only."""
+        with tempfile.TemporaryDirectory() as cwd:
+            return subprocess.run(
+                [sys.executable, "-I", str(ROOT / "shared" / "keel_config.py"), "migrate"],
+                input=data, capture_output=True, cwd=cwd, env={"PATH": os.environ.get("PATH", os.defpath)}, timeout=30, check=False,
+            )  # fmt: skip
+
+    def test_the_migrate_command_prints_a_current_file_byte_for_byte(self):
+        for text in (VALID, COMMENTED, COMMENTED.replace("\n", "\r\n")):
+            with self.subTest(text=text):
+                done = self.migrate_cli(text.encode("utf-8"))
+                self.assertEqual((done.returncode, done.stderr), (0, b""))
+                self.assertEqual(done.stdout, text.encode("utf-8"))
+
+    def test_the_migrate_command_refuses_a_bad_file_with_one_line(self):
+        for data in (b"version = ", b"\xff", b'version = 1\n[project]\nowners = []\nextra = 1\n', b"version = 7\n"):
+            with self.subTest(data=data):
+                done = self.migrate_cli(data)
+                self.assertEqual(done.returncode, 2)
+                self.assertEqual(done.stdout, b"")
+                self.assertEqual(len(done.stderr.decode("utf-8").splitlines()), 1, done.stderr)
+
+    def test_the_migrate_command_writes_a_migrated_file_with_toml_text(self):
+        self.future()
+        given = (VALID + '\n[labels]\nslice_plan = "split"\n').encode("utf-8")
+        stdin, stdout = io.TextIOWrapper(io.BytesIO(given)), io.TextIOWrapper(io.BytesIO())
+        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout):
+            code = keel_config.main(["migrate"])
+        stdout.flush()
+        self.assertEqual(code, 0)
+        written = stdout.buffer.getvalue().decode("utf-8")
+        self.assertEqual(written, project_files.toml_text(to_format_2(tomllib.loads(given.decode("utf-8")))))
 
 
 if __name__ == "__main__":
