@@ -303,5 +303,43 @@ class ReadTest(UpgradeCase):
         self.assert_only_reads(fake)
 
 
+
+class DecideTest(UpgradeCase):
+    def decide(self, settings, caller, release, installed, checkout=V1):
+        """Run upgrade without --yes on pins settings and caller, the newest release (tag, commit), and installed."""
+        self.write_settings(checkout)
+        self.tree = TREES[installed]
+        return self.run_upgrade(keel_routes(settings, caller, release))
+
+    def test_each_state_gets_one_answer(self):
+        cases = {
+            "all equal": ((V2, V2, ("v0.2.0", V2), V2), 0, f"PASS upgrade: Keel {V2} installed and pinned, the newest release v0.2.0"),
+            "pins ahead of the release": ((V3, V3, ("v0.2.0", V2), V3), 0, f"PASS upgrade: Keel {V3} installed and pinned, ahead of the newest release v0.2.0"),
+            "pins ahead of the installed Keel": ((V2, V2, ("v0.2.0", V2), V1), 1, f"ASK sync: install Keel {V2} on this machine"),
+            "unreleased pins ahead of the installed Keel": ((V3, V3, ("v0.2.0", V2), V1), 1, f"ASK sync: install Keel {V3} on this machine"),
+            "release ahead of the pins": ((V1, V1, ("v0.2.0", V2), V1), 1, f"ASK upgrade: move Keel from {V1} to v0.2.0 ({V2})"),
+            "release ahead of one pin, equal to the other": ((V1, V2, ("v0.2.0", V2), V2), 1, f"ASK upgrade: move Keel from {V1} and {V2} to v0.2.0 ({V2})"),
+        }
+        for name, (state, code, last) in cases.items():
+            with self.subTest(name):
+                got, out, fake = self.decide(*state)
+                self.assertEqual((got, out.splitlines()[-1]), (code, last), out)
+                self.assert_only_reads(fake)
+
+    def test_no_move_goes_back_or_off_main(self):
+        cases = {
+            "installed newer than the pins": ((V1, V1, ("v0.1.0", V1), V2, V2), f"FAIL sync: the installed Keel {V2} is newer than the pins {V1}; /keel:upgrade never moves a machine to an older commit"),
+            "installed diverged from the pins": ((V2, V2, ("v0.2.0", V2), OFF, OFF), f"FAIL sync: the installed Keel {OFF} has diverged from the pins {V2}; /keel:upgrade never moves a machine to an older commit"),
+            "pins diverged from the release": ((OFF, OFF, ("v0.2.0", V2), V2), f"FAIL pins: {OFF} and the newest release v0.2.0 at {V2} have diverged; move the pins by hand"),
+            "release behind one pin, pins not equal": ((V3, V1, ("v0.2.0", V2), V2), f"FAIL pins: .claude/settings.json pins {V3} and .github/workflows/keel-pr-check.yml pins {V1}; make them equal by hand, then run /keel:upgrade again"),
+            "pins off main": ((OFF, OFF, ("v0.1.0", V1), V1), f"FAIL sync: the pins {OFF} are not on Keel's main"),
+        }
+        for name, (state, last) in cases.items():
+            with self.subTest(name):
+                got, out, fake = self.decide(*state)
+                self.assertEqual((got, out.splitlines()[-1]), (2, last), out)
+                self.assert_only_reads(fake)
+
+
 if __name__ == "__main__":
     unittest.main()
