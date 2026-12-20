@@ -1079,6 +1079,42 @@ class Finish(unittest.TestCase):
             ("9002", {"body": FIXED_REPLY}, {"query": RESOLVE, "variables": {"threadId": "PRRT_b"}}),
         ])
 
+    def test_a_prior_defect_fixed_without_a_failing_test_first_says_why_and_how(self):
+        cure = ("fixed without a failing test first: commit a test that fails without the fix, "
+                "then the fix, as two commits")
+        for text in ("A tag with a comma splits in two.", f"A tag with a comma splits in two. ({cure})"):
+            with self.subTest(text=text):
+                self.write(number=2, prior=[prior("R1-C1", text, "PRRT_a", "9001")], claims=(),
+                           threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a")],
+                           reviews=[review_of(1, "c" * 40, id_=101)],
+                           verdicts=[proven("R1-C1", text="Fixed without a failing test first")])
+                shown, posted_review, replies = self.finish()
+                self.assertIn(f"| 1 | A tag with a comma splits in two. ({cure}) | \u274c Still open |\n",
+                              posted_review["body"])
+                self.assertEqual(replies[0][1]["body"],
+                                 f"\u274c Still open: {cure}.\n\n**Proof:** `python3 t.py` fails at head.")
+
+    def test_only_the_verifiers_whole_test_first_text_adds_the_note(self):
+        cure = ("fixed without a failing test first: commit a test that fails without the fix, "
+                "then the fix, as two commits")
+        for text, noted in (("  fixed without a failing test first.  ", True),
+                            (f"A tag with a comma splits in two. ({cure})", False),
+                            ("The message fixed without a failing test first is misspelled.", False)):
+            with self.subTest(text=text):
+                self.write(number=2, prior=[prior("R1-C1", "Old.", "PRRT_a", "9001")], claims=(),
+                           threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a")],
+                           reviews=[review_of(1, "c" * 40, id_=101)], verdicts=[proven("R1-C1", text=text)])
+                _, posted_review, replies = self.finish()
+                self.assertEqual(cure in replies[0][1]["body"], noted)
+                self.assertEqual(cure in posted_review["body"], noted)
+
+    def test_the_test_first_note_goes_once_the_defect_is_fixed(self):
+        cure = ("fixed without a failing test first: commit a test that fails without the fix, "
+                "then the fix, as two commits")
+        self.write(number=2, prior=[prior("R1-C1", f"A tag with a comma splits in two. ({cure})")], claims=(),
+                   reviews=[review_of(1, "c" * 40, id_=101)], verdicts=[refuted("R1-C1")])
+        self.assertIn("| 1 | A tag with a comma splits in two. | \u2705 Fixed |\n", self.body())
+
     def test_golden_round_3_clean(self):
         self.write(number=3, prior=[prior("R2-C1", "Header row is missing.", "PRRT_c", "9003", number=4)], claims=(),
                    threads=[thread(line_comment("R2-C1"), 102, comment_id="9003", node="PRRT_c")],

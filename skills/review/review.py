@@ -63,6 +63,8 @@ KINDS = "|".join(KIND.values())
 HOW = {"command": "by running:", "quote": "by quoting the file:", "rule": "by quoting a rule:"}
 FIXED, STILL_OPEN = "\u2705 Fixed", "\u274c Still open"
 PASSED, FAILED = "\u2705 passed", "\u274c failed"
+NO_TEST_FIRST = "fixed without a failing test first"  # the verifier's text for a fix with no failing test before it
+TEST_FIRST_CURE = f"{NO_TEST_FIRST}: commit a test that fails without the fix, then the fix, as two commits"
 ROUND_HEADING = re.compile(r"### (?:Earlier Issues|Round \d+ (?:Issues|problems)|Problems Found)")  # "problems", "Problems Found": rounds posted before
 STATUS_HEADERS = ("| # | Issue | Status |", "| # | Problem | Status |")
 FOUND_HEADERS = ("| # | Kind | Where | Issue |", "| # | Kind | Where | Problem |")
@@ -687,6 +689,24 @@ def found_row(number, item, claim, spot):
     return f"| {number} | {KIND[claim['seat']]} | {where} | {cell(text)} <!-- keel-defect id={item['id']} --> |"
 
 
+def no_test_first(item):
+    """Return whether a proven prior defect stays open only because its fix had no failing test first.
+
+    That is when the verifier's whole text is NO_TEST_FIRST, ignoring case, outer space, and a final period, so a
+    text that only mentions the phrase never adds the note.
+    """
+    return item["text"].strip().removesuffix(".").casefold() == NO_TEST_FIRST
+
+
+def status_text(prior, item):
+    """Return a prior defect's Earlier Issues text: the cure appended when item, its verdict now, has no test first.
+
+    The cure an earlier round appended is taken off first, so it is never doubled and goes once the defect is fixed.
+    """
+    text = prior["text"].removesuffix(f" ({TEST_FIRST_CURE})")
+    return f"{text} ({TEST_FIRST_CURE})" if item and no_test_first(item) else text
+
+
 def render(plan, result, proven, expected, threads):
     """Return review.json and the (reply, thread, action) of each prior problem whose thread is still there.
 
@@ -703,7 +723,8 @@ def render(plan, result, proven, expected, threads):
         if thread is None:
             continue
         if prior["id"] in open_now:
-            text = f"{STILL_OPEN}.\n\n**Proof:** {proof_text(open_now[prior['id']]['proof'])}"
+            why = f": {TEST_FIRST_CURE}" if no_test_first(open_now[prior["id"]]) else ""
+            text = f"{STILL_OPEN}{why}.\n\n**Proof:** {proof_text(open_now[prior['id']]['proof'])}"
             replies.append((text, thread, "unresolveReviewThread" if thread["resolved"] else None))
         else:
             replies.append((f"{FIXED} in `{plan['head'][:7]}`.", thread, None if thread["resolved"] else "resolveReviewThread"))
@@ -715,8 +736,8 @@ def render(plan, result, proven, expected, threads):
         if spot:
             comments.append(line_comment(item, claim, spot, plan["seats"]))
         found.append(found_row(number, item, claim, spot))
-    status = [f"| {prior['number']} | {prior['text']} | {STILL_OPEN if prior['id'] in open_now else FIXED} |"
-              for prior in plan["prior_defects"]]
+    status = [f"| {prior['number']} | {status_text(prior, open_now.get(prior['id']))} | "
+              f"{STILL_OPEN if prior['id'] in open_now else FIXED} |" for prior in plan["prior_defects"]]
     body = "\n".join([
         f"<!-- keel-review round={plan['round']} head={plan['head']} base={plan['merge_base']} result={result} -->",
         f"## Keel review - round {plan['round']}: {PASSED if result == 'clean' else FAILED}",
