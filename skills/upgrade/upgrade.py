@@ -43,6 +43,7 @@ import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))  # the shared modules live in shared/, beside skills/
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "setup"))  # setup's helpers, reused by import
 
 import keel_config  # noqa: E402
