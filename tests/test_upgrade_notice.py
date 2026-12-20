@@ -351,7 +351,7 @@ class CacheTest(NoticeCase):
         before = self.cache.read_bytes()
         with mock.patch.object(self.hook.os, "replace", side_effect=OSError("disk full")):
             out, err, _ = self.run_hook()
-        self.assertEqual((out, err), ("", ""))
+        self.assertEqual((json.loads(out)["hookSpecificOutput"]["additionalContext"], err), ("Keel v0.3.0 is out. Run /keel:upgrade.", ""))
         self.assertEqual(self.cache.read_bytes(), before)
         self.assertEqual([path.name for path in self.data.iterdir()], [self.cache.name])
 

@@ -150,7 +150,7 @@ def main():
     The installed Keel is hashed first, in this thread, because that is local and fast and its
     temporary git directory must always be removed. notice then runs in a daemon thread that main
     waits for at most BUDGET seconds, so a wait no socket timeout bounds, such as a DNS lookup,
-    cannot hold the session. A run cut short leaves the cache as it was.
+    cannot hold the session. A run cut short leaves the cache as it was. A cache that cannot be written costs the next run its answers, never the line.
     """
     found = []
 
@@ -172,7 +172,8 @@ def main():
         if worker.is_alive():
             return
         if path and cache != before:
-            save(path, cache)
+            with contextlib.suppress(OSError):
+                save(path, cache)
     except Exception:
         return
     if found and found[0]:
