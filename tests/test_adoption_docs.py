@@ -140,11 +140,13 @@ class AdoptionDocsTest(unittest.TestCase):
             "at most one line",
             "2 seconds",
             "24 hours",
-            "silent on any failure",
+            "silent on any failure to look up or check",
+            "a cache that cannot be written does not silence the line",
             "temporary git object database under the system temporary folder, removed before it exits",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, updating)
+        self.assertNotRegex(updating, r"on any failure(?! to look up)")
 
     def test_readme_has_no_unsettled_markers(self):
         self.assertNotIn("CHECK", README)

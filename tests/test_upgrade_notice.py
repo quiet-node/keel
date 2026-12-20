@@ -420,5 +420,16 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
 
 
+class DocsTest(unittest.TestCase):
+    def test_docstrings_say_a_cache_write_failure_does_not_silence_the_line(self):
+        module = load_hook()
+        for name, doc in (("module", module.__doc__), ("main", module.main.__doc__)):
+            text = " ".join(doc.split())
+            with self.subTest(doc=name):
+                self.assertIn("a cache that cannot be written does not silence the line", text)
+                self.assertNotIn("on any failure,", text)
+                self.assertNotIn("on any failure or", text)
+
+
 if __name__ == "__main__":
     unittest.main()
