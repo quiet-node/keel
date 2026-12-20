@@ -115,6 +115,7 @@ def runs(count):
 
 
 KEEL = "quiet-node/keel/.github/workflows/pr-check.yml@*"
+KEEL_REF = KEEL.replace("@*", f"@{SHA}")
 NESTED = ["actions/checkout@*", "actions/setup-python@*"]
 PERMISSIONS = f"repos/{REPO}/actions/permissions"
 SELECTED = f"{PERMISSIONS}/selected-actions"
@@ -525,6 +526,32 @@ class ActionsTest(SetupCase):
                 self.assertEqual(code, 1, out)
                 self.assertIn(("PUT", SELECTED), fake.keys())
                 self.assertEqual(out.strip().splitlines()[-1], f"TODO actions: GitHub still does not allow {KEEL} in {REPO}; check its Actions settings and any organization or enterprise policy, then run /keel:setup again")
+
+    def test_an_organization_with_actions_off_needs_an_organization_admin(self):
+        routes = self.routes([KEEL, *NESTED], owner_type="Organization")
+        routes[("GET", ORG_PERMISSIONS)] = ok({"enabled_repositories": "none"})
+        code, out, _, fake = self.run_setup(routes, "--allow-actions")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip().splitlines()[-1], "TODO actions: GitHub Actions is off for the repositories of the organization acme; an organization admin must turn it on, then run /keel:setup again")
+        self.assert_unchanged(fake)
+
+    def test_an_unreadable_organization_is_named_in_the_all_actions_pass(self):
+        routes = self.routes(owner_type="Organization")
+        routes[("GET", ORG_PERMISSIONS)] = (1, "", "gh: Must have admin rights to Organization. (HTTP 403)\n")
+        routes[("GET", PERMISSIONS)] = ok(permissions("all"))
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS actions: all actions and reusable workflows allowed; the limits of the organization acme were not read, which needs an organization admin", out)
+        self.assert_unchanged(fake)
+
+    def test_the_owner_s_own_and_github_owned_actions_need_no_pattern(self):
+        self.assertTrue(setup.allows({}, "Quiet-Node", KEEL_REF))
+        self.assertFalse(setup.allows({}, "acme", KEEL_REF))
+        for owner in ("actions", "github"):
+            with self.subTest(owner=owner):
+                self.assertTrue(setup.allows({"github_owned_allowed": True}, "acme", f"{owner}/tool@{SHA}"))
+                self.assertFalse(setup.allows({"github_owned_allowed": False}, "acme", f"{owner}/tool@{SHA}"))
+        self.assertFalse(setup.allows({"github_owned_allowed": True}, "acme", f"octo/tool@{SHA}"))
 
     def test_an_unreadable_organization_is_named_in_the_pass(self):
         routes = self.routes([KEEL], owner_type="Organization")
