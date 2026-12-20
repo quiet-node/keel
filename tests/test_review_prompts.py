@@ -67,6 +67,8 @@ class PromptTest(unittest.TestCase):
             "- **When inputs are read.**",
             "- **Every part of the input.**",
             "- **Every place of the kind.**",
+            "A missed place counts even in a file the diff does not touch",
+            "Write no answer until every pass has its lines in the scratch file.",
             "- **Removed behavior.**",
             "- **Across files.**",
             "Use only this round's diff file and the files it leads you to; never fetch the pull request's diff another way.",
