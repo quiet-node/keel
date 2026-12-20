@@ -61,6 +61,8 @@ class PinSettingsTest(unittest.TestCase):
             '{"a": NaN}',
             '{"a": Infinity}',
             '{"a": 1e400}',
+            '{"a": "\\ud800"}',
+            '{"\\udc00": 1}',
         ):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError):
