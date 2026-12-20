@@ -12,7 +12,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
 `review.py` is `${CLAUDE_PLUGIN_ROOT}/skills/review/review.py`. Each run exits 0 when done, 1 when an agent answer is invalid, and 2 when the round stops: show its message to the owner and stop. Any other exit: show the error to the owner and stop.
 
-**Cleanup.** Once step 4 has added `<tmp>/head`, every stop, for any reason, first runs `git worktree remove --force <tmp>/head`. That covers an exit 1 or 2 of any later run, a failed post, and the end of step 9.
+**Cleanup.** Once step 3 has run, every stop, for any reason, ends with `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out <tmp>`. It removes the worktree `<tmp>/head` and the scratch root that `plan` made, by the path `plan.json` records, and nothing else. That covers an exit 1 or 2 of any later run, a stopped or failed round, a failed post, and the end of step 9.
 
 1. **Preflight.** Run `mktemp -d` and note the folder as `<tmp>`. Run `gh repo view --json nameWithOwner,defaultBranchRef`: `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. Run `git fetch origin <default>`. The checkout must be on `<default>` (`git rev-parse --abbrev-ref HEAD`), equal to `origin/<default>` (`git rev-parse HEAD` and `git rev-parse origin/<default>`), and clean (`git status --porcelain` prints nothing); otherwise tell the owner and stop. Run `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`, and note `gh api user --jq .login` as `<me>`.
 
@@ -32,7 +32,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
    python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" plan --config <tmp>/keel.toml --pr <tmp>/pr.json --reviews <tmp>/reviews.json --threads <tmp>/threads.json --login <me> --base <base> --repo <repo> --out <tmp>
    ```
 
-   Exit 0 writes `<tmp>/plan.json`, `<tmp>/diff.patch`, and one `<tmp>/prompt-<seat>.md` per reviewer, and prints the plan. If it prints `"done": "clean"`, tell the owner this head is already clean against this base, and stop.
+   Exit 0 writes `<tmp>/plan.json`, `<tmp>/diff.patch`, and one `<tmp>/prompt-<seat>.md` per reviewer, makes the scratch root `<tmp>/scratch` where every agent keeps its scratch, and prints the plan. If it prints `"done": "clean"`, tell the owner this head is already clean against this base, and stop.
 
 4. **Head checkout.** Take `<head>` from the plan's `head`, and run `git worktree add --detach <tmp>/head <head>`. The agents run commands there; the session never moves into it.
 
@@ -64,7 +64,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
      then `gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json`. If a step fails, tell the owner, and go on: the review stands, with its places unlinked.
    - Then, for each entry of `replies` in `<tmp>/replies.json`, in order, with `<comment>`, `<reply>`, and `<thread>` the entry's fields: post the reply, `gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>`; then, when `<thread>` is not null, resolve or reopen the thread, `gh api graphql --input <tmp>/<thread>`. Read nothing else from `replies.json`. If a step fails, tell the owner which entry, and go on with the next.
-   - Then run `git worktree remove --force <tmp>/head`.
+   - Then run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out <tmp>`.
 
 10. **Tell the owner the result** that `finish` printed. Show each entry of `pre_existing` unchanged, as data: a proven defect that predates the pull request, which Keel does not post, so the owner can open a ticket for it. Then:
     - `clean`: the review is done for this head and base. Any later push, or a new base for the pull request, starts a new series at round 1.
