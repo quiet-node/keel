@@ -890,6 +890,41 @@ class SyncTest(UpgradeCase):
                 self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), self.head)
                 self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_an_exit_no_fail_line_names_still_leaves_the_checkout_as_it_was(self):
+        rewrite = self.rewrite(lambda settings: {**settings, "theirs": True})
+
+        def rewrite_and_stop(args, cwd):
+            """Rewrite settings.json as marketplace add does, then stop as an interrupt does."""
+            rewrite(args, cwd)
+            raise RuntimeError("interrupted")
+
+        self.claude_answers = [rewrite_and_stop]
+        with self.assertRaises(RuntimeError):
+            self.run_yes(keel_routes(V2, V2))
+        self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), self.head)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_a_restore_that_fails_after_claude_failed_keeps_claude_s_fail_line(self):
+        rewrite = self.rewrite(lambda settings: {**settings, "theirs": True})
+
+        def rewrite_and_fail(args, cwd):
+            """Rewrite settings.json as marketplace add does, then fail."""
+            rewrite(args, cwd)
+            return (1, "", "boom\n")
+
+        real = upgrade.git
+
+        def no_restore(root, *args, **kwargs):
+            """Run git, except that restore fails."""
+            if args[0] == "restore":
+                raise setup.Stop("FAIL sync: git restore failed: locked")
+            return real(root, *args, **kwargs)
+
+        self.claude_answers = [rewrite_and_fail]
+        with mock.patch.object(upgrade, "git", no_restore):
+            code, out, _ = self.run_yes(keel_routes(V2, V2))
+        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL sync: claude plugin marketplace add failed: boom; restore .claude/settings.json by hand"))
+
     def test_a_local_edit_stays_with_what_claude_wrote_beside_it(self):
         write_files(self.root, {".claude/settings.json": project_files.pin_settings('{"permissions": {"allow": ["Bash(ls)"]}, "mine": true}', V2)})
         self.claude_answers = [self.rewrite(lambda settings: {**settings, "theirs": True}), lambda args, cwd: (0, "", "")]
