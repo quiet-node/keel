@@ -77,6 +77,13 @@ class PromptTest(unittest.TestCase):
             with self.subTest(file=path.name):
                 self.assertIsNone(OUTSIDE_SKILL.search(path.read_text(encoding="utf-8")))
 
+    def test_security_states_its_method(self):
+        text = read("security")
+        for phrase in ("1. **Map the boundaries.**", "2. **Trace each input.**", "3. **Attack each check.**",
+                       "4. **Cross the privilege line.**"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
     def test_correctness_reads_the_project_rules_at_the_base(self):
         text = read("correctness")
         self.assertIn("`git show {base}:CLAUDE.md` and `git show {base}:AGENTS.md`", text)
