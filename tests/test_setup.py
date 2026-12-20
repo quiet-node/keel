@@ -42,6 +42,7 @@ REPO = "acme/notes"
 ORIGIN = "git@github.com:acme/notes.git"
 SHA = "1234567890abcdef1234567890abcdef12345678"
 CALLER_PATH = f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=main"
+RUNS_PATH = f"repos/{REPO}/actions/workflows/keel-pr-check.yml/runs?event=pull_request_target&status=success&per_page=1"
 PR_URL = "https://github.com/acme/notes/pull/5"
 NOT_FOUND = (1, '{"message":"Not Found","status":"404"}', "gh: Not Found (HTTP 404)\n")
 EXPECTED_CALLER = (ROOT / "skills" / "pr-check" / "keel-pr-check.yml").read_text(encoding="utf-8").replace("0" * 40, SHA)
@@ -107,8 +108,13 @@ def summary(stored):
     return {key: value for key, value in stored.items() if key not in ("conditions", "rules")}
 
 
-def base_routes(visibility="public", policies=(), caller_on_main=True, rules=()):
-    """Return routes for a repository in the given state; policies are stored policies."""
+def runs(count):
+    """Return the workflow runs JSON for count successful runs of the caller."""
+    return {"total_count": count, "workflow_runs": [{"id": 9, "path": ".github/workflows/keel-pr-check.yml", "event": "pull_request_target", "conclusion": "success"}] * min(count, 1)}
+
+
+def base_routes(visibility="public", policies=(), caller_on_main=True, rules=(), passed=True):
+    """Return routes for a repository in the given state; policies are stored policies, passed says whether the check has passed once."""
     routes = {
         ("GET", f"repos/{REPO}"): ok(repo(visibility)),
         ("GET", f"repos/{REPO}/actions/policies?per_page=100"): ok({"total_count": len(policies), "policies": [summary(stored) for stored in policies]}),
@@ -116,6 +122,7 @@ def base_routes(visibility="public", policies=(), caller_on_main=True, rules=())
         ("GET", CALLER_PATH): ok(contents(EXPECTED_CALLER)) if caller_on_main else NOT_FOUND,
         ("GET", f"repos/{REPO}/rules/branches/main?per_page=100"): ok(list(rules)),
         ("GET", f"repos/{REPO}/rulesets?per_page=100&includes_parents=false"): ok([]),
+        ("GET", RUNS_PATH): ok(runs(1 if passed else 0)),
         ("POST", f"repos/{REPO}/rulesets"): ok({"id": 2}),
     }
     for stored in policies:
@@ -394,6 +401,32 @@ class RequiredCheckTest(SetupCase):
             },
         })
         self.assertNotIn("bypass_actors", sent)
+
+    def test_waits_for_one_passing_run_before_requiring_the_check(self):
+        todo = "TODO check: pr-check / check has not passed on a pull request yet; open a pull request, let pr-check / check pass, then run /keel:setup again"
+        for name, answer in (("no successful run", ok(runs(0))), ("workflow not registered", NOT_FOUND)):
+            with self.subTest(name):
+                routes = base_routes("private")
+                routes[("GET", RUNS_PATH)] = answer
+                code, out, _, fake = self.run_setup(routes)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out.strip().splitlines()[-1], todo)
+                self.assertIn(("GET", RUNS_PATH), fake.keys())
+                self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
+
+    def test_a_passing_run_lets_the_check_be_required(self):
+        code, out, _, fake = self.run_setup(base_routes("private"))
+        self.assertEqual(code, 0, out)
+        keys = fake.keys()
+        self.assertLess(keys.index(("GET", RUNS_PATH)), keys.index(("POST", f"repos/{REPO}/rulesets")))
+
+    def test_a_failed_run_probe_is_an_error_not_a_wait(self):
+        routes = base_routes("private")
+        routes[("GET", RUNS_PATH)] = (1, "", "gh: Server Error (HTTP 500)\n")
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.strip().splitlines()[-1], "FAIL check: gh: Server Error (HTTP 500)")
+        self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
 
     def test_an_existing_ruleset_with_the_check_and_thread_resolution_is_kept(self):
         rules = [{"type": "deletion", **source(29984001)}, required([{"context": "build"}, *PINNED], 29984001), threads(True, 29984001)]

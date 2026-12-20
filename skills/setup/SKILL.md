@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Turn on the Keel pull request check in the current repository through gh, adding the pinned CI caller in a pull request, allowing pull_request_target in a public repository, and, once the caller is merged, requiring the check and resolved review threads before every merge. Use once when a repository adopts Keel, from the root of its checkout.
+description: Turn on the Keel pull request check in the current repository through gh, adding the pinned CI caller in a pull request, allowing pull_request_target in a public repository, and, once the caller is merged and its check has passed once, requiring the check and resolved review threads before every merge. Use once when a repository adopts Keel, from the root of its checkout.
 ---
 
 # /keel:setup
