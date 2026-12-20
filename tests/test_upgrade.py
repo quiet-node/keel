@@ -317,6 +317,20 @@ class ReadTest(UpgradeCase):
                 self.assertTrue(out.splitlines()[-1].startswith("FAIL pins: "), out)
                 self.assertEqual(self.keel_calls(fake), [])
 
+    def test_a_settings_pin_of_another_repository_is_refused(self):
+        sources = {
+            "another repository": {"source": "github", "repo": "mallory/keel", "ref": V1},
+            "a git url": {"source": "git", "url": "https://github.com/quiet-node/keel.git", "ref": V1},
+            "an extra key": {"source": "github", "repo": "quiet-node/keel", "path": "fork", "ref": V1},
+        }
+        for name, source in sources.items():
+            with self.subTest(name):
+                routes = keel_routes()
+                routes[("GET", SETTINGS_PATH)] = ok(contents(json.dumps({"extraKnownMarketplaces": {"keel": {"source": source}}})))
+                code, out, fake = self.run_upgrade(routes)
+                self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL pins: .claude/settings.json on main does not pin Keel's repository quiet-node/keel; fix it by hand"), out)
+                self.assertEqual(self.keel_calls(fake), [])
+
     def test_no_caller_fails_naming_setup(self):
         routes = keel_routes()
         routes[("GET", CALLER_PATH)] = NOT_FOUND
