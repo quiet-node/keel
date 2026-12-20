@@ -200,7 +200,7 @@ class ValidateTest(unittest.TestCase):
 
     def test_open_line_stays_within_the_line_limit(self):
         bad = copy.deepcopy(PLAN)
-        bad["items"][1].update(title="t" * 120, who="w" * 120)
+        bad["items"][1].update(title="t" * 100, who="w" * 50)
         self.assertIn("items[1]: the open line is longer than 120 characters", self.errors(bad))
         ok = copy.deepcopy(PLAN)
         ok["items"][1].update(title="t" * 55, who="w" * 51)

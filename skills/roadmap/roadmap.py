@@ -19,10 +19,12 @@ import sys
 import unicodedata
 
 MAX_INPUT = 64 * 1024
-MAX_TEXT = 120
+MAX_LINE = 120
 MAX_ITEMS = 20
 MAX_STEPS = 20
 OPEN_MARK = " (now): "
+ITEM_WRAPPER = len("- ~~~~")
+STEP_WRAPPER = len("  - ~~~~")
 ITEM_STATES = ("done", "now", "todo")
 STEP_STATES = ("done", "todo")
 PLAN_KEYS = {"name", "asked", "items"}
@@ -33,8 +35,11 @@ HIDDEN = ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
 PLAIN_WORDS = "must be plain words, with no markup, icon, checkbox, date, or count"
 
 
-def _text_errors(path, value, starts_line=False):
-    """Return the errors for one text field: a non-empty clean line of plain words, at most MAX_TEXT long.
+def _text_errors(path, value, wrapper, starts_line=False):
+    """Return the errors for one text field: a non-empty clean line of plain words.
+
+    `wrapper` is the length of what the layout prints around the field, so the printed line stays
+    within MAX_LINE.
 
     A field that starts a list item (`starts_line`) must not start with `#`, which would make a heading.
     Control, format, surrogate, private-use, and unassigned characters are refused: format characters
@@ -47,8 +52,8 @@ def _text_errors(path, value, starts_line=False):
         return [f"{path}: must be a non-empty string"]
     if value != value.strip():
         return [f"{path}: has leading or trailing space"]
-    if len(value) > MAX_TEXT:
-        return [f"{path}: longer than {MAX_TEXT} characters"]
+    if len(value) > MAX_LINE - wrapper:
+        return [f"{path}: longer than {MAX_LINE - wrapper} characters"]
     if any(unicodedata.category(char) in HIDDEN for char in value):
         return [f"{path}: must be one line with no control or invisible character"]
     if MARKUP.search(value) or (starts_line and value.startswith("#")) or any(unicodedata.category(char) in ("So", "Sk") for char in value):
@@ -79,7 +84,7 @@ def _step_errors(path, steps):
             errors.append(f"{where}: must be an object")
             continue
         errors += _unknown_keys(where, step, STEP_KEYS)
-        errors += _text_errors(f"{where}.title", step.get("title"), starts_line=True)
+        errors += _text_errors(f"{where}.title", step.get("title"), STEP_WRAPPER, starts_line=True)
         if step.get("state") not in STEP_STATES:
             errors.append(f"{where}.state: must be done or todo")
     return errors
@@ -90,18 +95,18 @@ def _item_errors(number, item):
     where = f"items[{number}]"
     if not isinstance(item, dict):
         return [f"{where}: must be an object"]
-    errors = _unknown_keys(where, item, ITEM_KEYS) + _text_errors(f"{where}.title", item.get("title"), starts_line=True)
+    errors = _unknown_keys(where, item, ITEM_KEYS) + _text_errors(f"{where}.title", item.get("title"), ITEM_WRAPPER, starts_line=True)
     state = item.get("state")
     if state not in ITEM_STATES:
         errors.append(f"{where}.state: must be done, now, or todo")
     if state == "now":
-        errors += _text_errors(f"{where}.who", item["who"]) if "who" in item else [
+        errors += _text_errors(f"{where}.who", item["who"], len(OPEN_MARK) + 6) if "who" in item else [
             f"{where}.who: the open item needs a who-acts-next clause"
         ]
     elif "who" in item:
         errors.append(f"{where}.who: only the open item has one")
-    if state == "now" and not errors and len(_open_line(item)) > MAX_TEXT:
-        errors.append(f"{where}: the open line is longer than {MAX_TEXT} characters")
+    if state == "now" and not errors and len(_open_line(item)) > MAX_LINE:
+        errors.append(f"{where}: the open line is longer than {MAX_LINE} characters")
     if "steps" in item:
         errors += _step_errors(f"{where}.steps", item["steps"])
     return errors
@@ -112,7 +117,9 @@ def validate(plan):
     if not isinstance(plan, dict):
         return ["plan: must be an object"]
     errors = _unknown_keys("plan", plan, PLAN_KEYS)
-    errors += _text_errors("name", plan.get("name")) + _text_errors("asked", plan.get("asked"))
+    errors += _text_errors("name", plan.get("name"), len("# : roadmap")) + _text_errors(
+        "asked", plan.get("asked"), len("Asked: ")
+    )
     items = plan.get("items")
     if not isinstance(items, list) or not items:
         return errors + ["items: must be a non-empty list"]
