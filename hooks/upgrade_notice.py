@@ -7,8 +7,8 @@ checkout's .claude/settings.json pins, else `Keel <tag> is out. Run /keel:upgrad
 newest release is ahead of that pin. Otherwise, and on any failure, the hook prints nothing.
 
 It reads the checkout's .claude/settings.json, the plugin root, and its cache in
-CLAUDE_PLUGIN_DATA, and writes only the cache. GitHub's API is asked unauthenticated, each
-request for at most BUDGET seconds. The cache keeps the newest release for RELEASE_TTL seconds,
+CLAUDE_PLUGIN_DATA, and writes only the cache. GitHub's API is asked unauthenticated, all
+requests together for at most BUDGET seconds. The cache keeps the newest release for RELEASE_TTL seconds,
 and a commit's tree and a compare of two full hashes, which never change, without expiry; with
 no CLAUDE_PLUGIN_DATA nothing is cached. Exit 0 always.
 """
@@ -28,17 +28,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "upgrade
 import upgrade  # noqa: E402
 
 API = f"https://api.github.com/repos/{upgrade.KEEL}"
-BUDGET = 2.0  # seconds the requests of one run may take
+BUDGET = 2.0  # seconds all requests of one run may take together
 CAP = 1 << 20  # bytes one answer or the cache file may hold
 CACHE = "upgrade-notice.json"  # the cache file in CLAUDE_PLUGIN_DATA
 RELEASE_TTL = 24 * 60 * 60  # seconds the newest release stays cached
 KEPT = 32  # entries the cache keeps, the newest
 
 
-def get(path):
-    """Return the JSON GitHub's API answers for Keel's path, asked unauthenticated; raise on any failure or an answer over CAP bytes."""
+def get(path, deadline):
+    """Return the JSON GitHub's API answers for Keel's path, asked unauthenticated with the time left before the monotonic deadline; raise on any failure or an answer over CAP bytes."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError(f"no time left of {BUDGET} s")
     request = urllib.request.Request(f"{API}/{path}", headers={"Accept": "application/vnd.github+json", "User-Agent": "keel-upgrade-notice"})
-    with urllib.request.urlopen(request, timeout=BUDGET) as answer:
+    with urllib.request.urlopen(request, timeout=left) as answer:
         data = answer.read(CAP + 1)
     if len(data) > CAP:
         raise ValueError(f"GitHub answered more than {CAP} bytes")
@@ -95,21 +98,21 @@ def status(value):
     return value
 
 
-def newest_release(now):
+def newest_release(now, deadline):
     """Return [now, tag, commit] of Keel's newest release, its tag read through git/ref/tags and peeled to a commit."""
-    tag = upgrade.tag_name(get("releases/latest")["tag_name"], "notice")
-    target = get(f"git/ref/tags/{tag}")["object"]
+    tag = upgrade.tag_name(get("releases/latest", deadline)["tag_name"], "notice")
+    target = get(f"git/ref/tags/{tag}", deadline)["object"]
     if target["type"] == "tag":
-        target = get(f"git/tags/{sha(target['sha'])}")["object"]
+        target = get(f"git/tags/{sha(target['sha'])}", deadline)["object"]
     if target["type"] != "commit":
         raise ValueError(f"tag {tag} does not point at a commit")
     return [now, tag, target["sha"]]
 
 
-def notice(project, plugin_root, cache, now):
+def notice(project, plugin_root, cache, now, deadline):
     """Return the line for the session, or None when none applies; raise on any failure."""
     pin = upgrade.settings_pin((Path(project) / upgrade.SETTINGS).read_text(encoding="utf-8"))
-    tree = cached(cache, f"tree {pin}", sha, lambda: get(f"git/commits/{pin}")["tree"]["sha"])
+    tree = cached(cache, f"tree {pin}", sha, lambda: get(f"git/commits/{pin}", deadline)["tree"]["sha"])
     if upgrade.plugin_tree(plugin_root, "notice") != tree:
         return f"This project uses Keel {pin[:7]}. Run /keel:upgrade."
 
@@ -120,8 +123,8 @@ def notice(project, plugin_root, cache, now):
             raise ValueError("the cached release has expired")
         return [asked, upgrade.tag_name(tag, "notice"), sha(commit)]
 
-    _, tag, release = cached(cache, "release", fresh, lambda: newest_release(now))
-    if cached(cache, f"compare {pin}...{release}", status, lambda: get(f"compare/{pin}...{release}?per_page=1")["status"]) == "ahead":
+    _, tag, release = cached(cache, "release", fresh, lambda: newest_release(now, deadline))
+    if cached(cache, f"compare {pin}...{release}", status, lambda: get(f"compare/{pin}...{release}?per_page=1", deadline)["status"]) == "ahead":
         return f"Keel {tag} is out. Run /keel:upgrade."
     return None
 
@@ -135,7 +138,7 @@ def main():
         before = dict(cache)
         try:
             project = os.environ.get("CLAUDE_PROJECT_DIR") or json.load(sys.stdin)["cwd"]
-            line = notice(project, os.environ["CLAUDE_PLUGIN_ROOT"], cache, time.time())
+            line = notice(project, os.environ["CLAUDE_PLUGIN_ROOT"], cache, time.time(), time.monotonic() + BUDGET)
         finally:
             if path and cache != before:
                 save(path, cache)
