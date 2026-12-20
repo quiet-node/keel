@@ -45,6 +45,24 @@ class PinSettingsTest(unittest.TestCase):
         pinned = json.loads(project_files.pin_settings(json.dumps(settings), SHA))
         self.assertEqual(pinned["extraKnownMarketplaces"]["keel"], {**PIN, "autoUpdate": False})
 
+    def test_keels_own_source_keeps_its_other_keys(self):
+        settings = {"extraKnownMarketplaces": {"keel": {"source": {"source": "github", "repo": "quiet-node/keel", "ref": "0" * 40, "path": "sub"}}}}
+        pinned = json.loads(project_files.pin_settings(json.dumps(settings), SHA))
+        self.assertEqual(pinned["extraKnownMarketplaces"]["keel"]["source"], {**PIN["source"], "path": "sub"})
+
+    def test_refuses_a_keel_source_that_is_not_keels_repository(self):
+        for source in (
+            {"source": "directory", "path": "/src/keel"},
+            {"source": "github", "repo": "fork/keel"},
+            {"source": "git", "repo": "quiet-node/keel", "url": "https://example.com/keel.git"},
+            {"repo": "quiet-node/keel"},
+        ):
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, "^extraKnownMarketplaces.keel.source must name Keel's GitHub repository, quiet-node/keel$"):
+                    project_files.pin_settings(json.dumps({"extraKnownMarketplaces": {"keel": {"source": source}}}), SHA)
+        with self.assertRaisesRegex(ValueError, "^extraKnownMarketplaces.keel.source must be a JSON object$"):
+            project_files.pin_settings(json.dumps({"extraKnownMarketplaces": {"keel": {"source": "quiet-node/keel"}}}), SHA)
+
     def test_a_pinned_file_is_unchanged_by_a_second_pin(self):
         once = project_files.pin_settings('{"a": 1}', SHA)
         self.assertEqual(project_files.pin_settings(once, SHA), once)

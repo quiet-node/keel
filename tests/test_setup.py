@@ -1102,6 +1102,13 @@ class AdoptionDraftTest(AdoptionCase):
         tip = run("-c", "user.name=a", "-c", "user.email=a@b", "commit-tree", tree.decode(), "-m", "x").decode()
         self.assertEqual(setup.rules_globs(self.root, tip), [".claude/**", ".github/**", "**/CLAUDE.md"])
 
+    def test_default_settings_whose_keel_source_is_another_repository_are_refused(self):
+        self.make_adoption_repos(base_settings='{"extraKnownMarketplaces": {"keel": {"source": {"source": "directory", "path": "/src/keel"}}}}\n')
+        code, out, _, _ = self.run_setup(self.routes())
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("DRAFT", out)
+        self.assertEqual(out.strip().splitlines()[-1], "FAIL config: .claude/settings.json on the default branch extraKnownMarketplaces.keel.source must name Keel's GitHub repository, quiet-node/keel; fix it by hand")
+
     def test_a_draft_the_schema_refuses_is_not_shown(self):
         self.make_adoption_repos()
         routes = self.routes(owner_type="Organization")
