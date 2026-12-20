@@ -474,6 +474,12 @@ class ActionsTest(SetupCase):
         self.assertEqual(out.strip().splitlines()[-1], f"TODO actions: !quiet-node/keel/* in the allowed actions of {REPO} blocks Keel; remove it by hand, then run /keel:setup again")
         self.assert_unchanged(fake)
 
+    def test_a_block_pattern_on_an_action_keel_uses_is_never_overridden(self):
+        code, out, _, fake = self.run_setup(self.routes([KEEL, "!actions/checkout@*"]), "--allow-actions")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip().splitlines()[-1], f"TODO actions: !actions/checkout@* in the allowed actions of {REPO} blocks Keel; remove it by hand, then run /keel:setup again")
+        self.assert_unchanged(fake)
+
     def test_local_only_and_disabled_actions_are_left_to_the_owner(self):
         cases = {
             "local_only": (permissions("local_only"), f"TODO actions: {REPO} allows only its own actions; allow {KEEL}, {', '.join(NESTED)} under Settings, Actions, then run /keel:setup again"),
