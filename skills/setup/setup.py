@@ -380,8 +380,11 @@ def commit_files(root, tip, branch, title, files, step):
                     place = place / part
                     if place.is_symlink():
                         raise Stop(f"FAIL {step}: {path} passes through a symbolic link on the default branch; remove the link, then run /keel:setup again")
-                place.parent.mkdir(parents=True, exist_ok=True)
-                place.write_text(text, encoding="utf-8", newline="")
+                try:
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    place.write_text(text, encoding="utf-8", newline="")
+                except OSError as error:
+                    raise Stop(f"FAIL {step}: cannot write {path}: {error.strerror}") from None
             git(tree, "add", "--", *files, step=step)
             git(tree, "commit", "--quiet", "-s", "-m", title, step=step)
             git(tree, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", step=step)
