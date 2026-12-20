@@ -168,6 +168,41 @@ def relation(sha, pins):
     return "equals neither pin"
 
 
+def sync(pin, yes):
+    """Install Keel at pin on this machine once the owner says yes."""
+    if not yes:
+        raise Wait(f"ASK sync: install Keel {pin} on this machine")
+
+
+def decide(pins, installed, tag, release, yes):
+    """Upgrade the pins, sync this machine, or pass, judged by ancestry alone; nothing moves back or off main.
+
+    An upgrade pull request when the newest release is ahead of a pin and behind none; else, with
+    both pins equal, a sync when they are ahead of the installed Keel. One compare call per pin,
+    then at most two more.
+    """
+    pinned = list(dict.fromkeys((pins.settings, pins.caller)))
+    against = {pin: compare(pin, release, "pins") for pin in pinned}
+    for pin, where in against.items():
+        if where == "diverged":
+            raise Stop(f"FAIL pins: {pin} and the newest release {tag} at {release} have diverged; move the pins by hand")
+    if "ahead" in against.values() and "behind" not in against.values():
+        raise Wait(f"ASK upgrade: move Keel from {' and '.join(pinned)} to {tag} ({release})")
+    if len(pinned) == 2:
+        raise Stop(f"FAIL pins: {SETTINGS} pins {pins.settings} and {CALLER} pins {pins.caller}; make them equal by hand, then run /keel:upgrade again")
+    pin = pinned[0]
+    where = compare(installed, pin, "sync")
+    if where == "identical":
+        print(f"PASS upgrade: Keel {pin} installed and pinned, {'the' if pin == release else 'ahead of the'} newest release {tag}")
+        return
+    if where != "ahead":
+        state = "is newer than" if where == "behind" else "has diverged from"
+        raise Stop(f"FAIL sync: the installed Keel {installed} {state} the pins {pin}; /keel:upgrade never moves a machine to an older commit")
+    if not on_main(pin, "sync"):
+        raise Stop(f"FAIL sync: the pins {pin} are not on Keel's main")
+    sync(pin, yes)
+
+
 def main(argv=None):
     """Run every step in order and return the exit code."""
     parser = argparse.ArgumentParser(prog="upgrade.py", description="Move the project to the newest Keel release.")
@@ -186,6 +221,7 @@ def main(argv=None):
             f"PASS pins: settings at {pins.settings}, caller at {pins.caller}, {'equal' if pins.settings == pins.caller else 'not equal'}; "
             f"installed Keel {installed} {relation(installed, pins)}; newest release {tag} at {release} {relation(release, pins)}"
         )
+        decide(pins, installed, tag, release, args.yes)
     except Wait as wait:
         print(wait)
         return 1
