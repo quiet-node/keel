@@ -1,4 +1,4 @@
-"""Tests for skills/setup/project_files.py: the Keel pin in settings.json and keel.toml text."""
+"""Tests for shared/project_files.py: the Keel pin in settings.json and keel.toml text."""
 
 import json
 import sys
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "skills" / "setup"))
+sys.path.insert(0, str(ROOT / "shared"))
 
 import project_files  # noqa: E402
 
@@ -124,6 +124,10 @@ class TomlTextTest(unittest.TestCase):
         self.assertEqual(text.count("\n"), 4, "every string stays on its own line")
         self.assertNotIn("\u2028", text)
 
+    def test_a_bool_round_trips(self):
+        config = {"flag": True, "t": {"off": False}}
+        self.assertEqual(project_files.toml_text(config), "flag = true\n\n[t]\noff = false\n")
+
     def test_an_empty_list_round_trips(self):
         config = {"commits": {"scopes": []}}
         self.assertEqual(tomllib.loads(project_files.toml_text(config)), config)
@@ -133,7 +137,6 @@ class TomlTextTest(unittest.TestCase):
             {"bad key": 1},
             {"t": {"bad key": 1}},
             {"t": {"nested": {"x": 1}}},
-            {"flag": True},
             {"n": 1.5},
             {"names": [1]},
             {"name": "\ud800"},

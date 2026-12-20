@@ -1,12 +1,17 @@
 """Load and validate a project's .claude/keel.toml, match paths against its globs, and find rules paths.
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
-ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, landing_index, names_of, landings, rules_among,
+ConfigError, FORMAT, MIGRATIONS_PATH, read_migrations(), apply_migrations(), and rules_paths()
+with the git helpers it is built from (commit_hash, squash_tree, diff, parse_raw, read_blobs,
+tree_links, fold, follow, fold_links, landing_index, names_of, landings, rules_among,
 ChangeError, CheckoutError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
 library only. Python 3.13 or later (glob.translate) and git 2.40 or
 later (--attr-source).
+
+A keel.toml in an older format moves to FORMAT through migrations.json, data only: each step is a
+list of OPERATIONS that this code applies to the text, line by line, so comments and layout stay.
+No migration is code, so /keel:upgrade reads a newer release's migrations.json and runs nothing of it.
 """
 
 import functools
@@ -19,11 +24,27 @@ import unicodedata
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
+import project_files
+
 SCHEMA_PATH = Path(__file__).resolve().parent / "keel.schema.json"
 # Rules paths whatever paths.rules lists: the config itself, and the file that redirects submodules.
 ALWAYS_RULES = (".claude/keel.toml", ".gitmodules")
 # A symbolic link or a submodule on either side of a change makes its path a rules path.
 LINK_MODES = frozenset({"120000", "160000"})
+# The keel.toml format this Keel reads: the schema's version.const.
+FORMAT = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))["properties"]["version"]["const"]
+# The steps that move an older keel.toml to FORMAT, as data: see read_migrations.
+MIGRATIONS_PATH = Path(__file__).resolve().parent / "migrations.json"
+MIGRATIONS_CAP = 64 * 1024  # bytes a migrations.json may hold
+# Each operation a migrations.json step may hold, with the fields it takes beside "op"; this Keel knows no other.
+OPERATIONS = {
+    "rename_key": ("table", "from", "to"),
+    "remove_key": ("table", "key"),
+    "add_default": ("table", "key", "value"),
+    "move_table": ("from", "to"),
+}
+# A [table] header line of dotted bare keys, as the migration line editor reads one.
+HEADER = re.compile(r"[ \t]*\[([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\][ \t]*(?:#.*)?\r?\n?", re.ASCII)
 
 
 def type_name(value):
@@ -147,17 +168,288 @@ def load_file(path):
 
 
 def loads(data, label):
-    """Parse and validate keel.toml bytes; label names their source in a one-line error.
+    """Parse, migrate, and validate keel.toml bytes; label names their source in a one-line error.
 
-    This is the one place a config is decoded: strictly as UTF-8, as TOML requires, and with no
-    newline translation, so a file and a git blob holding the same bytes are judged alike.
+    An older format is migrated in memory before validation, so this Keel reads a file an older
+    Keel wrote until the upgrade pull request rewrites it.
     """
+    return migrated(data, label)
+
+
+def parse(text, label):
+    """Return keel.toml text parsed as TOML; raise ConfigError naming label when it is not TOML."""
     try:
-        config = tomllib.loads(data.decode("utf-8"))
+        return tomllib.loads(text)
     except ValueError as error:
         raise ConfigError(f"{label}: invalid TOML: {error}") from error
     except RecursionError as error:
         raise ConfigError(f"{label}: invalid TOML: nested too deeply") from error
+
+
+def table_name(value, top_level):
+    """Return True when value names a table: dotted bare keys, or "" for the top level when top_level allows it."""
+    if not isinstance(value, str):
+        return False
+    if value == "":
+        return top_level
+    return all(project_files.BARE_KEY.fullmatch(part) for part in value.split("."))
+
+
+def where(table):
+    """Return the table name in words, for an error."""
+    return f"[{table}]" if table else "the top level"
+
+
+def check_operation(operation):
+    """Raise ValueError unless operation is one of OPERATIONS with exactly its fields, each well formed, and leaves the top-level version alone."""
+    kind = operation.get("op") if isinstance(operation, dict) else None
+    if not isinstance(kind, str) or kind not in OPERATIONS or set(operation) != {"op", *OPERATIONS[kind]}:
+        raise ValueError("holds an operation this Keel does not know")
+    if kind == "move_table":
+        source, target = operation["from"], operation["to"]
+        if not (table_name(source, False) and table_name(target, False)) or target == source or target.startswith(source + ".") or "version" in (source, target):
+            raise ValueError(f"cannot move the table {source!r} to {target!r}")
+        return
+    if not table_name(operation["table"], True):
+        raise ValueError(f"names no table: {operation['table']!r}")
+    keys = [operation[field] for field in ("from", "to", "key") if field in operation]
+    if not all(isinstance(key, str) and project_files.BARE_KEY.fullmatch(key) for key in keys):
+        raise ValueError("names a key that is not a bare key")
+    if operation["table"] == "" and "version" in keys:
+        raise ValueError("touches version, which only a step sets")
+    if kind == "add_default":
+        project_files.toml_value(operation["value"])
+
+
+def read_migrations(data):
+    """Return the steps of migrations.json bytes, {"migrations": [{"from": n, "to": n + 1, "operations": [...]}, ...]}, each step starting where the last ended.
+
+    Strict: at most MIGRATIONS_CAP bytes of UTF-8 JSON, no repeated key, and no field or
+    operation beyond OPERATIONS. The file is data only: nothing in it runs. Raise ValueError
+    naming the first problem. O(size of data).
+    """
+    if len(data) > MIGRATIONS_CAP:
+        raise ValueError(f"holds more than {MIGRATIONS_CAP} bytes")
+    try:
+        found = json.loads(data.decode("utf-8"), object_pairs_hook=project_files.unique_object)
+    except RecursionError:
+        raise ValueError("is nested too deeply") from None
+    if not isinstance(found, dict) or set(found) != {"migrations"} or not isinstance(found["migrations"], list):
+        raise ValueError('must be a JSON object holding only "migrations", a list')
+    steps = found["migrations"]
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict) or set(step) != {"from", "to", "operations"}:
+            raise ValueError('must hold steps of only "from", "to", and "operations"')
+        if type(step["from"]) is not int or type(step["to"]) is not int or step["to"] != step["from"] + 1:
+            raise ValueError("must hold steps from one format to the next")
+        if index and step["from"] != steps[index - 1]["to"]:
+            raise ValueError(f"has no step from format {steps[index - 1]['to']}")
+        if not isinstance(step["operations"], list):
+            raise ValueError("must hold a list of operations in each step")
+        for operation in step["operations"]:
+            check_operation(operation)
+    return steps
+
+
+def table_at(config, name, create=False):
+    """Return the table name, dotted, of the parsed config, "" the top level; with create, make each missing table on the way.
+
+    Raise ValueError when a table on the way is missing or is not a table.
+    """
+    table = config
+    for part in name.split(".") if name else ():
+        if create:
+            table.setdefault(part, {})
+        table = table.get(part)
+        if not isinstance(table, dict):
+            raise ValueError(f"has no table [{name}]")
+    return table
+
+
+def config_operation(config, operation):
+    """Apply operation to the parsed config in place; return False when it changes nothing, as add_default of a key that is there.
+
+    Raise ValueError when the key or table it reads is missing, or the one it writes is there.
+    """
+    kind = operation["op"]
+    if kind == "move_table":
+        (*parent, last), (*above, name) = operation["from"].split("."), operation["to"].split(".")
+        if not isinstance(table_at(config, ".".join(parent)).get(last), dict):
+            raise ValueError(f"has no table [{operation['from']}]")
+        into = table_at(config, ".".join(above), create=True)
+        if name in into:
+            raise ValueError(f"already has [{operation['to']}]")
+        into[name] = table_at(config, ".".join(parent)).pop(last)
+        return True
+    table = table_at(config, operation["table"], create=kind == "add_default")
+    if kind == "add_default":
+        if operation["key"] in table:
+            return False
+        table[operation["key"]] = operation["value"]
+        return True
+    key = operation["from"] if kind == "rename_key" else operation["key"]
+    if key not in table:
+        raise ValueError(f"has no key {key} in {where(operation['table'])}")
+    if kind == "remove_key":
+        del table[key]
+    elif operation["to"] in table:
+        raise ValueError(f"already has the key {operation['to']} in {where(operation['table'])}")
+    else:
+        table[operation["to"]] = table.pop(key)
+    return True
+
+
+def section(lines, table):
+    """Return (first, end), the slice of lines in [table], "" the top level, or None when no header names it.
+
+    A table ends at the next line that starts with [, a header this editor cannot read included.
+    """
+    starts = [index for index, line in enumerate(lines) if line.lstrip(" \t").startswith("[")]
+    if table == "":
+        return 0, starts[0] if starts else len(lines)
+    for position, index in enumerate(starts):
+        found = HEADER.fullmatch(lines[index])
+        if found and found.group(1) == table:
+            return index + 1, starts[position + 1] if position + 1 < len(starts) else len(lines)
+    return None
+
+
+def key_line(lines, first, end, key):
+    """Return the index of the line in lines[first:end] that sets key as a bare key, or None."""
+    pattern = re.compile(rf"[ \t]*{re.escape(key)}[ \t]*=")
+    return next((index for index in range(first, end) if pattern.match(lines[index])), None)
+
+
+def value_end(lines, index, end):
+    """Return the index after the key = value that starts at lines[index]: the end of the shortest run of lines that parses alone.
+
+    Raise ValueError when no run before end does. O(lines x size) in the worst case.
+    """
+    for stop in range(index + 1, end + 1):
+        try:
+            tomllib.loads("".join(lines[index:stop]))
+        except tomllib.TOMLDecodeError:
+            continue
+        return stop
+    raise ValueError(f"has a value whose end this Keel cannot find: {lines[index].strip()[:40]}")
+
+
+def entries_end(lines, first, end):
+    """Return the index after the last key = value in lines[first:end], or first when there is none.
+
+    A multi-line value counts whole, so the comments and blank lines after it, which belong to the next header, are left out. Raise ValueError as value_end does.
+    """
+    index = stop = first
+    while index < end:
+        if lines[index].strip() and not lines[index].lstrip().startswith("#"):
+            index = stop = value_end(lines, index, end)
+        else:
+            index += 1
+    return stop
+
+
+def text_operation(lines, operation, newline):
+    """Apply operation to keel.toml lines in place, editing only the lines it must, so comments and layout stay.
+
+    New lines end with newline; add_default puts its line after the last key = value of the table, a multi-line value included, so a comment above the next header stays with it. Raise ValueError when the table or key is not where a line editor
+    finds it: a header [name] of dotted bare keys, and a line key = value inside it.
+    """
+    kind = operation["op"]
+    if kind == "move_table":
+        source, target = operation["from"], operation["to"]
+        moved = False
+        for index, line in enumerate(lines):
+            found = HEADER.fullmatch(line)
+            if found and (found.group(1) == source or found.group(1).startswith(source + ".")):
+                lines[index] = line[: found.start(1)] + target + line[found.start(1) + len(source) :]
+                moved = True
+        if not moved:
+            raise ValueError(f"has no header [{source}]")
+        return
+    table, place = operation["table"], section(lines, operation["table"])
+    if kind == "add_default":
+        added = f"{project_files.toml_line(operation['key'], operation['value'])}{newline}"
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += newline
+        if place is None:
+            lines += [newline, f"[{table}]{newline}", added]
+        else:
+            lines.insert(entries_end(lines, *place), added)
+        return
+    if place is None:
+        raise ValueError(f"has no header [{table}]")
+    key = operation["from"] if kind == "rename_key" else operation["key"]
+    index = key_line(lines, *place, key)
+    if index is None:
+        raise ValueError(f"has no line {key} = in {where(table)}")
+    if kind == "remove_key":
+        del lines[index : value_end(lines, index, place[1])]
+    else:
+        start = len(lines[index]) - len(lines[index].lstrip(" \t"))
+        lines[index] = lines[index][:start] + operation["to"] + lines[index][start + len(key) :]
+
+
+def set_version(lines, version):
+    """Set the top-level line version = n of keel.toml lines to version, keeping its comment; raise ValueError when there is none."""
+    index = key_line(lines, *section(lines, ""), "version")
+    found = index is not None and re.fullmatch(r"([ \t]*version[ \t]*=[ \t]*)[0-9]+([ \t]*(?:#.*)?\r?\n?)", lines[index])
+    if not found:
+        raise ValueError("has no line version = <n> at the top level")
+    lines[index] = f"{found.group(1)}{version}{found.group(2)}"
+
+
+def apply_migrations(text, steps, target):
+    """Return keel.toml text moved from its format to format target by steps, read_migrations' list, editing only the lines each operation must.
+
+    Text whose version is not an integer below target is returned as it is, for validation to
+    judge. Each step bumps version. The edited text must read back as the same operations make of
+    the parsed file, so a layout the line editor cannot follow, such as a dotted key or a key in a
+    multi-line string, is refused rather than misread. Raise ValueError when no step chain leads
+    from the version to target, an operation's source is missing or its target is there, or the
+    text does not read back so. O(steps x operations x lines).
+    """
+    config = tomllib.loads(text)
+    version = config.get("version")
+    if type(version) is not int or version >= target:
+        return text
+    chain = {step["from"]: step for step in steps}
+    lines, newline = text.splitlines(keepends=True), "\r\n" if "\r\n" in text else "\n"
+    while version < target:
+        if version not in chain:
+            raise ValueError(f"has no migration from format {version}")
+        for operation in chain[version]["operations"]:
+            if config_operation(config, operation):
+                text_operation(lines, operation, newline)
+        version = config["version"] = chain[version]["to"]
+        set_version(lines, version)
+    edited = "".join(lines)
+    if tomllib.loads(edited) != config:
+        raise ValueError("does not read back as its migrations write it")
+    return edited
+
+
+def migrated(data, label):
+    """Return the config of keel.toml bytes: decoded, turned into format FORMAT in memory, parsed, and validated.
+
+    This is the one place a config is decoded: strictly as UTF-8, as TOML requires, and with no
+    newline translation, so a file and a git blob holding the same bytes are judged alike. When a
+    file's version is an integer below FORMAT, the steps of migrations.json move the text to FORMAT
+    and it is parsed again; FORMAT, a newer format, or a version that is not an integer is left for
+    validation to judge, and migrations.json is never read. Validation against the schema, whose
+    version.const is FORMAT, also proves the result is in format FORMAT. Raise ConfigError.
+    """
+    try:
+        text = data.decode("utf-8")
+    except ValueError as error:
+        raise ConfigError(f"{label}: invalid TOML: {error}") from error
+    config = parse(text, label)
+    version = config.get("version")
+    if type(version) is int and version < FORMAT:
+        try:
+            text = apply_migrations(text, read_migrations(MIGRATIONS_PATH.read_bytes()), FORMAT)
+        except (OSError, ValueError) as error:
+            raise ConfigError(f"{label}: cannot migrate from format {version}: {error}") from None
+        config = parse(text, label)
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     errors = validate(config, schema, schema)
     if errors:
@@ -555,3 +847,4 @@ def rules_paths(repo_dir, base, head, config):
     tree = squash_tree(repo_dir, base_hash, head_hash)
     link_sets = [landings(repo_dir, base_hash, skip_checkout=True), landings(repo_dir, head_hash), landings(repo_dir, tree)]
     return rules_among(parse_raw(diff(repo_dir, base_hash, tree, "--raw")), config, link_sets)
+

@@ -17,6 +17,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "setup"))
+sys.path.insert(0, str(ROOT / "shared"))
 
 import project_files  # noqa: E402
 import setup  # noqa: E402
@@ -1444,6 +1445,25 @@ class SameSettingsTest(unittest.TestCase):
         ):
             with self.subTest(text=text, other=other):
                 self.assertFalse(setup.same_settings(text, other))
+
+
+class TimeoutTest(unittest.TestCase):
+    def test_gh_and_git_stop_when_a_command_runs_past_the_timeout(self):
+        expired = subprocess.TimeoutExpired(["x"], setup.TIMEOUT)
+        with mock.patch.object(setup.subprocess, "run", side_effect=expired) as run:
+            with self.assertRaises(setup.Stop) as gh_stop:
+                setup.gh("repo", "api", "user")
+            self.assertEqual(run.call_args.kwargs["timeout"], setup.TIMEOUT)
+            with self.assertRaises(setup.Stop) as git_stop:
+                setup.git(Path("."), "fetch", step="caller")
+            self.assertEqual(run.call_args.kwargs["timeout"], setup.TIMEOUT)
+        self.assertEqual(str(gh_stop.exception), f"FAIL repo: gh did not finish within {setup.TIMEOUT} s")
+        self.assertEqual(str(git_stop.exception), f"FAIL caller: git fetch did not finish within {setup.TIMEOUT} s")
+
+    def test_git_runs_with_the_environment_given(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"PATH": os.environ.get("PATH", os.defpath), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_PARAMETERS": "'user.name'='Given'"}
+            self.assertEqual(setup.git(Path(tmp), "config", "user.name", env=env), "Given\n")
 
 
 class SkillTest(unittest.TestCase):

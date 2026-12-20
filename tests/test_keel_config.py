@@ -1,7 +1,9 @@
 """Tests for the shared/keel_config.py API that Keel's skills and checks import."""
 
+import json
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path, PurePosixPath
 from unittest import mock
@@ -235,6 +237,234 @@ class Load(unittest.TestCase):
             keel_config.loads((VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n').encode(), "x")
         self.assertIs(type(caught.exception), keel_config.ConfigError)
         self.assertEqual(caught.exception.args, ("paths.harness: unknown key",))
+
+
+# A current keel.toml with comments and a nested table, which a migration must keep.
+COMMENTED = """\
+# Keel settings for acme/notes.
+version = 1
+
+[project]
+owners = ["acme"]  # the one owner
+
+[pull_requests.size]
+limit = 400
+product_paths = ["src/**"]
+"""
+
+
+def schema_with_format(number):
+    """Return a temp schema file, as keel.schema.json with version.const set to number."""
+    schema = json.loads(keel_config.SCHEMA_PATH.read_text(encoding="utf-8"))
+    schema["properties"]["version"]["const"] = number
+    tmp = tempfile.TemporaryDirectory()
+    path = Path(tmp.name) / "keel.schema.json"
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    return tmp, path
+
+
+# The step from format 1 to format 2 for the tests: labels.slice_plan becomes labels.split.
+TO_FORMAT_2 = {"from": 1, "to": 2, "operations": [{"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"}]}
+
+
+def step(*operations, start=1):
+    """Return a migrations.json step from format start to start + 1 doing operations."""
+    return {"from": start, "to": start + 1, "operations": list(operations)}
+
+
+def migrations_with(*steps):
+    """Return a temp migrations.json holding steps."""
+    tmp = tempfile.TemporaryDirectory()
+    path = Path(tmp.name) / "migrations.json"
+    path.write_text(json.dumps({"migrations": list(steps)}), encoding="utf-8")
+    return tmp, path
+
+
+def future_schema():
+    """Return a temp schema in format 2, where labels holds split in place of slice_plan."""
+    tmp, path = schema_with_format(2)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    schema["properties"]["labels"]["properties"] = {"split": {"type": "string", "minLength": 1}}
+    schema["properties"]["labels"]["required"] = ["split"]
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    return tmp, path
+
+
+class ReadMigrations(unittest.TestCase):
+    def test_the_local_file_reaches_format(self):
+        steps = keel_config.read_migrations(keel_config.MIGRATIONS_PATH.read_bytes())
+        self.assertEqual((steps[0]["from"], steps[-1]["to"]) if steps else (1, 1), (1, keel_config.FORMAT))
+
+    def test_reads_each_known_operation(self):
+        steps = [
+            step(
+                {"op": "rename_key", "table": "labels", "from": "a", "to": "b"},
+                {"op": "remove_key", "table": "", "key": "old"},
+                {"op": "add_default", "table": "pull_requests.size", "key": "limit", "value": 400},
+                {"op": "add_default", "table": "x", "key": "on", "value": True},
+                {"op": "add_default", "table": "x", "key": "names", "value": ["a"]},
+                {"op": "move_table", "from": "labels", "to": "names.labels"},
+            ),
+            step(start=2),
+        ]
+        self.assertEqual(keel_config.read_migrations(json.dumps({"migrations": steps}).encode()), steps)
+
+    def test_refuses_anything_outside_the_format(self):
+        good = {"op": "remove_key", "table": "", "key": "old"}
+        cases = {
+            "not JSON": b"{",
+            "not UTF-8": b"\xff",
+            "too large": b'{"migrations": []}' + b" " * keel_config.MIGRATIONS_CAP,
+            "nested too deeply": b"[" * 30000,
+            "not an object": [],
+            "another key": {"migrations": [], "why": 1},
+            "a repeated key": b'{"migrations": [], "migrations": []}',
+            "no list": {"migrations": {}},
+            "a step with another key": {"migrations": [{**step(), "why": 1}]},
+            "a step that skips a format": {"migrations": [{"from": 1, "to": 3, "operations": []}]},
+            "a bool format": {"migrations": [{"from": True, "to": 2, "operations": []}]},
+            "steps that are not contiguous": {"migrations": [step(), step(start=3)]},
+            "operations that are not a list": {"migrations": [{"from": 1, "to": 2, "operations": {}}]},
+            "an unknown operation": {"migrations": [step({"op": "run", "table": ""})]},
+            "an operation that is not text": {"migrations": [step({"op": ["remove_key"], "table": "", "key": "old"})]},
+            "an unknown field": {"migrations": [step({**good, "why": "x"})]},
+            "a missing field": {"migrations": [step({"op": "remove_key", "table": ""})]},
+            "a key that is not bare": {"migrations": [step({**good, "key": "a b"})]},
+            "a dotted key": {"migrations": [step({**good, "key": "a.b"})]},
+            "a table that is not dotted bare keys": {"migrations": [step({**good, "table": "a..b"})]},
+            "a float value": {"migrations": [step({"op": "add_default", "table": "", "key": "n", "value": 1.5})]},
+            "a list of numbers": {"migrations": [step({"op": "add_default", "table": "", "key": "n", "value": [1]})]},
+            "a lone surrogate": {"migrations": [step({"op": "add_default", "table": "", "key": "n", "value": "\ud800"})]},
+            "the version key": {"migrations": [step({**good, "key": "version"})]},
+            "a rename onto the version key": {"migrations": [step({"op": "rename_key", "table": "", "from": "a", "to": "version"})]},
+            "a move of the top level": {"migrations": [step({"op": "move_table", "from": "", "to": "x"})]},
+            "a move into itself": {"migrations": [step({"op": "move_table", "from": "a", "to": "a.b"})]},
+        }
+        for name, given in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                keel_config.read_migrations(given if isinstance(given, bytes) else json.dumps(given).encode())
+
+
+# A keel.toml in format 1 with comments, a multi-line list, and a nested table, which every operation must keep.
+FORMAT_1 = """\
+# Keel settings.
+version = 1
+
+[project]
+owners = ["acme"]  # the one owner
+
+[labels]
+slice_plan = "needs-slices"  # the label
+
+[pull_requests.size]
+limit = 400
+
+[paths]
+rules = [
+  ".claude/**",  # config
+  ".github/**",
+]
+"""
+
+
+class ApplyMigrations(unittest.TestCase):
+    def apply(self, *operations, text=FORMAT_1):
+        """Return text moved to format 2 by one step doing operations."""
+        return keel_config.apply_migrations(text, [step(*operations)], 2)
+
+    def test_each_operation_edits_only_its_lines_and_bumps_the_version(self):
+        bumped = FORMAT_1.replace("version = 1", "version = 2")
+        cases = {
+            "rename_key": ({"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"}, bumped.replace("slice_plan = ", "split = ")),
+            "remove_key of a multi-line list": ({"op": "remove_key", "table": "paths", "key": "rules"}, bumped.split("rules = [")[0]),
+            "add_default in a table": ({"op": "add_default", "table": "labels", "key": "other", "value": "x"}, bumped.replace("# the label\n", '# the label\nother = "x"\n')),
+            "add_default at the top level": ({"op": "add_default", "table": "", "key": "strict", "value": True}, bumped.replace("version = 2\n", "version = 2\nstrict = true\n")),
+            "add_default of a new table": ({"op": "add_default", "table": "commits", "key": "scopes", "value": ["api"]}, bumped + '\n[commits]\nscopes = ["api"]\n'),
+            "add_default of a key that is there": ({"op": "add_default", "table": "labels", "key": "slice_plan", "value": "y"}, bumped),
+            "move_table with its subtables": ({"op": "move_table", "from": "pull_requests", "to": "prs"}, bumped.replace("[pull_requests.size]", "[prs.size]")),
+        }
+        for name, (operation, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.apply(operation), expected)
+
+    def test_add_default_leaves_the_comment_and_blank_line_before_the_next_header_with_it(self):
+        text = "version = 1\n[a]\nx = 1\n\n# about b\n[b]\ny = 2\n"
+        added = self.apply({"op": "add_default", "table": "a", "key": "z", "value": 3}, text=text)
+        self.assertEqual(added, "version = 2\n[a]\nx = 1\nz = 3\n\n# about b\n[b]\ny = 2\n")
+        empty = self.apply({"op": "add_default", "table": "a", "key": "z", "value": 3}, text="version = 1\n[a]\n# about b\n[b]\ny = 2\n")
+        self.assertEqual(empty, "version = 2\n[a]\nz = 3\n# about b\n[b]\ny = 2\n")
+
+    def test_add_default_goes_after_a_multi_line_string_whose_last_line_starts_with_a_hash(self):
+        for quote in ('"""', "'''"):
+            with self.subTest(quote=quote):
+                text = f"version = 1\n[a]\nx = {quote}\nfoo\n# bar{quote}\n\n# about b\n[b]\ny = 2\n"
+                added = self.apply({"op": "add_default", "table": "a", "key": "z", "value": 3}, text=text)
+                self.assertEqual(added, f"version = 2\n[a]\nx = {quote}\nfoo\n# bar{quote}\nz = 3\n\n# about b\n[b]\ny = 2\n")
+                self.assertEqual(tomllib.loads(added)["a"], {"x": "foo\n# bar", "z": 3})
+
+    def test_steps_run_in_order_from_the_file_format_to_the_target(self):
+        steps = [step({"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"}), step({"op": "rename_key", "table": "labels", "from": "split", "to": "plan"}, start=2)]
+        self.assertEqual(keel_config.apply_migrations(FORMAT_1, steps, 3), FORMAT_1.replace("version = 1", "version = 3").replace("slice_plan = ", "plan = "))
+        self.assertEqual(keel_config.apply_migrations(FORMAT_1.replace("version = 1", "version = 2").replace("slice_plan", "split"), steps, 3), FORMAT_1.replace("version = 1", "version = 3").replace("slice_plan = ", "plan = "))
+
+    def test_a_file_at_or_past_the_target_or_with_no_integer_version_is_left_as_it_is(self):
+        for version in ("2", "3", '"1"', "true"):
+            with self.subTest(version=version):
+                text = FORMAT_1.replace("version = 1", f"version = {version}")
+                self.assertEqual(keel_config.apply_migrations(text, [], 2), text)
+
+    def test_refuses_what_it_cannot_apply_exactly(self):
+        cases = {
+            "no step from the file format": ([], FORMAT_1),
+            "a rename of a missing key": ([step({"op": "rename_key", "table": "labels", "from": "none", "to": "split"})], FORMAT_1),
+            "a rename onto a key that is there": ([step({"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"})], FORMAT_1.replace("# the label\n", '# the label\nsplit = "b"\n')),
+            "a rename in a missing table": ([step({"op": "rename_key", "table": "branches", "from": "a", "to": "b"})], FORMAT_1),
+            "a remove of a missing key": ([step({"op": "remove_key", "table": "labels", "key": "none"})], FORMAT_1),
+            "a move of a missing table": ([step({"op": "move_table", "from": "commits", "to": "c"})], FORMAT_1),
+            "a move onto a table that is there": ([step({"op": "move_table", "from": "labels", "to": "paths"})], FORMAT_1),
+            "a layout the line editor cannot follow": ([step({"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"})], 'version = 1\nlabels.slice_plan = "x"\n'),
+            "no bare version line": ([step({"op": "remove_key", "table": "labels", "key": "slice_plan"})], '"version" = 1\n\n[labels]\nslice_plan = "x"\n'),
+        }
+        for name, (steps, text) in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                keel_config.apply_migrations(text, steps, 2)
+
+
+class LoadMigrates(unittest.TestCase):
+    def future(self):
+        """Patch keel_config to a format 2 that its migrations.json reaches from format 1 with TO_FORMAT_2."""
+        schema_tmp, schema = future_schema()
+        migrations_tmp, migrations = migrations_with(TO_FORMAT_2)
+        for cleanup in (schema_tmp.cleanup, migrations_tmp.cleanup):
+            self.addCleanup(cleanup)
+        for patch in (
+            mock.patch.object(keel_config, "SCHEMA_PATH", schema),
+            mock.patch.object(keel_config, "FORMAT", 2),
+            mock.patch.object(keel_config, "MIGRATIONS_PATH", migrations),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_format_is_the_schema_version(self):
+        schema = json.loads(keel_config.SCHEMA_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(keel_config.FORMAT, schema["properties"]["version"]["const"])
+
+    def test_load_migrates_an_older_format_in_memory_before_validation(self):
+        self.future()
+        with project_with(VALID + '\n[labels]\nslice_plan = "split"\n') as project:
+            config = keel_config.load(project)
+            self.assertEqual(config, {"version": 2, "project": {"owners": ["acme"]}, "labels": {"split": "split"}})
+            self.assertIn("slice_plan", (Path(project) / ".claude" / "keel.toml").read_text(encoding="utf-8"), "the file is not rewritten")
+
+    def test_a_current_file_never_reads_the_migrations(self):
+        with mock.patch.object(keel_config, "MIGRATIONS_PATH", ROOT / "no-such-file.json"), project_with(COMMENTED) as project:
+            self.assertEqual(keel_config.load(project)["pull_requests"]["size"], {"limit": 400, "product_paths": ["src/**"]})
+
+    def test_a_file_the_migrations_cannot_reach_or_that_fails_validation_is_refused(self):
+        self.future()
+        for text in (VALID, VALID.replace("version = 1", "version = 3"), VALID.replace("version = 1", "version = 0")):
+            with self.subTest(text=text), self.assertRaises(keel_config.ConfigError):
+                keel_config.loads(text.encode(), "x")
 
 
 if __name__ == "__main__":

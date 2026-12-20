@@ -111,8 +111,10 @@ def toml_string(text):
 
 
 def toml_value(value):
-    """Return an integer, a string, or a list of strings as TOML; raise ValueError for anything else."""
-    if isinstance(value, int) and not isinstance(value, bool):
+    """Return a bool, an integer, a string, or a list of strings as TOML; raise ValueError for anything else."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
         return toml_string(value)
@@ -131,7 +133,7 @@ def toml_line(key, value):
 def toml_text(config):
     """Return config as keel.toml text: top-level values first, then one [table] per dict, in order.
 
-    Values are integers, strings, or lists of strings; a table holds only those. Raises ValueError
+    Values are bools, integers, strings, or lists of strings; a table holds only those. Raises ValueError
     for anything else, and when the text does not read back equal to config. O(n) in the size of
     config.
     """

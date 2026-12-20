@@ -74,6 +74,7 @@ KEEL_WORKFLOW = "quiet-node/keel/.github/workflows/pr-check.yml"
 USES = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)", re.MULTILINE)
 DENIED = re.compile(r"\(HTTP 40[34]\)")
 ZEROS = "0" * 40
+TIMEOUT = 300  # seconds any one gh or git command may run
 FULL_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 GITHUB_URL = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", re.ASCII)
 BRANCH = "chore/keel-setup"
@@ -135,8 +136,8 @@ class Wait(Exception):
 
 
 def gh_run(args, cwd):
-    """Run gh with args in cwd, no shell; return (exit code, stdout, stderr)."""
-    done = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    """Run gh with args in cwd, no shell, for at most TIMEOUT seconds; return (exit code, stdout, stderr)."""
+    done = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, check=False, timeout=TIMEOUT)
     return done.returncode, done.stdout, done.stderr
 
 
@@ -153,6 +154,8 @@ def gh(step, *args, payload=None, missing_ok=False):
             code, out, err = gh_run(list(args), ROOT)
         except OSError as error:
             raise Stop(f"FAIL {step}: cannot run gh: {error.strerror}; install the GitHub CLI") from None
+        except subprocess.TimeoutExpired:
+            raise Stop(f"FAIL {step}: gh did not finish within {TIMEOUT} s") from None
     if code == 0:
         return out
     if missing_ok and "(HTTP 404)" in err:
@@ -170,16 +173,30 @@ def gh_json(step, *args, payload=None, missing_ok=False):
         raise Stop(f"FAIL {step}: gh printed something that is not JSON") from None
 
 
-def git(root, *args, step="caller", errors="strict"):
-    """Run git in root and return its stdout, decoded as UTF-8 with errors; raise Stop on failure."""
+def subcommand(args):
+    """Return the git subcommand of args, skipping the options before it and the value each -c or -C takes."""
+    rest = iter(args)
+    for arg in rest:
+        if arg in ("-c", "-C"):
+            next(rest, None)
+        elif not arg.startswith("-"):
+            return arg
+    return args[0]
+
+
+def git(root, *args, step="caller", errors="strict", env=None):
+    """Run git in root, with env or else this process's environment, for at most TIMEOUT seconds; return its stdout, decoded as UTF-8 with errors; raise Stop on failure naming the subcommand."""
+    name = subcommand(args)
     try:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors=errors, check=False)
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors=errors, check=False, timeout=TIMEOUT, env=env)
     except OSError as error:
         raise Stop(f"FAIL {step}: cannot run git: {error.strerror}") from None
+    except subprocess.TimeoutExpired:
+        raise Stop(f"FAIL {step}: git {name} did not finish within {TIMEOUT} s") from None
     except UnicodeDecodeError:
-        raise Stop(f"FAIL {step}: git {args[0]} printed text that is not UTF-8") from None
+        raise Stop(f"FAIL {step}: git {name} printed text that is not UTF-8") from None
     if done.returncode != 0:
-        raise Stop(f"FAIL {step}: git {args[0]} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
+        raise Stop(f"FAIL {step}: git {name} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
     return done.stdout
 
 
@@ -219,17 +236,20 @@ def target_repo(root):
     return names.pop()
 
 
-def check_repo(target):
-    """Return the repository JSON of target; raise Stop for another name, a fork, or a user who is not an admin."""
+def check_repo(target, admin=True, command="/keel:setup"):
+    """Return the repository JSON of target; raise Stop for another name, a fork, or, with admin, a user who is not an admin.
+
+    command names the Keel command that runs this check, in the line that tells the user what to run.
+    """
     info = gh_json("repo", "api", f"repos/{target}")
     name = info["full_name"]
     if name.lower() != target:
         raise Stop(f"FAIL repo: origin names {target} but GitHub answers {name}; point origin at {name}")
     if info.get("fork"):
-        raise Stop(f"FAIL repo: {name} is a fork; run /keel:setup in the repository it was forked from")
-    if (info.get("permissions") or {}).get("admin") is not True:
-        raise Stop(f"FAIL repo: {name} needs an admin to run /keel:setup")
-    print(f"PASS repo: {name}, {info['visibility']}, admin")
+        raise Stop(f"FAIL repo: {name} is a fork; run {command} in the repository it was forked from")
+    if admin and (info.get("permissions") or {}).get("admin") is not True:
+        raise Stop(f"FAIL repo: {name} needs an admin to run {command}")
+    print(f"PASS repo: {name}, {info['visibility']}{', admin' if admin else ''}")
     return info
 
 
@@ -363,16 +383,16 @@ def file_at(root, tip, path, step):
     return git(root, "show", f"{tip}:{path}", step=step)
 
 
-def commit_files(root, tip, branch, title, files, step):
+def commit_files(root, tip, branch, title, files, step, command="/keel:setup"):
     """Commit files, {path: text}, on tip in a temporary worktree and push the commit to branch of origin.
 
     Refuses when branch exists on origin, and when a path or any folder above it is a symbolic
     link in tip, so a link on the default branch cannot send a write outside the worktree. Each
     text is written byte for byte, with no newline translation. The user's checkout is never
-    changed.
+    changed. command names the Keel command to run again in a refusal.
     """
     if git(root, "ls-remote", "--heads", "origin", f"refs/heads/{branch}", step=step).strip():
-        raise Stop(f"FAIL {step}: branch {branch} exists with no open pull request; delete it or open its pull request, then run /keel:setup again")
+        raise Stop(f"FAIL {step}: branch {branch} exists with no open pull request; delete it or open its pull request, then run {command} again")
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp) / "tree"
         git(root, "worktree", "add", "--quiet", "--detach", str(tree), tip, step=step)
@@ -382,7 +402,7 @@ def commit_files(root, tip, branch, title, files, step):
                 for part in Path(path).parts:
                     place = place / part
                     if place.is_symlink():
-                        raise Stop(f"FAIL {step}: {path} passes through a symbolic link on the default branch; remove the link, then run /keel:setup again")
+                        raise Stop(f"FAIL {step}: {path} passes through a symbolic link on the default branch; remove the link, then run {command} again")
                 try:
                     place.parent.mkdir(parents=True, exist_ok=True)
                     place.write_text(text, encoding="utf-8", newline="")
