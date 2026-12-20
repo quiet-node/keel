@@ -654,6 +654,19 @@ class FetchTest(UpgradeCase):
                 sha = self.release({"shared/keel.schema.json": format_2_schema(), "shared/migrations.json": json.dumps({"migrations": [TO_FORMAT_2]}), **files})
                 self.refused(self.routes(sha, LABELLED), last)
 
+    def refuse_a_linked_folder(self, files, last):
+        """Release with the folders of files links to valid files of this machine, and expect the run to end on last."""
+        mine = self.tmp / "mine"
+        write_files(mine, {"keel.schema.json": format_2_schema(), "migrations.json": json.dumps({"migrations": [TO_FORMAT_2]}), "keel-pr-check.yml": NEW_TEMPLATE})
+        sha = self.release({**{path: None for path in files}, **{Path(path).parent.as_posix(): mine for path in files}}, schema=format_2_schema(), migrations=[TO_FORMAT_2])
+        self.refused(self.routes(sha, LABELLED), last)
+
+    def test_a_symbolic_link_to_the_shared_folder_is_never_followed(self):
+        self.refuse_a_linked_folder(["shared/keel_config.py", "shared/keel.schema.json", "shared/migrations.json"], "FAIL upgrade: cannot read the keel.toml format of v0.3.0")
+
+    def test_a_symbolic_link_to_the_pr_check_folder_is_never_followed(self):
+        self.refuse_a_linked_folder(["skills/pr-check/keel-pr-check.yml"], "FAIL upgrade: cannot read the caller of v0.3.0")
+
     def test_a_release_format_that_cannot_be_read_is_refused(self):
         cases = {"no schema": None, "not JSON": "{", "a const that is text": '{"properties": {"version": {"const": "2"}}}', "a const that is a bool": '{"properties": {"version": {"const": true}}}'}
         for name, schema in cases.items():
