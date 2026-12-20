@@ -231,6 +231,40 @@ class ReleaseTest(NoticeCase):
         self.assertEqual([url for url, _, _ in network.asked], [f"{API}git/commits/{PIN}"])
 
 
+class CallerTest(NoticeCase):
+    def write_caller(self, text):
+        """Write text as the checkout's caller of Keel's pr-check workflow."""
+        caller = self.project / upgrade.CALLER
+        caller.parent.mkdir(parents=True, exist_ok=True)
+        caller.write_text(text, encoding="utf-8")
+
+    def uses(self, ref, workflow=upgrade.KEEL_WORKFLOW):
+        """Return a caller text that calls workflow at ref."""
+        return f"jobs:\n  check:\n    uses: {workflow}@{ref}\n"
+
+    def test_says_the_two_pins_differ_before_any_other_line_and_asks_github_nothing(self):
+        for tree in (self.tree, OTHER):
+            with self.subTest(tree=tree):
+                self.answers[f"{API}git/commits/{PIN}"] = {"sha": PIN, "tree": {"sha": tree}}
+                self.write_caller(self.uses(OTHER))
+                out, err, network = self.run_hook()
+                self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], "This project's two Keel pins differ. Run /keel:upgrade.")
+                self.assertEqual((err, network.asked), ("", []))
+
+    def test_behaves_as_without_a_caller_when_the_caller_pins_the_settings_commit(self):
+        self.write_caller(self.uses(PIN))
+        self.assertEqual(self.line(), "Keel v0.3.0 is out. Run /keel:upgrade.")
+
+    def test_is_silent_and_asks_nothing_when_the_caller_cannot_be_read_as_one_full_pin(self):
+        for text in ("", "jobs: {}\n", self.uses(PIN[:7]), self.uses("main"), self.uses(OTHER, "evil/keel/.github/workflows/pr-check.yml"), self.uses(PIN) + self.uses(OTHER), b"\xff\xfe"):
+            with self.subTest(text=text):
+                caller = self.project / upgrade.CALLER
+                caller.parent.mkdir(parents=True, exist_ok=True)
+                caller.write_bytes(text if isinstance(text, bytes) else text.encode())
+                out, err, network = self.run_hook()
+                self.assertEqual((out, err, network.asked), ("", "", []))
+
+
 class CacheTest(NoticeCase):
     def setUp(self):
         super().setUp()
