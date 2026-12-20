@@ -165,14 +165,21 @@ class UpgradeCase(SetupCase):
         self.tree = TREES[V1]
         plugin = self.tmp / "plugin"
         write_files(plugin, {".claude-plugin/plugin.json": '{"name": "keel", "version": "0.1.0"}\n'})
+        self.claude_calls, self.claude_answers = [], []
         patches = (
             mock.patch.object(upgrade, "PLUGIN_ROOT", plugin),
             mock.patch.object(upgrade, "plugin_tree", lambda root: self.tree),
             mock.patch.object(upgrade, "KEEL_URL", str(self.tmp / "no-keel.git")),  # no test reaches GitHub
+            mock.patch.object(upgrade, "claude_run", self.fake_claude),
         )
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
+
+    def fake_claude(self, args, cwd):
+        """Record one claude call and give the next queued answer, a function of the call; with none queued, fail."""
+        self.claude_calls.append((list(args), Path(cwd)))
+        return self.claude_answers.pop(0)(args, cwd) if self.claude_answers else (1, "", "unexpected claude call\n")
 
     def run_upgrade(self, routes, *argv):
         """Run upgrade.main with gh answered from routes; return (exit code, stdout, the FakeGh)."""
@@ -183,7 +190,8 @@ class UpgradeCase(SetupCase):
         return code, out.getvalue(), fake
 
     def assert_only_reads(self, fake):
-        """Assert that every gh call was a GET or a read-only gh command."""
+        """Assert that every gh call was a GET or a read-only gh command, and that claude never ran."""
+        self.assertEqual(self.claude_calls, [])
         for key in fake.keys():
             self.assertIn(key[0], ("GET", "pr"), key)
             if key[0] == "pr":
@@ -662,6 +670,66 @@ class OpenTest(UpgradeCase):
         self.git("push", "-q", "origin", "main")
         code, out, fake = self.run_upgrade(self.routes(), "--yes")
         self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: main changed while /keel:upgrade read it; run /keel:upgrade again"))
+        self.assert_only_reads(fake)
+
+
+
+class SyncTest(UpgradeCase):
+    """Pins merged ahead of this machine's Keel: install exactly the pinned commit, and leave the checkout as it was."""
+
+    def setUp(self):
+        super().setUp()
+        self.tree = TREES[V1]
+        write_files(self.root, {".claude/settings.json": settings_text(V2)})
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "chore: move Keel to v0.2.0")
+        self.head = (self.root / ".claude" / "settings.json").read_bytes()
+
+    def rewrite(self, change):
+        """Return a claude answer that rewrites the checkout's settings.json with change(settings), as marketplace add does."""
+
+        def answer(args, cwd):
+            path = Path(cwd) / ".claude" / "settings.json"
+            path.write_text(json.dumps(change(json.loads(path.read_text(encoding="utf-8"))), indent=4), encoding="utf-8")
+            return (0, "Successfully added marketplace: keel\n", "")
+
+        return answer
+
+    def test_yes_installs_the_pinned_commit_and_leaves_the_checkout_unchanged(self):
+        self.claude_answers = [self.rewrite(lambda settings: dict(reversed(settings.items()))), lambda args, cwd: (0, "updated\n", "")]
+        code, out, fake = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.splitlines()[-2:], [f"DONE sync: installed Keel {V2} on this machine", "TODO reload: type /reload-plugins"])
+        self.assertEqual(self.claude_calls, [
+            (["plugin", "marketplace", "add", f"quiet-node/keel#{V2}", "--scope", "project"], self.root),
+            (["plugin", "update", "keel@keel", "--scope", "project"], self.root),
+        ])  # fmt: skip
+        self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), self.head)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertFalse([key for key in fake.keys() if key[0] != "GET"])
+
+    def test_a_settings_json_that_now_differs_from_head_is_left_as_written(self):
+        self.claude_answers = [self.rewrite(lambda settings: {**settings, "theirs": True}), lambda args, cwd: (0, "", "")]
+        code, out, _ = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        self.assertEqual(code, 1, out)
+        self.assertIn('"theirs": true', (self.root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+
+    def test_a_failing_or_missing_claude_stops_the_sync(self):
+        self.claude_answers = [lambda args, cwd: (1, "", "Error: no such marketplace\x1b[0m\n")]
+        code, out, _ = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL sync: claude plugin marketplace add failed: Error: no such marketplace?[0m"))
+        self.assertEqual(len(self.claude_calls), 1, "update never runs after a failed add")
+
+        def missing(args, cwd):
+            raise FileNotFoundError(2, "No such file or directory")
+
+        self.claude_calls, self.claude_answers = [], [missing]
+        code, out, _ = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL sync: cannot run claude: No such file or directory"))
+
+    def test_without_yes_it_only_asks(self):
+        code, out, fake = self.run_upgrade(keel_routes(V2, V2))
+        self.assertEqual((code, out.splitlines()[-1]), (1, f"ASK sync: install Keel {V2} on this machine"))
         self.assert_only_reads(fake)
 
 
