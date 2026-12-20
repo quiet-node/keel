@@ -136,11 +136,12 @@ class AdoptionDocsTest(unittest.TestCase):
         for needle in (
             "`This project uses Keel <pin>. Run /keel:upgrade.`",
             "`Keel <tag> is out. Run /keel:upgrade.`",
+            "`This project's two Keel pins differ. Run /keel:upgrade.`",
             "at most one line",
             "2 seconds",
             "24 hours",
             "silent on any failure",
-            "writes only the cache",
+            "temporary git object database under the system temporary folder, removed before it exits",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, updating)
