@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
 """Turn on the Keel pull request check in the repository whose checkout is --root.
 
-    setup.py [--merge] [--root DIR]
+    setup.py [--allow-actions] [--merge] [--root DIR]
 
 Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`:
 
 1. repo: the GitHub repository that remote origin of --root fetches from and pushes to, after
    insteadOf, pushInsteadOf and pushurl; refused unless every such URL names that one repository,
    GitHub answers with that name, it is not a fork, and the user is an admin. Nothing is written
-   before this step passes, and every gh call names the repository explicitly.
+   before this step passes, and every gh call names the repository explicitly, or its
+   organization for the read-only organization calls of the actions step.
 2. policy: in a public repository, the Actions policy that allows pull_request_target for the
    caller workflow only. GitHub blocks that event in public repositories by default. An equal
    policy under any name counts; one with POLICY's name and other content is refused.
-3. caller: when the default branch has no caller, commit it pinned at the full hash
+3. actions: the repository's allowed actions let Keel's reusable workflow and every action it uses
+   run. When a selected list leaves one out, the run stops with `ASK actions: add <patterns>`; with
+   --allow-actions it adds one `<owner>/<path>@*` pattern each and keeps every pattern already
+   there. A ! pattern that blocks Keel, a local_only setting, or an organization's list that
+   leaves Keel out is left to the owner or an organization admin with a TODO: organization and
+   enterprise settings are read, never changed.
+4. caller: when the default branch has no caller, commit it pinned at the full hash
    `.claude/settings.json` pins Keel at, in a temporary detached worktree, push it to the branch
    chore/keel-setup, and open a pull request. The user's checkout is never changed. Without
    --merge the run stops with `ASK merge: <url>`; with --merge it squash merges that pull request
    once it targets the default branch and adds the caller and does nothing else, and deletes the
    remote branch.
-4. check: once the caller is on the default branch, a ruleset that requires the check from the
+5. check: once the caller is on the default branch, a ruleset that requires the check from the
    GitHub Actions app and every review conversation resolved before a merge; a ruleset that
    lacks either, or requires the check from any other source, does not count. It waits
    for the merge because pull_request_target runs the default branch's copy of the caller: the
@@ -45,6 +52,10 @@ ROOT = Path(".")  # the project's checkout; main sets it from --root
 STEP = "repo"  # the step of the last gh call, named when its answer lacks a field
 CALLER = ".github/workflows/keel-pr-check.yml"
 TEMPLATE = Path(__file__).resolve().parents[1] / "pr-check" / "keel-pr-check.yml"
+REUSABLE = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr-check.yml"
+KEEL_WORKFLOW = "quiet-node/keel/.github/workflows/pr-check.yml"
+USES = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)", re.MULTILINE)
+DENIED = re.compile(r"\(HTTP 40[34]\)")
 ZEROS = "0" * 40
 FULL_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 GITHUB_URL = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", re.ASCII)
@@ -220,6 +231,80 @@ def ensure_policy(repo):
     print(f"DONE policy: allowed pull_request_target for {CALLER} only")
 
 
+def matches(pattern, ref):
+    """Return True when an allow-list pattern, where * matches any run of characters, matches ref, ignoring case."""
+    return re.fullmatch(".*".join(map(re.escape, pattern.strip().lower().split("*"))), ref.lower()) is not None
+
+
+def allows(listed, owner, ref):
+    """Return True when the selected-actions JSON listed lets ref run in a repository of owner, unless a ! pattern blocks it."""
+    patterns = listed.get("patterns_allowed") or []
+    if any(matches(pattern[1:], ref) for pattern in patterns if pattern.startswith("!")):
+        return False
+    ref_owner = ref.split("/")[0].lower()
+    github_owned = listed.get("github_owned_allowed") is True and ref_owner in ("actions", "github")
+    return ref_owner == owner.lower() or github_owned or any(matches(pattern, ref) for pattern in patterns if not pattern.startswith("!"))
+
+
+def allow_list(path):
+    """Return (allowed_actions, selected-actions JSON or {}) for path, repos/<name> or orgs/<org>; raise Wait when Actions is off."""
+    found = gh_json("actions", "api", f"{path}/actions/permissions")
+    if found.get("enabled") is False:
+        raise Wait(f"TODO actions: GitHub Actions is off in {path.split('/', 1)[1]}; turn it on, then run /keel:setup again")
+    if found.get("enabled_repositories") == "none":  # an organization answers this instead of enabled
+        raise Wait(f"TODO actions: GitHub Actions is off for the repositories of the organization {path.split('/', 1)[1]}; an organization admin must turn it on, then run /keel:setup again")
+    allowed = found["allowed_actions"]
+    return allowed, gh_json("actions", "api", f"{path}/actions/permissions/selected-actions") if allowed == "selected" else {}
+
+
+def ensure_actions(repo, sha, add_now):
+    """Let Keel's reusable workflow, pinned at sha, and every action it uses run, adding patterns to the repository's allow-list only with add_now.
+
+    Organization and enterprise settings are read, never changed: a repository cannot widen them.
+    """
+    name, owner = repo["full_name"], repo["owner"]["login"]
+    refs = [f"{KEEL_WORKFLOW}@{sha}", *sorted(set(USES.findall(REUSABLE.read_text(encoding="utf-8"))))]
+
+    def missing_from(listed):
+        """Return the pattern to add for each ref that listed does not let run."""
+        return [f"{ref.split('@')[0]}@*" for ref in refs if not allows(listed, owner, ref)]
+
+    unread = ""
+    if repo["owner"]["type"] == "Organization":
+        try:
+            org_allowed, org_listed = allow_list(f"orgs/{owner}")
+        except Stop as error:
+            if not DENIED.search(str(error)):
+                raise
+            # Reading needs an organization admin. The organization may still block Keel, so every
+            # PASS or DONE line of this step says its limits were not read.
+            org_allowed, unread = "all", f"; the limits of the organization {owner} were not read, which needs an organization admin"
+        if org_allowed != "all" and (missing := missing_from(org_listed)):
+            raise Wait(f"TODO actions: the organization {owner} does not allow {', '.join(missing)}; an organization admin must allow it, then run /keel:setup again")
+    allowed, listed = allow_list(f"repos/{name}")
+    if allowed == "all":
+        print(f"PASS actions: all actions and reusable workflows allowed{unread}")
+        return
+    missing = missing_from(listed)
+    if not missing:
+        print(f"PASS actions: Keel's reusable workflow and the actions it uses are allowed{unread}")
+        return
+    if allowed != "selected":
+        raise Wait(f"TODO actions: {name} allows only its own actions; allow {', '.join(missing)} under Settings, Actions, then run /keel:setup again")
+    patterns = listed.get("patterns_allowed") or []
+    for pattern in patterns:
+        if pattern.startswith("!") and any(matches(pattern[1:], ref) for ref in refs):
+            raise Wait(f"TODO actions: {pattern} in the allowed actions of {name} blocks Keel; remove it by hand, then run /keel:setup again")
+    if not add_now:
+        raise Wait(f"ASK actions: add {', '.join(missing)} to the allowed actions of {name}")
+    # The PUT replaces the whole list, so it sends back every field and pattern it read.
+    kept = {key: listed[key] for key in ("github_owned_allowed", "verified_allowed") if key in listed}
+    gh("actions", "api", "--method", "PUT", f"repos/{name}/actions/permissions/selected-actions", payload={**kept, "patterns_allowed": [*patterns, *missing]})
+    if missing_from(gh_json("actions", "api", f"repos/{name}/actions/permissions/selected-actions")):
+        raise Wait(f"TODO actions: GitHub still does not allow {', '.join(missing)} in {name}; check its Actions settings and any organization or enterprise policy, then run /keel:setup again")
+    print(f"DONE actions: added {', '.join(missing)} to the allowed actions of {name}{unread}")
+
+
 def caller_on(repo, ref):
     """Return the caller's text on ref, or None when it is not there."""
     try:
@@ -359,6 +444,7 @@ def main(argv=None):
     """Run every step in order and return the exit code."""
     parser = argparse.ArgumentParser(prog="setup.py", description="Turn on the Keel pull request check.")
     parser.add_argument("--merge", action="store_true", help="the user confirmed: merge the caller pull request")
+    parser.add_argument("--allow-actions", action="store_true", help="the user confirmed: add Keel to the repository's allowed actions")
     parser.add_argument("--root", default=".", help="the project's checkout (default: .)")
     args = parser.parse_args(argv)
     global ROOT
@@ -367,6 +453,7 @@ def main(argv=None):
         sha = keel_sha(root)
         repo = check_repo(target_repo(root))
         ensure_policy(repo)
+        ensure_actions(repo, sha, args.allow_actions)
         ensure_caller(root, repo, sha, args.merge)
         ensure_check(repo)
     except Wait as wait:

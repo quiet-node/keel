@@ -53,9 +53,10 @@ def ok(value):
     return (0, json.dumps(value), "")
 
 
-def repo(visibility="public", fork=False, admin=True):
+def repo(visibility="public", fork=False, admin=True, owner_type="User"):
     """Return the repository JSON as gh api repos/<owner>/<name> prints it."""
-    return {"full_name": REPO, "visibility": visibility, "fork": fork, "default_branch": "main", "permissions": {"admin": admin}}
+    owner = {"login": "acme", "type": owner_type}
+    return {"full_name": REPO, "owner": owner, "visibility": visibility, "fork": fork, "default_branch": "main", "permissions": {"admin": admin}}
 
 
 def contents(text):
@@ -67,7 +68,7 @@ def key_of(args):
     """Return the route key of one gh argv: (method, path) for gh api, ("pr", verb) for gh pr."""
     if args[0] == "api":
         method = args[args.index("--method") + 1] if "--method" in args else "GET"
-        path = next(arg for arg in args[1:] if arg.startswith("repos/"))
+        path = next(arg for arg in args[1:] if arg.startswith(("repos/", "orgs/")))
         return (method, path)
     return (args[0], args[1])
 
@@ -113,12 +114,35 @@ def runs(count):
     return {"total_count": count, "workflow_runs": [{"id": 9, "path": ".github/workflows/keel-pr-check.yml", "event": "pull_request_target", "conclusion": "success"}] * min(count, 1)}
 
 
+KEEL = "quiet-node/keel/.github/workflows/pr-check.yml@*"
+KEEL_REF = KEEL.replace("@*", f"@{SHA}")
+NESTED = ["actions/checkout@*", "actions/setup-python@*"]
+PERMISSIONS = f"repos/{REPO}/actions/permissions"
+SELECTED = f"{PERMISSIONS}/selected-actions"
+ORG_PERMISSIONS = "orgs/acme/actions/permissions"
+ORG_SELECTED = f"{ORG_PERMISSIONS}/selected-actions"
+
+
+def permissions(allowed, enabled=True):
+    """Return GET actions/permissions as GitHub prints it for a repository."""
+    found = {"enabled": enabled, "sha_pinning_required": False}
+    if enabled:
+        found |= {"allowed_actions": allowed, "selected_actions_url": f"https://api.github.com/{SELECTED}"}
+    return found
+
+
+def selected(patterns, github_owned=True):
+    """Return GET actions/permissions/selected-actions as GitHub prints it."""
+    return {"github_owned_allowed": github_owned, "verified_allowed": False, "patterns_allowed": list(patterns)}
+
+
 def base_routes(visibility="public", policies=(), caller_on_main=True, rules=(), passed=True):
     """Return routes for a repository in the given state; policies are stored policies, passed says whether the check has passed once."""
     routes = {
         ("GET", f"repos/{REPO}"): ok(repo(visibility)),
         ("GET", f"repos/{REPO}/actions/policies?per_page=100"): ok({"total_count": len(policies), "policies": [summary(stored) for stored in policies]}),
         ("POST", f"repos/{REPO}/actions/policies"): ok({"id": 1}),
+        ("GET", f"repos/{REPO}/actions/permissions"): ok(permissions("all")),
         ("GET", CALLER_PATH): ok(contents(EXPECTED_CALLER)) if caller_on_main else NOT_FOUND,
         ("GET", f"repos/{REPO}/rules/branches/main?per_page=100"): ok(list(rules)),
         ("GET", f"repos/{REPO}/rulesets?per_page=100&includes_parents=false"): ok([]),
@@ -375,6 +399,220 @@ class PolicyTest(SetupCase):
         self.assertIn("HTTP 403", out)
         self.assertNotIn(("GET", CALLER_PATH), fake.keys())
         self.assertNotIn(("POST", f"repos/{REPO}/rulesets"), fake.keys())
+
+
+class ActionsTest(SetupCase):
+    def routes(self, patterns=(), github_owned=True, owner_type="User"):
+        """Return routes for a repository whose allow-list holds patterns; the check is already required."""
+        routes = base_routes("private", rules=[required(PINNED), threads()])
+        routes[("GET", f"repos/{REPO}")] = ok(repo("private", owner_type=owner_type))
+        routes[("GET", PERMISSIONS)] = ok(permissions("selected"))
+        routes[("GET", SELECTED)] = ok(selected(patterns, github_owned))
+        routes[("PUT", SELECTED)] = (0, "", "")
+        return routes
+
+    def after_put(self, routes, before, after):
+        """Answer GET selected-actions with before until a PUT is sent, then with after."""
+        sent = []
+        routes[("PUT", SELECTED)] = lambda args: sent.append(args) or (0, "", "")
+        routes[("GET", SELECTED)] = lambda args: ok(after if sent else before)
+
+    def assert_unchanged(self, fake):
+        self.assertNotIn(("PUT", SELECTED), fake.keys())
+        self.assertNotIn(("PUT", PERMISSIONS), fake.keys())
+
+    def test_all_actions_allowed_passes(self):
+        code, out, _, fake = self.run_setup(base_routes("private", rules=[required(PINNED), threads()]))
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS actions: all actions and reusable workflows allowed", out)
+        self.assertNotIn(("GET", SELECTED), fake.keys())
+        self.assert_unchanged(fake)
+
+    def test_selected_with_keel_passes(self):
+        cases = {
+            "wildcard refs": ([KEEL, *NESTED], False),
+            "the pinned commit": ([KEEL.replace("@*", f"@{SHA}"), *NESTED], False),
+            "the owner": (["quiet-node/*"], True),
+            "another case": (["Quiet-Node/Keel/.github/workflows/pr-check.yml@*"], True),
+        }
+        for name, (patterns, github_owned) in cases.items():
+            with self.subTest(name):
+                code, out, _, fake = self.run_setup(self.routes(patterns, github_owned))
+                self.assertEqual(code, 0, out)
+                self.assertIn("PASS actions: Keel's reusable workflow and the actions it uses are allowed", out)
+                self.assert_unchanged(fake)
+
+    def test_selected_without_keel_asks_for_the_exact_pattern(self):
+        for patterns in ([], ["docker/*"], ["quiet-node/keel@*"], ["quiet-node/keel/.github/workflows/pr-check.yml@v0.1.0"]):
+            with self.subTest(patterns=patterns):
+                code, out, _, fake = self.run_setup(self.routes(patterns))
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out.strip().splitlines()[-1], f"ASK actions: add {KEEL} to the allowed actions of {REPO}")
+                self.assert_unchanged(fake)
+                self.assertNotIn(("GET", CALLER_PATH), fake.keys())
+
+    def test_asks_for_the_actions_keel_uses_when_github_actions_are_not_allowed(self):
+        code, out, _, _ = self.run_setup(self.routes([KEEL], github_owned=False))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip().splitlines()[-1], f"ASK actions: add {', '.join(NESTED)} to the allowed actions of {REPO}")
+
+    def test_yes_adds_the_pattern_and_keeps_every_existing_one(self):
+        routes = self.routes()
+        before = selected(["docker/*", "!docker/bad@*"])
+        after = selected(["docker/*", "!docker/bad@*", KEEL])
+        self.after_put(routes, before, after)
+        code, out, _, fake = self.run_setup(routes, "--allow-actions")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.payload(("PUT", SELECTED)), after)
+        self.assertIn(f"DONE actions: added {KEEL} to the allowed actions of {REPO}", out)
+        self.assertIn("PASS caller: on main", out)
+        self.assertNotIn(("PUT", PERMISSIONS), fake.keys())
+
+    def test_a_block_pattern_is_never_overridden(self):
+        code, out, _, fake = self.run_setup(self.routes(["quiet-node/*", "!quiet-node/keel/*"]), "--allow-actions")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip().splitlines()[-1], f"TODO actions: !quiet-node/keel/* in the allowed actions of {REPO} blocks Keel; remove it by hand, then run /keel:setup again")
+        self.assert_unchanged(fake)
+
+    def test_a_block_pattern_on_an_action_keel_uses_is_never_overridden(self):
+        code, out, _, fake = self.run_setup(self.routes([KEEL, "!actions/checkout@*"]), "--allow-actions")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip().splitlines()[-1], f"TODO actions: !actions/checkout@* in the allowed actions of {REPO} blocks Keel; remove it by hand, then run /keel:setup again")
+        self.assert_unchanged(fake)
+
+    def test_local_only_and_disabled_actions_are_left_to_the_owner(self):
+        cases = {
+            "local_only": (permissions("local_only"), f"TODO actions: {REPO} allows only its own actions; allow {KEEL}, {', '.join(NESTED)} under Settings, Actions, then run /keel:setup again"),
+            "disabled": (permissions(None, enabled=False), f"TODO actions: GitHub Actions is off in {REPO}; turn it on, then run /keel:setup again"),
+        }
+        for name, (answer, line) in cases.items():
+            with self.subTest(name):
+                routes = self.routes()
+                routes[("GET", PERMISSIONS)] = ok(answer)
+                code, out, _, fake = self.run_setup(routes, "--allow-actions")
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out.strip().splitlines()[-1], line)
+                self.assert_unchanged(fake)
+
+    def test_a_limit_set_by_the_organization_needs_an_organization_admin(self):
+        org_answers = {
+            "selected without Keel": (permissions("selected"), selected(["docker/*"]), KEEL),
+            "local_only": (permissions("local_only"), None, ", ".join([KEEL, *NESTED])),
+        }
+        for name, (org, org_selected, missing) in org_answers.items():
+            with self.subTest(name):
+                routes = self.routes([KEEL, *NESTED], owner_type="Organization")
+                routes[("GET", ORG_PERMISSIONS)] = ok(org)
+                if org_selected is not None:
+                    routes[("GET", ORG_SELECTED)] = ok(org_selected)
+                code, out, _, fake = self.run_setup(routes, "--allow-actions")
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out.strip().splitlines()[-1], f"TODO actions: the organization acme does not allow {missing}; an organization admin must allow it, then run /keel:setup again")
+                self.assert_unchanged(fake)
+                self.assertFalse([key for key in fake.keys() if key[1].startswith("orgs/") and key[0] != "GET"])
+
+    def test_an_organization_that_allows_keel_leaves_the_repository_list_in_charge(self):
+        for org, org_selected in ((permissions("all"), None), (permissions("selected"), selected(["quiet-node/*"]))):
+            with self.subTest(org=org["allowed_actions"]):
+                routes = self.routes(owner_type="Organization")
+                routes[("GET", ORG_PERMISSIONS)] = ok(org)
+                if org_selected is not None:
+                    routes[("GET", ORG_SELECTED)] = ok(org_selected)
+                code, out, _, _ = self.run_setup(routes)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out.strip().splitlines()[-1], f"ASK actions: add {KEEL} to the allowed actions of {REPO}")
+
+    def test_an_unreadable_organization_falls_back_to_checking_after_the_change(self):
+        for status in ("403", "404"):
+            with self.subTest(status=status):
+                routes = self.routes(owner_type="Organization")
+                routes[("GET", ORG_PERMISSIONS)] = (1, "", f"gh: Must have admin rights (HTTP {status})\n")
+                self.after_put(routes, selected([]), selected([]))
+                code, out, _, fake = self.run_setup(routes, "--allow-actions")
+                self.assertEqual(code, 1, out)
+                self.assertIn(("PUT", SELECTED), fake.keys())
+                self.assertEqual(out.strip().splitlines()[-1], f"TODO actions: GitHub still does not allow {KEEL} in {REPO}; check its Actions settings and any organization or enterprise policy, then run /keel:setup again")
+
+    def test_an_organization_with_actions_off_needs_an_organization_admin(self):
+        routes = self.routes([KEEL, *NESTED], owner_type="Organization")
+        routes[("GET", ORG_PERMISSIONS)] = ok({"enabled_repositories": "none"})
+        code, out, _, fake = self.run_setup(routes, "--allow-actions")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip().splitlines()[-1], "TODO actions: GitHub Actions is off for the repositories of the organization acme; an organization admin must turn it on, then run /keel:setup again")
+        self.assert_unchanged(fake)
+
+    def test_an_unreadable_organization_is_named_in_the_done_line(self):
+        routes = self.routes(owner_type="Organization")
+        routes[("GET", ORG_PERMISSIONS)] = (1, "", "gh: Must have admin rights to Organization. (HTTP 403)\n")
+        self.after_put(routes, selected([]), selected([KEEL]))
+        code, out, _, _ = self.run_setup(routes, "--allow-actions")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"DONE actions: added {KEEL} to the allowed actions of {REPO}; the limits of the organization acme were not read, which needs an organization admin", out)
+
+    def test_an_unreadable_organization_is_named_in_the_all_actions_pass(self):
+        routes = self.routes(owner_type="Organization")
+        routes[("GET", ORG_PERMISSIONS)] = (1, "", "gh: Must have admin rights to Organization. (HTTP 403)\n")
+        routes[("GET", PERMISSIONS)] = ok(permissions("all"))
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS actions: all actions and reusable workflows allowed; the limits of the organization acme were not read, which needs an organization admin", out)
+        self.assert_unchanged(fake)
+
+    def test_the_owner_s_own_and_github_owned_actions_need_no_pattern(self):
+        self.assertTrue(setup.allows({}, "Quiet-Node", KEEL_REF))
+        self.assertFalse(setup.allows({}, "acme", KEEL_REF))
+        for owner in ("actions", "github"):
+            with self.subTest(owner=owner):
+                self.assertTrue(setup.allows({"github_owned_allowed": True}, "acme", f"{owner}/tool@{SHA}"))
+                self.assertFalse(setup.allows({"github_owned_allowed": False}, "acme", f"{owner}/tool@{SHA}"))
+        self.assertFalse(setup.allows({"github_owned_allowed": True}, "acme", f"octo/tool@{SHA}"))
+
+    def test_an_unreadable_organization_is_named_in_the_pass(self):
+        routes = self.routes([KEEL], owner_type="Organization")
+        routes[("GET", ORG_PERMISSIONS)] = (1, "", "gh: Must have admin rights to Organization. (HTTP 403)\n")
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS actions: Keel's reusable workflow and the actions it uses are allowed; the limits of the organization acme were not read, which needs an organization admin", out)
+        self.assert_unchanged(fake)
+
+    def test_a_refused_change_is_a_failure_that_shows_why(self):
+        routes = self.routes(owner_type="Organization")
+        routes[("GET", ORG_PERMISSIONS)] = (1, "", "gh: Not Found (HTTP 404)\n")
+        routes[("PUT", SELECTED)] = (1, "", "gh: Conflict (HTTP 409)\n")
+        code, out, _, fake = self.run_setup(routes, "--allow-actions")
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.strip().splitlines()[-1], "FAIL actions: gh: Conflict (HTTP 409)")
+        self.assertNotIn(("GET", CALLER_PATH), fake.keys())
+
+    def test_a_public_repository_is_checked_after_its_policy(self):
+        routes = base_routes()
+        routes[("GET", PERMISSIONS)] = ok(permissions("selected"))
+        routes[("GET", SELECTED)] = ok(selected([]))
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip().splitlines()[-2:], ["DONE policy: allowed pull_request_target for .github/workflows/keel-pr-check.yml only", f"ASK actions: add {KEEL} to the allowed actions of {REPO}"])
+        self.assertNotIn(("PUT", SELECTED), fake.keys())
+
+    def test_other_errors_are_failures(self):
+        cases = {
+            "organization read": ((("GET", ORG_PERMISSIONS), (1, "", "gh: Server Error (HTTP 500)\n")), "FAIL actions: gh: Server Error (HTTP 500)"),
+            "repository read": ((("GET", PERMISSIONS), (1, "", "gh: Server Error (HTTP 500)\n")), "FAIL actions: gh: Server Error (HTTP 500)"),
+            "missing allowed_actions": ((("GET", PERMISSIONS), ok({"enabled": True})), "FAIL actions: gh answered without the expected fields (KeyError: 'allowed_actions')"),
+        }
+        for name, ((key, answer), line) in cases.items():
+            with self.subTest(name):
+                routes = self.routes(owner_type="Organization")
+                routes[("GET", ORG_PERMISSIONS)] = ok(permissions("all"))
+                routes[key] = answer
+                code, out, _, fake = self.run_setup(routes, "--allow-actions")
+                self.assertEqual(code, 2, out)
+                self.assertEqual(out.strip().splitlines()[-1], line)
+                self.assert_unchanged(fake)
+
+    def test_the_readme_names_the_patterns(self):
+        for pattern in (KEEL, *NESTED, "--allow-actions"):
+            with self.subTest(pattern=pattern):
+                self.assertIn(pattern, README)
 
 
 class RequiredCheckTest(SetupCase):
@@ -745,10 +983,11 @@ class SkillTest(unittest.TestCase):
         keys = dict(line.split(": ", 1) for line in match.group(1).splitlines())
         self.assertEqual(keys["name"], "setup")
         self.assertNotIn(": ", keys["description"])
-        for needle in ("setup.py", "--merge", "ASK merge", "TODO", "every line"):
+        for needle in ("setup.py", "--merge", "ASK merge", "--allow-actions", "ASK actions", "TODO", "every line"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
         self.assertLess(text.index("ASK merge"), text.index("--merge"))
+        self.assertLess(text.index("ASK actions"), text.index("--allow-actions"))
 
 
 if __name__ == "__main__":
