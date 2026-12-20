@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -312,6 +314,22 @@ class BudgetTest(NoticeCase):
         out, _, network = self.run_hook()
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], "Keel v0.3.0 is out. Run /keel:upgrade.")
         self.assertEqual([url for url, _, _ in network.asked], [f"{API}compare/{PIN}...{RELEASE}?per_page=1"])
+
+    def test_a_request_that_hangs_past_the_budget_leaves_the_session_silent_and_the_cache_unwritten(self):
+        released = threading.Event()
+        self.addCleanup(released.set)
+
+        def hang(network, request, timeout):
+            """Block as a DNS lookup that never answers does, until the test ends."""
+            released.wait(30)
+            raise urllib.error.URLError("released")
+
+        started = time.monotonic()
+        with mock.patch.object(self.hook, "BUDGET", 0.05), mock.patch.object(Network, "__call__", hang):
+            out, err, _ = self.run_hook()
+        self.assertEqual((out, err), ("", ""))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertFalse(self.data.exists())
 
 
 class ScriptTest(unittest.TestCase):
