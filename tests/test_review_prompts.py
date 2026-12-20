@@ -12,7 +12,7 @@ PROMPTS = Path(__file__).resolve().parents[1] / "skills" / "review"
 SEATS = ("correctness", "security", "tests", "rules-weakening")
 
 # The fields review.py fills in a reviewer prompt, and the verifier's extra ones.
-FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round", "answer_file"}
+FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round", "answer_file", "scratch"}
 VERIFIER_FIELDS = (FIELDS - {"seat"}) | {"claims_file"}
 
 REMOVED = {"records", "invariants", "single_source_rules", "breaker_invariants", "lens_text", "mutation_survivors", "claims"}
@@ -88,6 +88,9 @@ class PromptTest(unittest.TestCase):
                        "list every part the checked input can hold"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_correctness_makes_its_candidate_file_in_the_scratch_root(self):
+        self.assertIn("Make a scratch file with `mktemp -p {scratch}`", read("correctness"))
 
     def test_correctness_reads_the_project_rules_at_the_base(self):
         text = read("correctness")

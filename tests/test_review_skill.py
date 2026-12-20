@@ -177,15 +177,20 @@ class SkillTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, stopped)
 
-    def test_every_agent_prompt_makes_scratch_folders_with_mktemp_and_never_deletes(self):
-        rule = "Make every scratch folder with `mktemp -d`, a new one each time, and never delete a scratch folder or file"
+    def test_every_agent_prompt_keeps_scratch_inside_the_round_root(self):
+        rules = ("Start every shell command with `cd {dir} && export TMPDIR={scratch} && `.",
+                 "Make every scratch folder inside `{scratch}` with `mktemp -d -p {scratch}`, a new one each time",
+                 "delete that copy at once with `rm -rf <its folder>`, and delete nothing else: "
+                 "Keel removes `{scratch}` when the round ends.")
         shared = review.prompt_text("shared-rules")
         prompts = {seat: review.prompt_text(seat) + shared for seat in (*review.REVIEWERS, review.RULES_SEAT)}
         prompts["verifier"] = review.prompt_text("verifier")
         for seat, text in prompts.items():
             with self.subTest(seat=seat):
-                self.assertIn(rule, text)
-                self.assertNotRegex(text, r"\brm\b")
+                for rule in rules:
+                    self.assertIn(rule, text)
+                self.assertEqual(len(re.findall(r"\brm\b", text)), 1)
+                self.assertNotIn("never delete a scratch folder", text)
 
     def test_writing_rules(self):
         fields, text = split(SKILL)
