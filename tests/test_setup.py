@@ -1102,6 +1102,18 @@ class AdoptionDraftTest(AdoptionCase):
         tip = run("-c", "user.name=a", "-c", "user.email=a@b", "commit-tree", tree.decode(), "-m", "x").decode()
         self.assertEqual(setup.rules_globs(self.root, tip), [".claude/**", ".github/**", "**/CLAUDE.md"])
 
+    def test_default_settings_that_are_not_utf8_are_refused_naming_git(self):
+        self.make_adoption_repos()
+        (self.root / ".claude" / "settings.json").write_bytes(b'{"a": "\xff"}\n')
+        self.git("add", ".claude/settings.json")
+        self.git("commit", "-q", "-m", "chore: bytes")
+        self.git("push", "-q", "origin", "main")
+        self.write_settings(SHA)
+        code, out, _, _ = self.run_setup(self.routes())
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("DRAFT", out)
+        self.assertEqual(out.strip().splitlines()[-1], "FAIL config: git show printed text that is not UTF-8")
+
     def test_default_settings_whose_keel_source_is_another_repository_are_refused(self):
         self.make_adoption_repos(base_settings='{"extraKnownMarketplaces": {"keel": {"source": {"source": "directory", "path": "/src/keel"}}}}\n')
         code, out, _, _ = self.run_setup(self.routes())
