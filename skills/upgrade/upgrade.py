@@ -443,7 +443,7 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
         "Review it as a rules change: it changes the checks that judge every other pull request.\n"
     )
     try:
-        commit_files(root, tip, branch, title, files, "upgrade")
+        commit_files(root, tip, branch, title, files, "upgrade", "/keel:upgrade")
         url = create_pull_request(repo, branch, title, body, "upgrade")
     except Stop as stop:
         close_ticket(repo, ticket, number, stop)
@@ -531,7 +531,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = setup.ROOT = Path(args.root)
     try:
-        repo = check_repo(target_repo(root), admin=False)
+        repo = check_repo(target_repo(root), admin=False, command="/keel:upgrade")
         pins = read_pins(repo)
         tag, release = newest_release()
         installed = installed_commit(root, release, pins)
