@@ -289,13 +289,23 @@ class PlanRounds(ReviewCase):
         plan = self.plan(pull_request(self.head, [*comments, marker(1, third)]))
         self.assertEqual((plan["round"], plan["since"]), (2, third))
 
-    def test_stopped_refuses_next_round(self):
-        comments = [marker(number, self.base) for number in (1, 2, 3)] + [marker(4, self.base, "stopped")]
-        self.assertIn("stopped", self.assertStops(2, self.plan, pull_request(self.head, comments)))
+    def rounds(self, results):
+        """Return one owner review per result, rounds 1 up, each on the base commit, in time order."""
+        return [review_of(number, self.base, result, id_=number, time=f"2026-12-19T10:{number:02d}:00Z")
+                for number, result in enumerate(results, 1)]
 
-    def test_round_after_4_stops(self):
-        comments = [marker(number, self.base) for number in (1, 2, 3, 4)]
-        self.assertStops(2, self.plan, pull_request(self.head, comments))
+    def test_round_5_runs_on_its_own_on_the_fixes(self):
+        plan = self.plan(reviews=self.rounds(["not_clean"] * 4))
+        self.assertEqual((plan["round"], plan["scope"], plan["since"]), (5, "since", self.base))
+
+    def test_a_stopped_round_lets_the_next_round_run(self):
+        plan = self.plan(reviews=self.rounds(["not_clean"] * 4 + ["stopped"]))
+        self.assertEqual((plan["round"], plan["scope"], plan["since"]), (6, "since", self.base))
+
+    def test_rounds_have_no_upper_limit(self):
+        comments = ([marker(number, self.base) for number in range(1, 5)]
+                    + [marker(number, self.base, "stopped") for number in range(5, 12)])
+        self.assertEqual(self.plan(pull_request(self.head, comments))["round"], 12)
 
 
 class PlanReviews(ReviewCase):
@@ -791,7 +801,7 @@ class Finish(unittest.TestCase):
     def head_lines(self, number, result, title):
         """Return the marker and the title of a summary, with the blank line after them."""
         return (f"<!-- keel-review round={number} head={self.head} base={'d' * 40} result={result} -->\n"
-                f"## Keel review - round {number} of 4: {title}\n\n")
+                f"## Keel review - round {number}: {title}\n\n")
 
     def test_finish_needs_every_id_once(self):
         for verdicts in ([], [refuted("R1-C1"), refuted("R1-C1")], [refuted("R1-C1"), refuted("R1-C9")]):
@@ -828,8 +838,8 @@ class Finish(unittest.TestCase):
         self.assertIn("reason", str(self.assertStops(1)))
 
     def test_the_summary_heading_is_the_one_ticket_43_sets(self):
-        for verdicts, heading in (([refuted("R1-C1")], "## Keel review - round 1 of 4: \u2705 passed"),
-                                  ([proven("R1-C1")], "## Keel review - round 1 of 4: \u274c failed")):
+        for verdicts, heading in (([refuted("R1-C1")], "## Keel review - round 1: \u2705 passed"),
+                                  ([proven("R1-C1")], "## Keel review - round 1: \u274c failed")):
             with self.subTest(heading=heading):
                 self.write(verdicts=verdicts)
                 self.assertEqual(self.body().split("\n")[1], heading)
@@ -852,13 +862,19 @@ class Finish(unittest.TestCase):
         self.assertEqual((posted_review["comments"], posted_review["body"]),
                          ([], self.head_lines(1, "clean", PASSED) + f"Commit reviewed: {self.head}\n"))
 
-    def test_round_4_not_clean_is_stopped(self):
+    def test_round_4_not_clean_is_not_clean(self):
         self.write(number=4, claims=("R4-C1",), verdicts=[proven("R4-C1")])
-        self.assertEqual(self.finish()[0]["result"], "stopped")
+        self.assertEqual(self.finish()[0]["result"], "not_clean")
+
+    def test_round_5_and_later_not_clean_is_stopped(self):
+        for number in (5, 6, 12):
+            with self.subTest(number=number):
+                self.write(number=number, claims=(f"R{number}-C1",), verdicts=[proven(f"R{number}-C1")])
+                self.assertEqual(self.finish()[0]["result"], "stopped")
 
     def test_a_stopped_round_is_failed(self):
-        self.write(number=4, claims=("R4-C1",), verdicts=[proven("R4-C1")])
-        self.assertIn(f"\n## Keel review - round 4 of 4: {FAILED}\n", self.body())
+        self.write(number=6, claims=("R6-C1",), verdicts=[proven("R6-C1")])
+        self.assertIn(f"\n## Keel review - round 6: {FAILED}\n", self.body())
 
     def test_head_moved_stops(self):
         self.write(head="c" * 40, verdicts=[refuted("R1-C1")])
@@ -1103,7 +1119,7 @@ class Finish(unittest.TestCase):
                    verdicts=[proven("R1-C1", owned=False)])
         shown, posted_review, _ = self.finish()
         self.assertEqual(shown, {"result": "not_clean", "pre_existing": []})
-        self.assertEqual(posted_review["body"].split("\n")[1], f"## Keel review - round 2 of 4: {FAILED}")
+        self.assertEqual(posted_review["body"].split("\n")[1], f"## Keel review - round 2: {FAILED}")
 
     def test_a_thread_gone_since_plan_gets_no_reply_and_stays_open(self):
         self.write(number=2, prior=[prior("R1-C1", thread_id="PRRT_a", comment="9001")], claims=(),
