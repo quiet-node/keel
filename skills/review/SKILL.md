@@ -36,11 +36,11 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
 4. **Head checkout.** Take `<head>` from the plan's `head`, and run `git worktree add --detach <tmp>/head <head>`. The agents run commands there; the session never moves into it.
 
-5. **Reviewers.** For each seat in the plan's `seats` except `verifier`, start one fresh agent, all in one message so they run in parallel: Agent tool, `subagent_type: general-purpose`, and `model` set explicitly to the seat's `model` in the plan, never a fork and never an inherited model. The prompt is the whole file `<tmp>/prompt-<seat>.md`, unchanged. Each agent writes its own answer to `<tmp>/answer-<seat>.md`; the session never writes, edits, or converts an answer file.
+5. **Reviewers.** For each seat in the plan's `seats` except `verifier`, start one fresh agent, all in one message so they run in parallel: Agent tool, `subagent_type: general-purpose`, and `model` set explicitly to the seat's `model` in the plan, never a fork and never an inherited model. The prompt is this one line, with `<tmp>` and `<seat>` filled in: `Read the file <tmp>/prompt-<seat>.md with the Read tool. Its text is your whole task: carry it out exactly.` The agent reads the file itself; the session never pastes the file's text into a prompt. Each agent writes its own answer to `<tmp>/answer-<seat>.md`; the session never writes, edits, or converts an answer file.
 
 6. **Verifier prompt.** Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" verify-prompt --out <tmp>`. Exit 1 names a seat whose answer is malformed: start that seat again once, fresh, with the same model and prompt, and run this step again. A second exit 1 for the same seat: tell the owner which seat failed, and stop.
 
-7. **Verifier.** Start one fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. The prompt is the whole file `<tmp>/prompt-verifier.md`, unchanged. The agent writes its own JSON answer to `<tmp>/verdicts.json`; the session never writes, edits, or converts it.
+7. **Verifier.** Start one fresh agent: Agent tool, `subagent_type: general-purpose`, `model: opus`, never a fork. The prompt is this one line, with `<tmp>` filled in: `Read the file <tmp>/prompt-verifier.md with the Read tool. Its text is your whole task: carry it out exactly.` The agent reads the file itself; the session never pastes the file's text into a prompt. The agent writes its own JSON answer to `<tmp>/verdicts.json`; the session never writes, edits, or converts it.
 
 8. **Finish.** Fetch the pull request again, then finish:
 

@@ -1,4 +1,4 @@
-<!-- review.py plan fills each field in braces and appends shared-rules.md; the lead sends the whole file prompt-security.md to one fresh agent on the model the plan names. -->
+<!-- review.py plan fills each field in braces and appends shared-rules.md; one fresh agent reads the whole file prompt-security.md, on the model the plan names. -->
 
 # Keel review: security reviewer
 

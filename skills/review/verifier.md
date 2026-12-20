@@ -1,4 +1,4 @@
-<!-- review.py verify-prompt fills each field in braces; the lead sends the whole file prompt-verifier.md to one fresh agent on opus. -->
+<!-- review.py verify-prompt fills each field in braces; one fresh agent reads the whole file prompt-verifier.md, on opus. -->
 
 # Keel review: verifier
 
