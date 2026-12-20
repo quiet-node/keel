@@ -176,6 +176,8 @@ def git(root, *args, step="caller", errors="strict"):
         done = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors=errors, check=False)
     except OSError as error:
         raise Stop(f"FAIL {step}: cannot run git: {error.strerror}") from None
+    except UnicodeDecodeError:
+        raise Stop(f"FAIL {step}: git {args[0]} printed text that is not UTF-8") from None
     if done.returncode != 0:
         raise Stop(f"FAIL {step}: git {args[0]} failed: {done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.returncode}")
     return done.stdout
