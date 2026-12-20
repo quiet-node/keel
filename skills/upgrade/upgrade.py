@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Move the project whose checkout is --root to the newest Keel release.
 
-    upgrade.py [--yes] [--root DIR]
+    upgrade.py [--yes CODE] [--root DIR]
 
 Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`; before the
 owner's yes, the upgrade adds `DIFF upgrade: <path>` lines, each followed by the unified diff of
@@ -25,7 +25,10 @@ that file with every line indented four spaces:
    nothing. Else, when both pins are equal and ahead of the installed Keel, the sync: with --yes
    it installs exactly the pinned commit through claude plugin and leaves the checkout unchanged.
 
-Nothing is written before every read passes, and nothing moves to an older commit or off Keel's
+Each ASK line ends with an approval code, a hash of what it shows: for the upgrade the tag, the
+release, and each shown file's path and new text; for the sync the pin. --yes takes that code,
+and a yes run recomputes everything and refuses when its code differs, so the yes acts only on
+what the owner saw. Nothing is written before every read passes, and nothing moves to an older commit or off Keel's
 main. Exit 0 when everything is up to date, 1 when a step waits for the user (ASK or TODO), 2
 when a step is refused or fails. Every command runs with a timeout and no shell. Python 3.13 or
 later, standard library only.
@@ -391,8 +394,16 @@ def close_ticket(repo, ticket, number, stop):
         raise Stop(f"{stop}; close {ticket} by hand") from None
 
 
+def approval_code(*shown):
+    """Return the approval code of what an ASK line shows: the first 16 hex of the sha256 of shown as JSON.
+
+    JSON quotes each field, so no text can shift into the next one and give the same code.
+    """
+    return hashlib.sha256(json.dumps(shown).encode("utf-8")).hexdigest()[:16]
+
+
 def upgrade(root, repo, pins, installed, tag, release, yes):
-    """Show, then on the owner's yes open, the pull request that moves both pins to the release.
+    """Show, then on the owner's yes, the approval code yes, open the pull request that moves both pins to the release.
 
     It sets the settings pin, keeping every other key, replaces the whole caller with the
     release's, and rewrites keel.toml when the release's migration changes it. The pull request
@@ -416,10 +427,13 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
     if any(rules) and not all(rules):
         raise Stop(f"FAIL pins: add {SETTINGS} and {CALLER} to paths.rules first; the required check refuses a pull request that changes a rules path beside other files")
     old = " and ".join(dict.fromkeys((pins.settings, pins.caller)))
-    if not yes:
+    code = approval_code("upgrade", tag, release, list(files.items()))
+    if yes is None:
         for path, text in files.items():
             print_diff(path, base[path], text)
-        raise Wait(f"ASK upgrade: move Keel from {old} to {tag} ({release})")
+        raise Wait(f"ASK upgrade: move Keel from {old} to {tag} ({release}), approval code {code}")
+    if yes != code:
+        raise Stop("FAIL upgrade: what /keel:upgrade would open changed since you said yes; run /keel:upgrade again")
     login = gh_json("upgrade", "api", "user")["login"]
     if login.casefold() not in {owner.casefold() for owner in owners}:
         raise Stop(f"FAIL upgrade: {login} is not in project.owners of {KEEL_TOML}, so the ticket would not count")
@@ -467,14 +481,17 @@ def claude(root, *args):
 
 
 def sync(root, pin, yes):
-    """Install Keel at the full hash pin on this machine once the owner says yes, leaving the checkout as it was.
+    """Install Keel at the full hash pin on this machine once the owner says yes, the approval code yes, leaving the checkout as it was.
 
     marketplace add rewrites the checkout's settings.json, reordering its keys, so when the file
     then holds the same JSON as HEAD's, git restores HEAD's copy, line ends included. Any other
     change stays, and the index is never touched.
     """
-    if not yes:
-        raise Wait(f"ASK sync: install Keel {pin} on this machine")
+    code = approval_code("sync", pin)
+    if yes is None:
+        raise Wait(f"ASK sync: install Keel {pin} on this machine, approval code {code}")
+    if yes != code:
+        raise Stop("FAIL sync: what /keel:upgrade would install changed since you said yes; run /keel:upgrade again")
     head = file_at(root, "HEAD", SETTINGS, "sync")
     claude(root, "plugin", "marketplace", "add", f"{KEEL}#{pin}", "--scope", "project")
     claude(root, "plugin", "update", "keel@keel", "--scope", "project")
@@ -522,7 +539,7 @@ def decide(root, repo, pins, installed, tag, release, yes):
 def main(argv=None):
     """Run every step in order and return the exit code."""
     parser = argparse.ArgumentParser(prog="upgrade.py", description="Move the project to the newest Keel release.")
-    parser.add_argument("--yes", action="store_true", help="the owner said yes to what the last run asked")
+    parser.add_argument("--yes", metavar="CODE", help="the approval code of the ASK line the owner said yes to")
     parser.add_argument("--root", default=".", help="the project's checkout (default: .)")
     args = parser.parse_args(argv)
     root = setup.ROOT = Path(args.root)

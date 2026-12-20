@@ -13,12 +13,13 @@ The script first proves which Keel commit is installed: only a commit whose tree
 
 1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/upgrade/upgrade.py"` from the root of the checkout.
 2. Show every line of the output, unchanged.
-3. If the last line is `ASK upgrade: move Keel from <old> to <tag> (<commit>)`, a newer release exists than the pins. Show the `DIFF` of each file and ask the user once whether to open one chore ticket and one pull request with those changes, saying the pull request is a rules change and installs nothing. On a clear yes, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/upgrade/upgrade.py" --yes` and show every line again. On anything else, stop.
-4. If the last line is `ASK sync: install Keel <commit> on this machine`, the pins on the default branch are newer than the installed Keel. Ask the user once whether to install that commit on this machine. On a clear yes, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/upgrade/upgrade.py" --yes` and show every line again. On anything else, stop.
+3. If the last line is `ASK upgrade: move Keel from <old> to <tag> (<commit>), approval code <code>`, a newer release exists than the pins. Show the `DIFF` of each file and ask the user once whether to open one chore ticket and one pull request with those changes, saying the pull request is a rules change and installs nothing. On a clear yes, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/upgrade/upgrade.py" --yes <code>`, with `<code>` copied exactly from the end of that `ASK` line, and show every line again. On anything else, stop.
+4. If the last line is `ASK sync: install Keel <commit> on this machine, approval code <code>`, the pins on the default branch are newer than the installed Keel. Ask the user once whether to install that commit on this machine. On a clear yes, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/upgrade/upgrade.py" --yes <code>`, with `<code>` copied exactly from the end of that `ASK` line, and show every line again. On anything else, stop.
 5. If the last line starts with `TODO`, tell the user what it asks: to merge the upgrade pull request and then run `/keel:upgrade` again, or to type `/reload-plugins` so this session loads the Keel just installed. Never type `/reload-plugins` for the user: Claude Code runs it only when the user types it.
 6. Exit 2 means a step was refused or failed, including when `gh`, `git`, or `claude` cannot run or `gh` answers in an unexpected form: show the `FAIL` line and stop.
 
 ## Never
 
-- Never run `--yes` without the user's yes to the last `ASK` line in this conversation.
+- Never run `--yes` without the user's yes to the last `ASK` line in this conversation, and never with a code other than the one that line ends with.
+- Never run the script again on your own to get a new approval code after a `FAIL` saying what would open or install changed since the user said yes: the yes covered only what was shown, so a new code needs the user to run `/keel:upgrade` and say yes again.
 - Never move a pin, edit the caller, or run `claude plugin` by hand to make a step pass.
