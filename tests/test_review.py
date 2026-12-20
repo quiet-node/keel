@@ -1094,6 +1094,20 @@ class Finish(unittest.TestCase):
                 self.assertEqual(replies[0][1]["body"],
                                  f"\u274c Still open: {cure}.\n\n**Proof:** `python3 t.py` fails at head.")
 
+    def test_only_the_verifiers_whole_test_first_text_adds_the_note(self):
+        cure = ("fixed without a failing test first: commit a test that fails without the fix, "
+                "then the fix, as two commits")
+        for text, noted in (("  fixed without a failing test first.  ", True),
+                            (f"A tag with a comma splits in two. ({cure})", False),
+                            ("The message fixed without a failing test first is misspelled.", False)):
+            with self.subTest(text=text):
+                self.write(number=2, prior=[prior("R1-C1", "Old.", "PRRT_a", "9001")], claims=(),
+                           threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a")],
+                           reviews=[review_of(1, "c" * 40, id_=101)], verdicts=[proven("R1-C1", text=text)])
+                _, posted_review, replies = self.finish()
+                self.assertEqual(cure in replies[0][1]["body"], noted)
+                self.assertEqual(cure in posted_review["body"], noted)
+
     def test_the_test_first_note_goes_once_the_defect_is_fixed(self):
         cure = ("fixed without a failing test first: commit a test that fails without the fix, "
                 "then the fix, as two commits")
