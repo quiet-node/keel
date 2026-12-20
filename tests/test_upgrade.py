@@ -26,7 +26,7 @@ import setup  # noqa: E402
 import ticket_sections  # noqa: E402
 import upgrade  # noqa: E402
 
-from tests.test_keel_config import schema_with_format, to_format_2  # noqa: E402
+from tests.test_keel_config import TO_FORMAT_2, future_schema, migrations_with  # noqa: E402
 from tests.test_setup import NOT_FOUND, REPO, FakeGh, SetupCase, contents, ok, repo  # noqa: E402
 
 KEEL = "quiet-node/keel"
@@ -424,17 +424,15 @@ class PlanTest(UpgradeCase):
         self.tree = TREES[V2]
 
     def future_format(self):
-        """Patch keel_config to a format 2 that its MIGRATIONS reach from format 1 with to_format_2."""
-        tmp, path = schema_with_format(2)
-        self.addCleanup(tmp.cleanup)
-        schema = json.loads(path.read_text(encoding="utf-8"))
-        schema["properties"]["labels"]["properties"] = {"split": {"type": "string", "minLength": 1}}
-        schema["properties"]["labels"]["required"] = ["split"]
-        path.write_text(json.dumps(schema), encoding="utf-8")
+        """Patch keel_config to a format 2 that its migrations.json reaches from format 1 with TO_FORMAT_2."""
+        schema_tmp, schema = future_schema()
+        migrations_tmp, migrations = migrations_with(TO_FORMAT_2)
+        for cleanup in (schema_tmp.cleanup, migrations_tmp.cleanup):
+            self.addCleanup(cleanup)
         for patch in (
-            mock.patch.object(upgrade.keel_config, "SCHEMA_PATH", path),
+            mock.patch.object(upgrade.keel_config, "SCHEMA_PATH", schema),
             mock.patch.object(upgrade.keel_config, "FORMAT", 2),
-            mock.patch.dict(upgrade.keel_config.MIGRATIONS, {1: to_format_2}),
+            mock.patch.object(upgrade.keel_config, "MIGRATIONS_PATH", migrations),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -510,12 +508,12 @@ class PlanTest(UpgradeCase):
 
     def test_a_migration_keeps_the_comments_and_nested_tables_of_keel_toml(self):
         self.future_format()
-        text = '# Keel settings.\nversion = 1\n\n[project]\nowners = ["acme"]  # one owner\n\n[pull_requests.size]\nlimit = 400\nproduct_paths = ["src/**"]\n\n[paths]\nrules = [".claude/**", ".github/**"]\n'
+        text = '# Keel settings.\nversion = 1\n\n[project]\nowners = ["acme"]  # one owner\n\n[labels]\nslice_plan = "needs-slices"  # the label\n\n[pull_requests.size]\nlimit = 400\nproduct_paths = ["src/**"]\n\n[paths]\nrules = [".claude/**", ".github/**"]\n'
         code, out, _ = self.run_upgrade(keel_routes(V1, V1, keel_toml=text))
         self.assertEqual(code, 1, out)
         diff = out.split("DIFF upgrade: .claude/keel.toml\n", 1)[1].splitlines()
         changed = [line for line in diff if line.startswith(("    -", "    +")) and not line.startswith(("    ---", "    +++"))]
-        self.assertEqual(changed, ["    -version = 1", "    +version = 2"], out)
+        self.assertEqual(changed, ["    -version = 1", "    +version = 2", '    -slice_plan = "needs-slices"  # the label', '    +split = "needs-slices"  # the label'], out)
 
     def test_a_migrated_keel_toml_needs_both_files_as_rules_paths(self):
         self.future_format()
