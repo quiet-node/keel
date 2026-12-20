@@ -443,12 +443,22 @@ def ticket_body(tag, release, old, files):
     )
 
 
-def close_ticket(repo, ticket, number, stop):
-    """Close the new issue as not planned after stop kept its pull request from opening; raise stop with the ticket named when the close fails."""
+def left_behind(root, repo, ticket, number, branch):
+    """Close the new issue as not planned after its pull request could not open; return what the failed upgrade leaves, in words.
+
+    That is the ticket, closed now or to close by hand, and the branch when it is on origin, to
+    delete by hand. One gh call and one git ls-remote.
+    """
     try:
         gh("upgrade", "issue", "close", str(number), "--repo", repo["full_name"], "--reason", "not planned", "--comment", "/keel:upgrade could not open the pull request")
+        left = f"closed {ticket} as not planned"
     except Stop:
-        raise Stop(f"{stop}; close {ticket} by hand") from None
+        left = f"close {ticket} by hand"
+    try:
+        pushed = bool(git(root, "ls-remote", "--heads", "origin", f"refs/heads/{branch}", step="upgrade").strip())
+    except Stop:
+        return f"{left}; delete the branch {branch} on origin if it is there"
+    return f"{left}; delete the branch {branch} on origin" if pushed else left
 
 
 def approval_code(*shown):
@@ -465,7 +475,8 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
     It sets the settings pin, keeping every other key, replaces the whole caller with the
     release's, and rewrites keel.toml when the release's format is newer. The pull request
     must pass the required check, so its files are all rules paths or none are.
-    When the branch or the pull request fails after the ticket opened, the ticket is closed as not planned.
+    When the branch or the pull request fails after the ticket opened, the ticket is closed as not
+    planned, and the FAIL line names it and any pushed branch to delete.
     """
     default = repo["default_branch"]
     keel_text = file_on(repo, KEEL_TOML, default, "upgrade")
@@ -513,8 +524,7 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
         commit_files(root, tip, branch, title, files, "upgrade", "/keel:upgrade")
         url = create_pull_request(repo, branch, title, body, "upgrade")
     except Stop as stop:
-        close_ticket(repo, ticket, number, stop)
-        raise
+        raise Stop(f"{stop}; {left_behind(root, repo, ticket, number, branch)}") from None
     print(f"DONE upgrade: opened {url} from {branch}")
     raise Wait(f"TODO merge: {url}, then run /keel:upgrade to install it")
 
@@ -587,10 +597,13 @@ def check_install(root, pin):
     The entry's version or commit field is only a claim; the files are what run. One gh call and
     one hash of the installed files.
     """
-    tree = gh_json("sync", "api", f"repos/{KEEL}/git/commits/{pin}")["tree"]["sha"]
+    try:
+        tree = gh_json("sync", "api", f"repos/{KEEL}/git/commits/{pin}")["tree"]["sha"]
+    except (KeyError, TypeError):
+        tree = None
     path = install_path(root)
-    if path is None or not path.is_dir() or plugin_tree(path, "sync") != tree:
-        raise Stop(f"FAIL sync: the installed Keel is not {pin}; run /keel:upgrade again")
+    if tree is None or path is None or not path.is_dir() or plugin_tree(path, "sync") != tree:
+        raise Stop(f"FAIL sync: the installed Keel is not {pin}")
 
 
 def sync(root, pin, yes):
@@ -599,7 +612,9 @@ def sync(root, pin, yes):
     marketplace add rewrites the checkout's settings.json, so on every exit of the two claude
     commands, success, failure, timeout, or interrupt, restore_settings gives it HEAD's copy back when no
     change of the user's is in it. When that restore fails after claude failed, the FAIL line says
-    to restore the file by hand. DONE only once the installed files hash to the pin's tree.
+    to restore the file by hand. Once marketplace add passes, a DONE line says so, and every later
+    FAIL says the marketplace is already at the pin. DONE sync only once the installed files hash
+    to the pin's tree.
     """
     code = approval_code("sync", pin)
     if yes is None:
@@ -609,9 +624,12 @@ def sync(root, pin, yes):
     head = file_at(root, "HEAD", SETTINGS, "sync")
     before = checkout_settings(root)
     pristine = head is not None and before is not None and blob_hash(before) == git(root, "rev-parse", f"HEAD:{SETTINGS}", step="sync").strip()
-    failed = None
+    left = f"Keel's marketplace is already at {pin}; run /keel:upgrade again"
+    moved, failed = False, None
     try:
         claude(root, "plugin", "marketplace", "add", f"{KEEL}#{pin}", "--scope", "project")
+        moved = True
+        print(f"DONE marketplace: Keel's marketplace on this machine is at {pin}")
         claude(root, "plugin", "update", "keel@keel", "--scope", "project")
     except Stop as stop:
         failed = stop
@@ -619,11 +637,14 @@ def sync(root, pin, yes):
     finally:
         try:
             restore_settings(root, head, pristine)
-        except Stop:
-            if failed is None:
-                raise
-            raise Stop(f"{failed}; restore {SETTINGS} by hand") from None
-    check_install(root, pin)
+        except Stop as stop:
+            failed = Stop(f"{failed or stop}; restore {SETTINGS} by hand")
+        if failed is not None:
+            raise Stop(f"{failed}; {left}" if moved else str(failed)) from None
+    try:
+        check_install(root, pin)
+    except Stop as stop:
+        raise Stop(f"{stop}; {left}") from None
     print(f"DONE sync: installed Keel {pin} on this machine")
     raise Wait("TODO reload: type /reload-plugins")
 

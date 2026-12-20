@@ -985,7 +985,7 @@ class SyncTest(UpgradeCase):
         moved = f"DONE marketplace: Keel's marketplace on this machine is at {V2}"
         self.claude_answers = [rewrite, lambda args, cwd: (1, "", "boom\n")]
         code, out, _ = self.run_yes(keel_routes(V2, V2))
-        self.assertEqual((code, out.splitlines()[-2:]), (2, [moved, f"FAIL sync: claude plugin update failed: boom; Keel's marketplace is already at {V2}; run /keel:upgrade again"]), out)
+        self.assertEqual((code, out.splitlines()[-2:]), (2, [moved, f"FAIL sync: claude plugin update keel@keel failed: boom; Keel's marketplace is already at {V2}; run /keel:upgrade again"]), out)
         real = upgrade.git
 
         def no_restore(root, *args, **kwargs):
