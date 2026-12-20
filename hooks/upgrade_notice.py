@@ -7,7 +7,7 @@ without a caller that check is skipped, and a caller that does not pin Keel once
 leaves the hook silent. Else it is `This project uses Keel <pin>. Run /keel:upgrade.` when the installed Keel, the files
 under CLAUDE_PLUGIN_ROOT hashed as /keel:upgrade hashes them, is not the tree of the commit the
 checkout's .claude/settings.json pins, else `Keel <tag> is out. Run /keel:upgrade.` when Keel's
-newest release is ahead of that pin. Otherwise, and on any failure, the hook prints nothing.
+newest release is ahead of that pin. Otherwise, and on any failure to look up or check, the hook prints nothing; a cache that cannot be written does not silence the line.
 
 It reads the checkout's .claude/settings.json and caller, the plugin root, and its cache in
 CLAUDE_PLUGIN_DATA. It writes its cache there and, while it hashes the plugin root, a temporary
@@ -145,7 +145,7 @@ def notice(project, installed, cache, now, deadline):
 
 
 def main():
-    """Print the SessionStart output carrying the line notice returns; print nothing on any failure or past BUDGET seconds.
+    """Print the SessionStart output carrying the line notice returns; print nothing on any failure to look up or check or past BUDGET seconds; a cache that cannot be written does not silence the line.
 
     The installed Keel is hashed first, in this thread, because that is local and fast and its
     temporary git directory must always be removed. notice then runs in a daemon thread that main
