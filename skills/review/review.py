@@ -483,7 +483,8 @@ def finish(out):
     """Check the verdicts and the pull request now, write review.json and replies.json, and return what to print.
 
     That is the result, and each proven defect that predates the pull request: it is never posted, so the owner
-    can open a ticket for it. A prior defect proven again counts as owned whatever its verdict says: it was posted
+    can open a ticket for it. A stopped result adds "stopped", the line that tells the owner the next round is
+    theirs to decide. A prior defect proven again counts as owned whatever its verdict says: it was posted
     as this pull request's, and stays open until a round marks it fixed.
     """
     plan = read_json(Path(out) / "plan.json", 2)
@@ -517,9 +518,12 @@ def finish(out):
         index.append({"comment": thread["comment"], "reply": f"reply-{number}.json",
                       "thread": f"thread-{number}.json" if action else None})
     write_json(Path(out) / "replies.json", {"replies": index})
-    return {"result": result, "pre_existing": [
+    shown = {"result": result, "pre_existing": [
         {"id": item["id"], "where": f"{item['file']}:{item['line']}" if "file" in item else None,
          "text": item["text"], "proof": item["proof"]} for item in proven if not item["owned"]]}
+    if result == "stopped":
+        shown["stopped"] = f"round {plan['round']} was not clean: the owner decides whether round {plan['round'] + 1} runs"
+    return shown
 
 
 def link(out, comments_file):
