@@ -286,6 +286,12 @@ class RefusalTest(SetupCase):
         code, out, _, fake = self.run_setup(base_routes())
         self.assert_refused(code, out, fake)
 
+    def test_the_pin_error_names_the_install_commands(self):
+        (self.root / ".claude" / "settings.json").unlink()
+        code, out, _, _ = self.run_setup(base_routes())
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out, "FAIL caller: .claude/settings.json must pin Keel at a full 40-character commit hash (extraKnownMarketplaces.keel.source.ref); the two install commands in the README write it\n")
+
     def test_refuses_an_origin_that_does_not_fetch_and_push_one_repository(self):
         other = "git@github.com:someone/else.git"
         cases = {
