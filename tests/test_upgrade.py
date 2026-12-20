@@ -21,12 +21,13 @@ sys.path.insert(0, str(ROOT / "shared"))
 
 import check_commit_title  # noqa: E402
 import check_ticket  # noqa: E402
+import keel_config  # noqa: E402
 import project_files  # noqa: E402
 import setup  # noqa: E402
 import ticket_sections  # noqa: E402
 import upgrade  # noqa: E402
 
-from tests.test_keel_config import TO_FORMAT_2, future_schema, migrations_with  # noqa: E402
+from tests.test_keel_config import TO_FORMAT_2, future_schema, migrations_with, step  # noqa: E402
 from tests.test_setup import NOT_FOUND, REPO, FakeGh, SetupCase, contents, ok, repo  # noqa: E402
 
 KEEL = "quiet-node/keel"
@@ -534,20 +535,21 @@ class PlanTest(UpgradeCase):
 
 
 
-# The migrate command of a fetched release for FetchTest: it records its environment and folder, then
-# prints stdin with one comment added. BODY is replaced per test.
-FAKE_MIGRATE = """import os, sys
-with open(RECORD, "w", encoding="utf-8") as record:
-    record.write(os.getcwd() + "\\n" + "\\n".join(sorted(os.environ)))
-data = sys.stdin.buffer.read()
-BODY
-"""
-PRINT_MIGRATED = 'sys.stdout.buffer.write(data + b"# migrated by v0.3.0\\n")'
 NEW_TEMPLATE = TEMPLATE.replace("name: Keel pull request check", "name: Keel check v3")
+CURRENT_SCHEMA = (ROOT / "shared" / "keel.schema.json").read_text(encoding="utf-8")
+CANNOT_APPLY = 'FAIL upgrade: v0.3.0 needs a keel.toml change this Keel cannot apply; install v0.3.0 by hand (README "Updating Keel"), type /reload-plugins, then run /keel:upgrade'
+LABELLED = KEEL_TOML + '\n[labels]\nslice_plan = "needs-slices"\n'
+
+
+def format_2_schema():
+    """Return the text of a schema in format 2, where labels holds split in place of slice_plan."""
+    tmp, path = future_schema()
+    with tmp:
+        return path.read_text(encoding="utf-8")
 
 
 class FetchTest(UpgradeCase):
-    """A run by an installed Keel older than the newest release: the release's caller and migration come from its fetched tree."""
+    """A run by an installed Keel older than the newest release: the release's caller, format, and migrations come from its fetched tree, as data."""
 
     def setUp(self):
         super().setUp()
@@ -555,51 +557,115 @@ class FetchTest(UpgradeCase):
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.keel)], check=True)
         self.work = self.tmp / "keel-work"
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
-        self.record = self.tmp / "record.txt"
+        self.sentinel = self.tmp / "ran.txt"
         patch = mock.patch.object(upgrade, "KEEL_URL", str(self.keel))
         patch.start()
         self.addCleanup(patch.stop)
-        os.environ["GH_TOKEN"] = "secret"
 
-    def release(self, body=PRINT_MIGRATED, template=NEW_TEMPLATE):
-        """Commit a Keel release whose migrate command runs body, push it to the fake Keel, and return its hash."""
-        script = FAKE_MIGRATE.replace("RECORD", repr(str(self.record))).replace("BODY", body)
-        write_files(self.work, {"shared/keel_config.py": script, "skills/pr-check/keel-pr-check.yml": template})
-        for command in (["add", "-A"], ["commit", "-q", "-m", "release"], ["push", "-q", str(self.keel), "HEAD:refs/heads/main"]):
-            subprocess.run(["git", *command], cwd=self.work, env={**os.environ, "GIT_ALLOW_PROTOCOL": "file"}, capture_output=True, check=True)
+    def release(self, files=None, schema=CURRENT_SCHEMA, migrations=()):
+        """Commit a Keel release, push it to the fake Keel, and return its hash.
+
+        The release holds Keel's new caller, schema, migrations.json with migrations, and a
+        keel_config.py that creates the sentinel when it runs; files, {path: text}, then replace
+        any of them, a None text removing the file and a Path making it a link to that path.
+        """
+        given = {
+            "shared/keel_config.py": f"open({str(self.sentinel)!r}, 'w').close()\n",
+            "skills/pr-check/keel-pr-check.yml": NEW_TEMPLATE,
+            "shared/keel.schema.json": schema,
+            "shared/migrations.json": json.dumps({"migrations": list(migrations)}),
+            **(files or {}),
+        }
+        for path, text in given.items():
+            place = self.work / path
+            place.unlink(missing_ok=True)
+            if isinstance(text, Path):
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.symlink_to(text)
+            elif text is not None:
+                write_files(self.work, {path: text})
+        for command in (["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "release"], ["push", "-q", "-f", str(self.keel), "HEAD:refs/heads/main"]):
+            subprocess.run(["git", *command], cwd=self.work, env={**COMMIT_ENV, "GIT_ALLOW_PROTOCOL": "file"}, capture_output=True, check=True)
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True, check=True).stdout.strip()
 
-    def routes(self, sha):
-        """Return keel_routes with the newest release v0.3.0 at sha, on main and ahead of every pin."""
-        routes = keel_routes(V1, V1, ("v0.3.0", sha))
+    def routes(self, sha, keel_toml=KEEL_TOML):
+        """Return keel_routes with keel_toml and the newest release v0.3.0 at sha, on main and ahead of every pin."""
+        routes = keel_routes(V1, V1, ("v0.3.0", sha), keel_toml=keel_toml)
         routes[("GET", f"repos/{KEEL}/git/commits/{sha}")] = ok({"sha": sha, "tree": {"sha": "e" * 40}})
         routes[("GET", f"repos/{KEEL}/compare/{sha}...main?per_page=1")] = ok({"status": "identical"})
         routes[("GET", f"repos/{KEEL}/compare/{V1}...{sha}?per_page=1")] = ok({"status": "ahead"})
         return routes
 
-    def test_the_release_s_own_code_migrates_keel_toml_and_its_tree_gives_the_caller(self):
-        sha = self.release()
+    def refused(self, routes, last):
+        """Run upgrade on routes and assert it fails with last, shows no diff, reads only, and runs nothing of the release."""
+        code, out, fake = self.run_upgrade(routes)
+        self.assertEqual((code, out.splitlines()[-1]), (2, last), out)
+        self.assertNotIn("DIFF", out)
+        self.assert_only_reads(fake)
+        self.assertFalse(self.sentinel.exists(), "no file of the release runs")
+
+    def test_a_release_in_the_same_format_leaves_keel_toml_and_runs_nothing(self):
+        sha = self.release(migrations=[{"from": 1, "to": 2, "operations": [{"op": "run", "table": ""}]}])
         code, out, fake = self.run_upgrade(self.routes(sha))
         self.assertEqual(code, 1, out)
         self.assertEqual(self.asked(out)[0], f"ASK upgrade: move Keel from {V1} to v0.3.0 ({sha})")
-        for line in ("DIFF upgrade: .claude/keel.toml", "    +# migrated by v0.3.0", "    +name: Keel check v3", f"    +    uses: quiet-node/keel/.github/workflows/pr-check.yml@{sha}"):
+        for line in ("    +name: Keel check v3", f"    +    uses: quiet-node/keel/.github/workflows/pr-check.yml@{sha}"):
             with self.subTest(line=line):
                 self.assertIn(line + "\n", out)
-        cwd, *names = self.record.read_text(encoding="utf-8").splitlines()
-        self.assertIn("PATH", names)
-        for secret in ("GH_TOKEN", "HOME", "GIT_SSH_COMMAND"):
-            self.assertNotIn(secret, names)
-        self.assertFalse(Path(cwd).resolve().is_relative_to(self.root.resolve()))
-        self.assertFalse(Path(cwd).exists(), "the fetched tree is removed")
+        self.assertNotIn(".claude/keel.toml", out, "migrations.json is not even read")
+        self.assertFalse(self.sentinel.exists(), "no file of the release runs")
         self.assert_only_reads(fake)
+
+    def test_a_release_in_a_newer_format_migrates_keel_toml_with_its_data_alone(self):
+        sha = self.release(schema=format_2_schema(), migrations=[TO_FORMAT_2])
+        code, out, fake = self.run_upgrade(self.routes(sha, LABELLED))
+        self.assertEqual(code, 1, out)
+        for line in ("DIFF upgrade: .claude/keel.toml", "    -version = 1", "    +version = 2", '    -slice_plan = "needs-slices"', '    +split = "needs-slices"', "    +name: Keel check v3"):
+            with self.subTest(line=line):
+                self.assertIn(line + "\n", out)
+        self.assertFalse(self.sentinel.exists(), "no file of the release runs")
+        self.assert_only_reads(fake)
+
+    def test_migrations_this_keel_cannot_apply_are_refused(self):
+        cases = {
+            "no migrations.json": None,
+            "an operation this Keel does not know": json.dumps({"migrations": [step({"op": "run_code", "table": ""})]}),
+            "not JSON": "{",
+            "too large": json.dumps({"migrations": [TO_FORMAT_2]}) + " " * keel_config.MIGRATIONS_CAP,
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                sha = self.release({"shared/migrations.json": text}, schema=format_2_schema())
+                self.refused(self.routes(sha, LABELLED), CANNOT_APPLY)
+
+    def test_a_symbolic_link_in_the_release_is_never_followed(self):
+        mine = self.tmp / "mine"
+        write_files(mine, {"migrations.json": json.dumps({"migrations": [TO_FORMAT_2]}), "schema.json": format_2_schema(), "caller.yml": NEW_TEMPLATE})
+        cases = {
+            "migrations.json": ({"shared/migrations.json": mine / "migrations.json"}, CANNOT_APPLY),
+            "the schema": ({"shared/keel.schema.json": mine / "schema.json"}, "FAIL upgrade: cannot read the keel.toml format of v0.3.0"),
+            "the caller": ({"skills/pr-check/keel-pr-check.yml": mine / "caller.yml"}, "FAIL upgrade: cannot read the caller of v0.3.0"),
+        }
+        for name, (files, last) in cases.items():
+            with self.subTest(name):
+                sha = self.release({"shared/keel.schema.json": format_2_schema(), "shared/migrations.json": json.dumps({"migrations": [TO_FORMAT_2]}), **files})
+                self.refused(self.routes(sha, LABELLED), last)
+
+    def test_a_release_format_that_cannot_be_read_is_refused(self):
+        cases = {"no schema": None, "not JSON": "{", "a const that is text": '{"properties": {"version": {"const": "2"}}}', "a const that is a bool": '{"properties": {"version": {"const": true}}}'}
+        for name, schema in cases.items():
+            with self.subTest(name):
+                self.refused(self.routes(self.release({"shared/keel.schema.json": schema})), "FAIL upgrade: cannot read the keel.toml format of v0.3.0")
+
+    def test_a_migration_whose_source_is_missing_is_refused(self):
+        sha = self.release(schema=format_2_schema(), migrations=[TO_FORMAT_2])
+        self.refused(self.routes(sha), "FAIL upgrade: cannot migrate .claude/keel.toml on main to v0.3.0: has no table [labels]; fix it by hand")
 
     def test_a_hash_keel_does_not_hold_is_refused(self):
         self.release()
-        missing = "5" * 40
-        code, out, fake = self.run_upgrade(self.routes(missing))
+        code, out, fake = self.run_upgrade(self.routes("5" * 40))
         self.assertEqual(code, 2, out)
         self.assertTrue(out.splitlines()[-1].startswith("FAIL upgrade: git fetch failed"), out)
-        self.assertFalse(self.record.exists())
         self.assert_only_reads(fake)
 
     def test_a_fetched_commit_other_than_the_release_is_refused(self):
@@ -612,25 +678,9 @@ class FetchTest(UpgradeCase):
         with mock.patch.object(upgrade, "git", lying):
             code, out, _ = self.run_upgrade(self.routes(sha))
         self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL upgrade: fetched {'6' * 40}, not the release {sha}"))
-        self.assertFalse(self.record.exists())
-
-    def test_a_migration_that_fails_hangs_floods_or_prints_no_toml_is_refused(self):
-        cases = {
-            "fails": ('sys.stderr.write("boom\\x1b[2J\\nmore\\n"); sys.exit(3)', "FAIL upgrade: the migration of v0.3.0 failed: boom?[2J"),
-            "hangs": ("import time; time.sleep(5)", "FAIL upgrade: the migration of v0.3.0 did not finish within 1 s"),
-            "floods": ('sys.stdout.buffer.write(b"#" * 101)', "FAIL upgrade: the migration of v0.3.0 printed more than 100 bytes"),
-            "prints no TOML": ('sys.stdout.buffer.write(b"version = ")', "FAIL upgrade: the migration of v0.3.0 printed no keel.toml"),
-            "prints no UTF-8": ('sys.stdout.buffer.write(b"\\xff")', "FAIL upgrade: the migration of v0.3.0 printed no keel.toml"),
-        }
-        for name, (body, last) in cases.items():
-            with self.subTest(name), mock.patch.object(upgrade, "MIGRATE_TIMEOUT", 1), mock.patch.object(upgrade, "OUTPUT_CAP", 100):
-                code, out, fake = self.run_upgrade(self.routes(self.release(body)))
-                self.assertEqual((code, out.splitlines()[-1]), (2, last), out)
-                self.assertNotIn("DIFF", out)
-                self.assert_only_reads(fake)
 
     def test_a_release_caller_without_one_zero_hash_is_refused(self):
-        sha = self.release(template=NEW_TEMPLATE.replace("0" * 40, "main"))
+        sha = self.release({"skills/pr-check/keel-pr-check.yml": NEW_TEMPLATE.replace("0" * 40, "main")})
         code, out, _ = self.run_upgrade(self.routes(sha))
         self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL upgrade: the caller of v0.3.0 must hold exactly one zero hash"), out)
 
