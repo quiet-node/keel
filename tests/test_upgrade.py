@@ -780,7 +780,7 @@ class OpenTest(UpgradeCase):
         code, out, fake = self.run_yes(routes)
         self.assertEqual(code, 2, out)
         self.assertIn("boom", out.splitlines()[-1])
-        self.assertNotIn("close", out.splitlines()[-1])
+        self.assertTrue(out.splitlines()[-1].endswith(f"; closed {ISSUE_URL} as not planned; delete the branch chore/7-keel-upgrade on origin"), out)
         (args,) = [args for key, args, _ in fake.calls if key == ("issue", "close")]
         self.assertEqual(args[:4], ["issue", "close", "7", "--repo"])
         self.assertEqual(args[4], REPO)
@@ -797,13 +797,14 @@ class OpenTest(UpgradeCase):
         self.assertEqual(code, 2, out)
         self.assertIn(("issue", "close"), fake.keys())
         self.assertNotIn(("pr", "create"), fake.keys())
+        self.assertTrue(out.splitlines()[-1].endswith(f"; closed {ISSUE_URL} as not planned"), out)
 
     def test_a_branch_that_exists_is_refused_naming_upgrade(self):
         self.git("push", "-q", "origin", "HEAD:refs/heads/chore/7-keel-upgrade")
         routes = self.routes()
         routes[("issue", "close")] = (0, "", "")
         code, out, fake = self.run_yes(routes)
-        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: branch chore/7-keel-upgrade exists with no open pull request; delete it or open its pull request, then run /keel:upgrade again"))
+        self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL upgrade: branch chore/7-keel-upgrade exists with no open pull request; delete it or open its pull request, then run /keel:upgrade again; closed {ISSUE_URL} as not planned; delete the branch chore/7-keel-upgrade on origin"))
         self.assertIn(("issue", "close"), fake.keys())
 
     def test_the_ticket_counts_one_file_in_the_singular(self):
@@ -823,7 +824,7 @@ class OpenTest(UpgradeCase):
         last = out.splitlines()[-1]
         self.assertEqual(code, 2, out)
         self.assertIn("boom", last)
-        self.assertTrue(last.endswith(f"; close {ISSUE_URL} by hand"), last)
+        self.assertTrue(last.endswith(f"; close {ISSUE_URL} by hand; delete the branch chore/7-keel-upgrade on origin"), last)
 
     def test_a_file_with_crlf_line_ends_is_read_as_the_same_file(self):
         crlf = KEEL_TOML.replace("\n", "\r\n")
@@ -949,7 +950,7 @@ class SyncTest(UpgradeCase):
         self.claude_answers = [self.rewrite(lambda settings: dict(reversed(settings.items()))), lambda args, cwd: (0, "updated\n", "")]
         code, out, fake = self.run_yes(keel_routes(V2, V2))
         self.assertEqual(code, 1, out)
-        self.assertEqual(out.splitlines()[-2:], [f"DONE sync: installed Keel {V2} on this machine", "TODO reload: type /reload-plugins"])
+        self.assertEqual(out.splitlines()[-3:], [f"DONE marketplace: Keel's marketplace on this machine is at {V2}", f"DONE sync: installed Keel {V2} on this machine", "TODO reload: type /reload-plugins"])
         self.assertEqual(self.claude_calls, [
             (["plugin", "marketplace", "add", f"quiet-node/keel#{V2}", "--scope", "project"], self.root),
             (["plugin", "update", "keel@keel", "--scope", "project"], self.root),
@@ -971,13 +972,32 @@ class SyncTest(UpgradeCase):
                 self.install_tree = tree
                 self.claude_calls, self.claude_answers = [], [self.rewrite(lambda settings: {**settings, "theirs": True}), lambda args, cwd: (0, "", "")]
                 code, out, _ = self.run_yes(keel_routes(V2, V2))
-                self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL sync: the installed Keel is not {V2}; run /keel:upgrade again"), out)
+                self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL sync: the installed Keel is not {V2}; Keel's marketplace is already at {V2}; run /keel:upgrade again"), out)
                 self.assertNotIn("DONE sync", out)
                 self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), self.head)
         (self.plugins / "installed_plugins.json").unlink()
         self.claude_calls, self.claude_answers = [], [lambda args, cwd: (0, "", ""), lambda args, cwd: (0, "", "")]
         code, out, _ = self.run_yes(keel_routes(V2, V2))
-        self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL sync: the installed Keel is not {V2}; run /keel:upgrade again"), out)
+        self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL sync: the installed Keel is not {V2}; Keel's marketplace is already at {V2}; run /keel:upgrade again"), out)
+
+    def test_a_fail_after_the_marketplace_moved_says_so(self):
+        rewrite = self.rewrite(lambda settings: {**settings, "theirs": True})
+        moved = f"DONE marketplace: Keel's marketplace on this machine is at {V2}"
+        self.claude_answers = [rewrite, lambda args, cwd: (1, "", "boom\n")]
+        code, out, _ = self.run_yes(keel_routes(V2, V2))
+        self.assertEqual((code, out.splitlines()[-2:]), (2, [moved, f"FAIL sync: claude plugin update failed: boom; Keel's marketplace is already at {V2}; run /keel:upgrade again"]), out)
+        real = upgrade.git
+
+        def no_restore(root, *args, **kwargs):
+            """Run git, except that restore fails."""
+            if args[0] == "restore":
+                raise setup.Stop("FAIL sync: git restore failed: locked")
+            return real(root, *args, **kwargs)
+
+        self.claude_calls, self.claude_answers = [], [rewrite, lambda args, cwd: (0, "", "")]
+        with mock.patch.object(upgrade, "git", no_restore):
+            code, out, _ = self.run_yes(keel_routes(V2, V2))
+        self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL sync: git restore failed: locked; restore .claude/settings.json by hand; Keel's marketplace is already at {V2}; run /keel:upgrade again"), out)
 
     def test_the_plugins_root_is_claude_code_s(self):
         self.assertEqual(upgrade.plugins_root(), self.plugins)
@@ -1109,6 +1129,9 @@ class SkillTest(unittest.TestCase):
         self.assertIn("migrations.json", keys["description"])
         self.assertIn("No code of a newer release runs", text)
         self.assertNotIn("own code", keys["description"])
+        self.assertNotIn("Any `FAIL` changes nothing", text)
+        self.assertIn("A `FAIL` before the first `DONE` line changes nothing", text)
+        self.assertIn("names what is left", text)
 
     def test_the_script_runs_by_its_path_from_any_folder(self):
         with tempfile.TemporaryDirectory() as cwd:

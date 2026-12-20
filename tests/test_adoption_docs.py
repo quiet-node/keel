@@ -125,7 +125,9 @@ class AdoptionDocsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, updating)
         self.assertNotIn("change `ref` to the new full commit hash", updating)
-        for gone in ("keel_config.py migrate", "migration code", "with no token"):
+        self.assertIn("A `FAIL` before the first `DONE` line changes nothing", updating)
+        self.assertIn("names what is left", updating)
+        for gone in ("keel_config.py migrate", "migration code", "with no token", "Any `FAIL` changes nothing"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, updating)
 
