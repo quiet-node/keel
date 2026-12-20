@@ -157,6 +157,17 @@ class PluginTreeTest(unittest.TestCase):
         self.assertNotEqual(upgrade.plugin_tree(self.root), self.expected)
 
 
+class GitMessageTest(unittest.TestCase):
+    def test_a_failure_names_the_git_subcommand_not_a_leading_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(setup.Stop) as failed:
+                setup.git(tmp, "-c", "core.autocrlf=false", f"--work-tree={tmp}", "-C", tmp, "status", step="installed", env=upgrade.isolated_env(GIT_DIR=str(Path(tmp) / "none")))
+            self.assertTrue(str(failed.exception).startswith("FAIL installed: git status failed: "), failed.exception)
+            with mock.patch.object(setup.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 300)), self.assertRaises(setup.Stop) as late:
+                setup.git(tmp, "-c", "core.autocrlf=false", "write-tree", step="installed")
+            self.assertEqual(str(late.exception), f"FAIL installed: git write-tree did not finish within {setup.TIMEOUT} s")
+
+
 class UpgradeCase(SetupCase):
     """A checkout of acme/notes whose origin is served by the fake ssh, with the installed tree and claude stubbed."""
 
