@@ -323,6 +323,15 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
             self.assertFalse((prefix / ROOT.relative_to(ROOT.anchor)).exists(), "importing upgrade.py writes no bytecode of Keel")
 
+    def test_exits_0_silently_when_upgrade_py_cannot_be_imported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "hooks" / "upgrade_notice.py"
+            script.parent.mkdir()
+            shutil.copyfile(SCRIPT, script)
+            env = {"PATH": os.environ.get("PATH", os.defpath), "CLAUDE_PROJECT_DIR": tmp, "CLAUDE_PLUGIN_ROOT": tmp}
+            done = subprocess.run([sys.executable, str(script)], input="{}", capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
 
 if __name__ == "__main__":
     unittest.main()
