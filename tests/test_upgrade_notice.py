@@ -300,6 +300,20 @@ class CacheTest(NoticeCase):
         self.assertEqual([path.name for path in self.data.iterdir()], [self.cache.name])
 
 
+class BudgetTest(NoticeCase):
+    def test_each_request_may_take_only_the_time_left_of_2_seconds(self):
+        out, _, network = self.run_hook(cost=0.5)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], "Keel v0.3.0 is out. Run /keel:upgrade.")
+        self.assertEqual([round(timeout, 6) for _, timeout, _ in network.asked], [2.0, 1.5, 1.0, 0.5])
+
+    def test_no_request_starts_after_2_seconds_and_what_was_answered_stays_cached(self):
+        out, err, network = self.run_hook(cost=0.7)
+        self.assertEqual((out, err, len(network.asked)), ("", "", 3))
+        out, _, network = self.run_hook()
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], "Keel v0.3.0 is out. Run /keel:upgrade.")
+        self.assertEqual([url for url, _, _ in network.asked], [f"{API}compare/{PIN}...{RELEASE}?per_page=1"])
+
+
 class ScriptTest(unittest.TestCase):
     def test_exits_0_silently_and_writes_no_bytecode_as_a_command(self):
         with tempfile.TemporaryDirectory() as tmp:
