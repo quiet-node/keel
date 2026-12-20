@@ -872,6 +872,10 @@ class Finish(unittest.TestCase):
                 self.write(number=number, claims=(f"R{number}-C1",), verdicts=[proven(f"R{number}-C1")])
                 self.assertEqual(self.finish()[0]["result"], "stopped")
 
+    def test_a_stopped_round_tells_the_owner_the_next_round_is_theirs(self):
+        self.write(number=6, claims=("R6-C1",), verdicts=[proven("R6-C1")])
+        self.assertEqual(self.finish()[0]["stopped"], "round 6 was not clean: the owner decides whether round 7 runs")
+
     def test_a_stopped_round_is_failed(self):
         self.write(number=6, claims=("R6-C1",), verdicts=[proven("R6-C1")])
         self.assertIn(f"\n## Keel review - round 6: {FAILED}\n", self.body())
