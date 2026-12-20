@@ -23,7 +23,8 @@ Steps, in order, each printing one line `PASS|DONE|ASK|TODO|FAIL <step>: <text>`
    lacks either, or requires the check from any other source, does not count. It waits
    for the merge because pull_request_target runs the default branch's copy of the caller: the
    pull request that adds the caller cannot report the check, so requiring it earlier would block
-   that pull request forever.
+   that pull request forever. It also waits for one successful pull_request_target run of the
+   caller, since a required check that cannot pass blocks every merge.
 
 Running again changes nothing already set. Exit 0 when every step is set, 1 when a step waits for
 the user (ASK or TODO), 2 when a step is refused or fails, including when gh or git cannot run or
@@ -319,12 +320,22 @@ def resolves_threads(rule):
     return rule.get("type") == "pull_request" and rule["parameters"].get("required_review_thread_resolution") is True
 
 
+def check_passed(repo):
+    """Return True when the caller has at least one successful pull_request_target run in repo."""
+    try:
+        found = gh_json("check", "api", f"repos/{repo['full_name']}/actions/workflows/{Path(CALLER).name}/runs?event=pull_request_target&status=success&per_page=1", missing_ok=True)
+    except NotFound:
+        return False
+    return found["total_count"] > 0
+
+
 def ensure_check(repo):
     """Require CHECK from GitHub Actions and resolved review threads on the default branch, unless one active ruleset already does.
 
     A rule that requires CHECK from any source, or from another app, does not count: a commit
     status with that name from any token would pass it. A weaker ruleset stays, and RULESET is
-    added beside it, unless it already holds RULESET's name.
+    added beside it, unless it already holds RULESET's name. Nothing is added until the caller
+    has passed once, so the required check is known to be able to pass.
     """
     name, default = repo["full_name"], repo["default_branch"]
     rules = gh_json("check", "api", f"repos/{name}/rules/branches/{default}?per_page=100")
@@ -337,6 +348,9 @@ def ensure_check(repo):
     for ruleset in gh_json("check", "api", f"repos/{name}/rulesets?per_page=100&includes_parents=false"):
         if ruleset["name"].lower() == RULESET["name"].lower():
             raise Stop(f"FAIL check: ruleset {ruleset['id']} is named {RULESET['name']} but does not require both {CHECK} from GitHub Actions and resolved review threads; check it by hand")
+    # A required check that cannot pass blocks every merge until an admin edits the ruleset.
+    if not check_passed(repo):
+        raise Wait(f"TODO check: {CHECK} has not passed on a pull request yet; open a pull request, let {CHECK} pass, then run /keel:setup again")
     gh("check", "api", "--method", "POST", f"repos/{name}/rulesets", payload=RULESET)
     print(f"DONE check: ruleset requires {CHECK} and resolved review threads on {default}")
 
