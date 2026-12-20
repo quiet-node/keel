@@ -387,12 +387,21 @@ def ticket_body(tag, release, old, files):
     )
 
 
+def close_ticket(repo, ticket, number, stop):
+    """Close the new issue as not planned after stop kept its pull request from opening; raise stop with the ticket named when the close fails."""
+    try:
+        gh("upgrade", "issue", "close", str(number), "--repo", repo["full_name"], "--reason", "not planned", "--comment", "/keel:upgrade could not open the pull request")
+    except Stop:
+        raise Stop(f"{stop}; close {ticket} by hand") from None
+
+
 def upgrade(root, repo, pins, installed, tag, release, yes):
     """Show, then on the owner's yes open, the pull request that moves both pins to the release.
 
     It sets the settings pin, keeping every other key, replaces the whole caller with the
     release's, and rewrites keel.toml when the release's migration changes it. The pull request
     must pass the required check, so its files are all rules paths or none are.
+    When the branch or the pull request fails after the ticket opened, the ticket is closed as not planned.
     """
     default = repo["default_branch"]
     keel_text = file_on(repo, KEEL_TOML, default, "upgrade")
@@ -429,12 +438,16 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
     ticket, number = create_ticket(repo, title, ticket_body(tag, release, marked, files))
     print(f"DONE ticket: opened {ticket}")
     branch = f"chore/{number}-keel-upgrade"
-    commit_files(root, tip, branch, title, files, "upgrade")
     body = (
         f"Closes #{number}\n\nMoves Keel from {marked} to {tag}, commit `{release}`, in {', '.join(f'`{path}`' for path in files)}. Opened by `/keel:upgrade`.\n\n"
         "Review it as a rules change: it changes the checks that judge every other pull request.\n"
     )
-    url = create_pull_request(repo, branch, title, body, "upgrade")
+    try:
+        commit_files(root, tip, branch, title, files, "upgrade")
+        url = create_pull_request(repo, branch, title, body, "upgrade")
+    except Stop as stop:
+        close_ticket(repo, ticket, number, stop)
+        raise
     print(f"DONE upgrade: opened {url} from {branch}")
     raise Wait(f"TODO merge: {url}, then run /keel:upgrade to install it")
 
