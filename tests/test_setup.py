@@ -1183,6 +1183,21 @@ class AdoptionDraftTest(AdoptionCase):
 
 
 class AdoptTest(AdoptionCase):
+    def test_a_default_branch_whose_claude_folder_is_a_file_is_refused(self):
+        bare = self.make_adoption_repos(base_settings=None)
+
+        def run(*args, **kwargs):
+            return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, **kwargs).stdout.decode().strip()
+
+        blob = run("hash-object", "-w", "--stdin", input=b"not a folder\n")
+        listing = [line for line in run("ls-tree", "HEAD").split("\n") if line and not line.endswith("\t.claude")]
+        tree = run("mktree", input=("\n".join([*listing, f"100644 blob {blob}\t.claude"]) + "\n").encode())
+        run("push", "-q", "-f", "origin", run("-c", "user.name=a", "-c", "user.email=a@b", "commit-tree", tree, "-p", "HEAD", "-m", "chore: file") + ":refs/heads/main")
+        code, out, _, fake = self.run_setup(self.routes(), "--adopt", self.approved(KEEL_TOML))
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.strip().splitlines()[-1], "FAIL config: cannot write .claude/keel.toml: File exists")
+        self.assert_nothing_pushed(bare, fake)
+
     def test_opens_one_pull_request_with_the_approved_bytes(self):
         bare = self.make_adoption_repos()
         approved = 'version = 1\n\n[project]\nowners = ["acme", "zoë"]\n\n[commits]\nscopes = ["api"]  # edited\n'
