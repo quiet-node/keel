@@ -1,4 +1,4 @@
-<!-- review.py plan fills each field in braces and appends shared-rules.md; the lead sends the whole file prompt-rules_weakening.md to one fresh agent on the model the plan names. This seat runs only when the pull request changes a rules path. -->
+<!-- review.py plan fills each field in braces and appends shared-rules.md; one fresh agent reads the whole file prompt-rules_weakening.md, on the model the plan names. This seat runs only when the pull request changes a rules path. -->
 
 # Keel review: rules-weakening reviewer
 
