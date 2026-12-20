@@ -196,6 +196,14 @@ def settings_pin(text):
     return ref
 
 
+def caller_pin(text):
+    """Return the commit the caller text calls Keel's pr-check workflow at; raise ValueError unless it calls it once, at a full 40-character hash."""
+    calls = [ref.partition("@")[2] for ref in USES.findall(text) if ref.partition("@")[0] == KEEL_WORKFLOW]
+    if len(calls) != 1 or not FULL_SHA.fullmatch(calls[0]):
+        raise ValueError(f"must call {KEEL_WORKFLOW} once, at a full 40-character commit hash")
+    return calls[0]
+
+
 def read_pins(repo):
     """Return the Pins of the default branch; raise Stop unless the caller exists, both pins are full hashes, and settings.json names Keel's repository."""
     default = repo["default_branch"]
@@ -207,10 +215,11 @@ def read_pins(repo):
         ref = settings_pin(settings)
     except ValueError as error:
         raise Stop(f"FAIL pins: {SETTINGS} on {default} {error}") from None
-    calls = [ref.partition("@")[2] for ref in USES.findall(caller) if ref.partition("@")[0] == KEEL_WORKFLOW]
-    if len(calls) != 1 or not FULL_SHA.fullmatch(calls[0]):
-        raise Stop(f"FAIL pins: {CALLER} on {default} must call {KEEL_WORKFLOW} once, at a full 40-character commit hash")
-    return Pins(settings, caller, ref, calls[0])
+    try:
+        call = caller_pin(caller)
+    except ValueError:
+        raise Stop(f"FAIL pins: {CALLER} on {default} must call {KEEL_WORKFLOW} once, at a full 40-character commit hash") from None
+    return Pins(settings, caller, ref, call)
 
 
 def newest_release():

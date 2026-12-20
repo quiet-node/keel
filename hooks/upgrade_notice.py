@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """SessionStart hook: add one line to the session's context when the project should run /keel:upgrade.
 
-The line is `This project uses Keel <pin>. Run /keel:upgrade.` when the installed Keel, the files
+The line is `This project's two Keel pins differ. Run /keel:upgrade.` when the checkout's caller,
+.github/workflows/keel-pr-check.yml, pins Keel at another commit than .claude/settings.json;
+without a caller that check is skipped, and a caller that does not pin Keel once at a full hash
+leaves the hook silent. Else it is `This project uses Keel <pin>. Run /keel:upgrade.` when the installed Keel, the files
 under CLAUDE_PLUGIN_ROOT hashed as /keel:upgrade hashes them, is not the tree of the commit the
 checkout's .claude/settings.json pins, else `Keel <tag> is out. Run /keel:upgrade.` when Keel's
 newest release is ahead of that pin. Otherwise, and on any failure, the hook prints nothing.
 
-It reads the checkout's .claude/settings.json, the plugin root, and its cache in
+It reads the checkout's .claude/settings.json and caller, the plugin root, and its cache in
 CLAUDE_PLUGIN_DATA, and writes only the cache. GitHub's API is asked unauthenticated, and the
 whole lookup ends within BUDGET seconds. The cache keeps the newest release for RELEASE_TTL
 seconds, and a commit's tree and a compare of two full hashes, which never change, without
@@ -116,6 +119,9 @@ def newest_release(now, deadline):
 def notice(project, plugin_root, cache, now, deadline):
     """Return the line for the session, or None when none applies; raise on any failure."""
     pin = upgrade.settings_pin((Path(project) / upgrade.SETTINGS).read_text(encoding="utf-8"))
+    with contextlib.suppress(FileNotFoundError):
+        if upgrade.caller_pin((Path(project) / upgrade.CALLER).read_text(encoding="utf-8")) != pin:
+            return "This project's two Keel pins differ. Run /keel:upgrade."
     tree = cached(cache, f"tree {pin}", sha, lambda: get(f"git/commits/{pin}", deadline)["tree"]["sha"])
     if upgrade.plugin_tree(plugin_root, "notice") != tree:
         return f"This project uses Keel {pin[:7]}. Run /keel:upgrade."
