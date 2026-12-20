@@ -1307,6 +1307,8 @@ class AdoptionMergeTest(AdoptionCase):
             {"head_settings": project_files.pin_settings('{"other": 1}', SHA)},
             {"head_settings": project_files.pin_settings(BASE_SETTINGS, "f" * 40)},
             {"head_settings": '{"$schema": "https://evil.example/schema.json", ' + project_files.pin_settings(BASE_SETTINGS, SHA)[1:]},
+            {"head_settings": project_files.pin_settings(BASE_SETTINGS, SHA).replace('"keel@keel": true', '"keel@keel": 1')},
+            {"head_settings": project_files.pin_settings(BASE_SETTINGS, SHA).replace('"keel@keel": true', '"keel@keel": 1.0')},
         ):
             with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
                 code, out, _, fake = self.merge_run(self.routes(**kwargs))
@@ -1369,6 +1371,23 @@ class AdoptionMergeTest(AdoptionCase):
         code, out, _, _ = self.merge_run(self.routes(merge=(1, "", "GraphQL: Base branch policy prohibits the merge\n")))
         self.assertEqual(code, 1, out)
         self.assertEqual(out.strip().splitlines()[-1], f"TODO merge: merge {PR_URL}, then run /keel:setup again")
+
+
+class SameSettingsTest(unittest.TestCase):
+    def test_layout_and_key_order_do_not_count(self):
+        self.assertTrue(setup.same_settings('{"a": 1, "b": {"c": [1, 2]}}', '{\n  "b": {"c": [1, 2]},\n  "a": 1\n}\n'))
+
+    def test_types_values_and_refused_text_count(self):
+        for text, other in (
+            ('{"a": true}', '{"a": 1}'),
+            ('{"a": 1}', '{"a": 1.0}'),
+            ('{"a": [1, 2]}', '{"a": [2, 1]}'),
+            ('{"a": 0e99999999999999999999}', '{"a": 0e99999999999999999999}'),
+            ('{"a": 1, "a": 1}', '{"a": 1, "a": 1}'),
+            ("{}", None),
+        ):
+            with self.subTest(text=text, other=other):
+                self.assertFalse(setup.same_settings(text, other))
 
 
 class SkillTest(unittest.TestCase):
