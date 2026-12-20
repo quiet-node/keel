@@ -119,9 +119,9 @@ class AdoptionDocsTest(unittest.TestCase):
             "The verifier and Security run on Opus. The other reviewers run on Sonnet.",
             "Only a provably wrong finding counts",
             "Rounds 1 and 2 review the whole pull request.",
-            "Rounds 3 and 4 review only the fixes since the previous round.",
+            "Rounds 3, 4, and 5 review only the fixes since the previous round.",
             "The loop stops at the first clean round.",
-            "After a fourth round that is not clean, Keel stops and tells the owner.",
+            "A round 5 or later that is not clean ends `stopped`: the lead asks the owner",
             "A proven defect gets a failing test before its fix",
             "is not posted and does not block a clean result.",
         ):
