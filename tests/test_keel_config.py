@@ -3,10 +3,10 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path, PurePosixPath
 from unittest import mock
@@ -15,10 +15,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "shared"))
 
 import keel_config  # noqa: E402
-
-sys.path.insert(0, str(ROOT / "skills" / "setup"))
-
-import project_files  # noqa: E402
 
 VALID = """\
 version = 1
@@ -246,7 +242,7 @@ class Load(unittest.TestCase):
         self.assertEqual(caught.exception.args, ("paths.harness: unknown key",))
 
 
-# A current keel.toml with comments and a nested table, which toml_text cannot write back.
+# A current keel.toml with comments and a nested table, which a migration must keep.
 COMMENTED = """\
 # Keel settings for acme/notes.
 version = 1
@@ -270,12 +266,9 @@ def schema_with_format(number):
     return tmp, path
 
 
-def to_format_2(config):
-    """A migration from format 1 to format 2 for the tests: renames labels.slice_plan to labels.split."""
-    labels = {**config.get("labels", {})}
-    if "slice_plan" in labels:
-        labels["split"] = labels.pop("slice_plan")
-    return {**config, "version": 2, **({"labels": labels} if labels else {})}
+def to_format_2(text):
+    """A migration from format 1 to format 2 for the tests, editing lines as a real one does: sets version to 2 and renames labels.slice_plan to labels.split."""
+    return re.sub(r"(?m)^slice_plan = ", "split = ", re.sub(r"(?m)^version = 1\b", "version = 2", text))
 
 
 class Migrate(unittest.TestCase):
@@ -300,20 +293,43 @@ class Migrate(unittest.TestCase):
         self.assertEqual(keel_config.FORMAT, schema["properties"]["version"]["const"])
         self.assertEqual(keel_config.MIGRATIONS, {})
 
-    def test_migrate_runs_each_step_from_the_file_format_to_format(self):
-        steps = {1: lambda config: {**config, "version": 2, "two": True}, 2: lambda config: {**config, "version": 3, "three": True}}
-        old = {"version": 1, "project": {"owners": ["acme"]}}
-        with mock.patch.object(keel_config, "FORMAT", 3), mock.patch.dict(keel_config.MIGRATIONS, steps):
-            self.assertEqual(keel_config.migrate(old), {"version": 3, "project": {"owners": ["acme"]}, "two": True, "three": True})
-            self.assertEqual(keel_config.migrate({**old, "version": 2}), {**old, "version": 3, "three": True})
-        self.assertEqual(old, {"version": 1, "project": {"owners": ["acme"]}}, "the input is left as it was")
+    def test_migrate_text_runs_each_step_from_the_file_format_to_format(self):
+        tmp, path = schema_with_format(3)
+        self.addCleanup(tmp.cleanup)
 
-    def test_migrate_leaves_a_config_it_has_no_step_for_alone(self):
-        steps = {1: lambda config: {**config, "version": 2}}
-        with mock.patch.object(keel_config, "FORMAT", 2), mock.patch.dict(keel_config.MIGRATIONS, steps):
-            for config in ({"version": 2}, {"version": 3}, {"version": 0}, {"version": True}, {"version": "1"}, {}):
-                with self.subTest(config=config):
-                    self.assertIs(keel_config.migrate(config), config)
+        def step(old, new):
+            """Return a migration that sets version old to new and adds a comment naming new."""
+            return lambda text: text.replace(f"version = {old}\n", f"version = {new}\n# format {new}\n")
+
+        with mock.patch.object(keel_config, "SCHEMA_PATH", path), mock.patch.object(keel_config, "FORMAT", 3), mock.patch.dict(keel_config.MIGRATIONS, {1: step(1, 2), 2: step(2, 3)}):
+            self.assertEqual(keel_config.migrate_text(VALID.encode()), VALID.replace("version = 1\n", "version = 3\n# format 3\n# format 2\n").encode())
+            self.assertEqual(keel_config.migrate_text(VALID.replace("1", "2", 1).encode()), VALID.replace("version = 1\n", "version = 3\n# format 3\n").encode())
+
+    def test_migrate_text_leaves_a_file_it_has_no_step_for_to_validation(self):
+        self.future()
+        current = COMMENTED.replace("version = 1", "version = 2")
+        self.assertEqual(keel_config.migrate_text(current.encode()), current.encode())
+        for version in ("3", "0", "true", '"1"'):
+            with self.subTest(version=version), self.assertRaises(keel_config.ConfigError):
+                keel_config.migrate_text(VALID.replace("1", version, 1).encode())
+
+    def test_a_migration_edits_the_text_so_comments_and_nested_tables_survive(self):
+        self.future()
+
+        def one_line(text):
+            """A migration that edits the version line and nothing else."""
+            return text.replace("version = 1\n", "version = 2\n", 1)
+
+        with mock.patch.dict(keel_config.MIGRATIONS, {1: one_line}):
+            self.assertEqual(keel_config.migrate_text(COMMENTED.encode()), COMMENTED.replace("version = 1\n", "version = 2\n").encode())
+            with project_with(COMMENTED) as project:
+                self.assertEqual(keel_config.load(project)["pull_requests"]["size"], {"limit": 400, "product_paths": ["src/**"]})
+
+    def test_a_migration_whose_text_is_not_a_valid_current_file_is_refused(self):
+        self.future()
+        for name, result in {"not TOML": "version = ", "not the schema": VALID.replace("version = 1", "version = 2\nextra = 1"), "not the format": VALID}.items():
+            with self.subTest(name), mock.patch.dict(keel_config.MIGRATIONS, {1: lambda text, result=result: result}), self.assertRaises(keel_config.ConfigError):
+                keel_config.migrate_text(VALID.encode())
 
     def test_load_migrates_an_older_format_in_memory_before_validation(self):
         self.future()
@@ -345,7 +361,7 @@ class Migrate(unittest.TestCase):
                 self.assertEqual(done.stdout, b"")
                 self.assertEqual(len(done.stderr.decode("utf-8").splitlines()), 1, done.stderr)
 
-    def test_the_migrate_command_writes_a_migrated_file_with_toml_text(self):
+    def test_the_migrate_command_prints_the_migrated_text(self):
         self.future()
         given = (VALID + '\n[labels]\nslice_plan = "split"\n').encode("utf-8")
         stdin, stdout = io.TextIOWrapper(io.BytesIO(given)), io.TextIOWrapper(io.BytesIO())
@@ -354,7 +370,7 @@ class Migrate(unittest.TestCase):
         stdout.flush()
         self.assertEqual(code, 0)
         written = stdout.buffer.getvalue().decode("utf-8")
-        self.assertEqual(written, project_files.toml_text(to_format_2(tomllib.loads(given.decode("utf-8")))))
+        self.assertEqual(written, to_format_2(given.decode("utf-8")))
 
 
 if __name__ == "__main__":

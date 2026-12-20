@@ -471,6 +471,15 @@ class PlanTest(UpgradeCase):
         self.assertIn("    +version = 2\n", out)
         self.assertIn('    +split = "needs-slices"\n', out)
 
+    def test_a_migration_keeps_the_comments_and_nested_tables_of_keel_toml(self):
+        self.future_format()
+        text = '# Keel settings.\nversion = 1\n\n[project]\nowners = ["acme"]  # one owner\n\n[pull_requests.size]\nlimit = 400\nproduct_paths = ["src/**"]\n\n[paths]\nrules = [".claude/**", ".github/**"]\n'
+        code, out, _ = self.run_upgrade(keel_routes(V1, V1, keel_toml=text))
+        self.assertEqual(code, 1, out)
+        diff = out.split("DIFF upgrade: .claude/keel.toml\n", 1)[1].splitlines()
+        changed = [line for line in diff if line.startswith(("    -", "    +")) and not line.startswith(("    ---", "    +++"))]
+        self.assertEqual(changed, ["    -version = 1", "    +version = 2"], out)
+
     def test_a_migrated_keel_toml_needs_both_files_as_rules_paths(self):
         self.future_format()
         text = 'version = 1\n\n[project]\nowners = ["acme"]\n\n[labels]\nslice_plan = "needs-slices"\n'
