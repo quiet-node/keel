@@ -37,7 +37,7 @@ STEPS_IN_ORDER = (
     "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
     "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
     "gh api graphql --input <tmp>/<thread>",
-    "git worktree remove --force <tmp>/head",
+    'review.py" cleanup --out <tmp>',
     "`pre_existing`",
 )
 
@@ -136,8 +136,9 @@ class SkillTest(unittest.TestCase):
 
     def test_every_stop_after_the_worktree_removes_it(self):
         text = body()
-        self.assertIn("**Cleanup.** Once step 4 has added `<tmp>/head`, every stop, for any reason, first runs "
-                      "`git worktree remove --force <tmp>/head`.", text)
+        self.assertIn("**Cleanup.** Once step 3 has run, every stop, for any reason, ends with "
+                      '`python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out <tmp>`', text)
+        self.assertNotIn("git worktree remove", text)
 
     def test_lead_never_decides(self):
         text = body()
@@ -153,7 +154,7 @@ class SkillTest(unittest.TestCase):
     def test_commands_exist(self):
         commands = set(re.search(r"\{([a-z,-]+)\}", help_text(["--help"])).group(1).split(","))
         used = set(re.findall(r'review\.py" ([a-z-]+)', body()))
-        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link"})
+        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link", "cleanup"})
         self.assertLessEqual(used, commands)
 
     def test_plugin_paths_exist(self):
