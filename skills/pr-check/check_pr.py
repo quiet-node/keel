@@ -299,12 +299,22 @@ def read_ticket(path):
 
 
 def read_config(repo_dir, base):
-    """Return the validated config at CONFIG_FILE in commit base, the full hash of the base."""
+    """Return the validated config at CONFIG_FILE in commit base, the full hash of the base.
+
+    A base without the file is named apart, with the fix: the recorded base of a pull request
+    opened before adoption predates the file until the branch is updated with its base branch.
+    """
     label = f"{base}:{CONFIG_FILE}"
     try:
-        data = keel_config.git_bytes(repo_dir, "show", label)
+        listed = keel_config.git_bytes(repo_dir, "ls-tree", "--name-only", base, "--", CONFIG_FILE)
+        data = keel_config.git_bytes(repo_dir, "show", label) if listed else None
     except keel_config.ChangeError as error:
         raise keel_config.ConfigError(f"{label}: cannot read: {error}") from error
+    if data is None:
+        raise keel_config.ConfigError(
+            f"the base commit {base} has no {CONFIG_FILE}: a pull request opened before Keel was adopted "
+            "is judged from that commit, so update the branch with its base branch and run the check again"
+        )
     return keel_config.loads(data, label)
 
 
