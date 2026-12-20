@@ -348,15 +348,31 @@ def blob_hash(text):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def open_upgrade(repo):
-    """Return the URL of an open upgrade pull request from a branch of this repository, never a fork's, or None.
+def open_upgrade(repo, files, tag):
+    """Return the URL of the open upgrade pull request that makes exactly the changes files, {path: text}, of tag, or None when none is open.
 
-    Reads at most OPEN_LIMIT open pull requests; reaching it is refused, since one past it could be missed.
+    Only an upgrade branch of this repository counts, never a fork's, so no one outside it can
+    stop an upgrade. Each such pull request must target the default branch and modify exactly the
+    paths of files, none renamed onto, to the same text at its head commit; any other is refused,
+    so /keel:upgrade never points the owner at a rules change it did not compute. Reads at most
+    OPEN_LIMIT open pull requests; reaching it is refused, since one past it could be missed. One
+    gh call per upgrade pull request and per file of it.
     """
-    found = gh_json("upgrade", "pr", "list", "--repo", repo["full_name"], "--state", "open", "--limit", str(OPEN_LIMIT), "--json", "url,headRefName,isCrossRepository")
+    name = repo["full_name"]
+    found = gh_json("upgrade", "pr", "list", "--repo", name, "--state", "open", "--limit", str(OPEN_LIMIT), "--json", "url,headRefName,isCrossRepository")
     if len(found) >= OPEN_LIMIT:
         raise Stop(f"FAIL upgrade: {OPEN_LIMIT} or more open pull requests; close some, then run /keel:upgrade again")
     own = [pull["url"] for pull in found if pull.get("isCrossRepository") is False and UPGRADE_BRANCH.fullmatch(pull["headRefName"])]
+    for url in own:
+        view = gh_json("upgrade", "pr", "view", url, "--repo", name, "--json", "baseRefName,headRefOid,files")
+        head = full_sha(view["headRefOid"], f"the head of {url}", "upgrade")
+        changes = sorted((file["path"], file["changeType"]) for file in view["files"])
+        if (
+            view["baseRefName"] != repo["default_branch"]
+            or changes != sorted((path, "MODIFIED") for path in files)
+            or any(file_on(repo, path, head, "upgrade") != text for path, text in files.items())
+        ):
+            raise Stop(f"FAIL upgrade: {url} is an open upgrade pull request that does not match {tag}; check it by hand")
     return own[0] if own else None
 
 
@@ -437,7 +453,7 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
     login = gh_json("upgrade", "api", "user")["login"]
     if login.casefold() not in {owner.casefold() for owner in owners}:
         raise Stop(f"FAIL upgrade: {login} is not in project.owners of {KEEL_TOML}, so the ticket would not count")
-    url = open_upgrade(repo)
+    url = open_upgrade(repo, files, tag)
     if url:
         raise Wait(f"TODO merge: {url}, then run /keel:upgrade to install it")
     tip = fetch_tip(root, repo, "upgrade")
