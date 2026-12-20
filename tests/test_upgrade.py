@@ -648,6 +648,17 @@ class OpenTest(UpgradeCase):
         self.assertIn("Signed-off-by: Test <test@example.com>", self.origin_git("log", "-1", "--format=%B", branch))
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), (head, ""), "the checkout is unchanged")
 
+    def test_a_file_with_crlf_line_ends_is_read_as_the_same_file(self):
+        crlf = KEEL_TOML.replace("\n", "\r\n")
+        (self.root / ".claude" / "keel.toml").write_bytes(crlf.encode("utf-8"))
+        self.git("commit", "-q", "-am", "chore: write keel.toml with CRLF")
+        self.git("push", "-q", "origin", "main")
+        routes = self.routes()
+        routes[("GET", KEEL_PATH)] = ok(contents(crlf))
+        code, out, _ = self.run_upgrade(routes, "--yes")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"DONE ticket: opened {ISSUE_URL}\n", out)
+
     def test_a_signed_in_user_who_is_not_an_owner_is_refused(self):
         code, out, fake = self.run_upgrade(self.routes(login="mallory"), "--yes")
         self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: mallory is not in project.owners of .claude/keel.toml, so the ticket would not count"))
@@ -708,6 +719,16 @@ class SyncTest(UpgradeCase):
         self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), self.head)
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertFalse([key for key in fake.keys() if key[0] != "GET"])
+
+    def test_a_settings_json_with_crlf_line_ends_gets_head_s_bytes_back(self):
+        (self.root / ".claude" / "settings.json").write_bytes(settings_text(V2).replace("\n", "\r\n").encode("utf-8"))
+        self.git("commit", "-q", "-am", "chore: write settings.json with CRLF")
+        head = (self.root / ".claude" / "settings.json").read_bytes()
+        self.claude_answers = [self.rewrite(lambda settings: dict(reversed(settings.items()))), lambda args, cwd: (0, "", "")]
+        code, out, _ = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        self.assertEqual(code, 1, out)
+        self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), head)
+        self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_a_settings_json_that_now_differs_from_head_is_left_as_written(self):
         self.claude_answers = [self.rewrite(lambda settings: {**settings, "theirs": True}), lambda args, cwd: (0, "", "")]
