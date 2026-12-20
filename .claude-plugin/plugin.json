@@ -1,6 +1,6 @@
 {
   "name": "keel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "One way for agent-built repositories to write tickets, check pull requests, review changes, and write commits.",
   "author": {
     "name": "quiet-node"
