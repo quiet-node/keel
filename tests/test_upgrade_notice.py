@@ -186,6 +186,47 @@ class InstalledTest(NoticeCase):
                 self.assertIsNone(self.line(env=env, stdin="not json"))
 
 
+class ReleaseTest(NoticeCase):
+    def test_names_the_newest_release_when_it_is_ahead_of_the_pin(self):
+        self.assertEqual(self.line(), "Keel v0.3.0 is out. Run /keel:upgrade.")
+
+    def test_peels_an_annotated_tag_to_its_commit(self):
+        self.answers[f"{API}git/ref/tags/v0.3.0"] = {"object": {"type": "tag", "sha": OTHER}}
+        self.answers[f"{API}git/tags/{OTHER}"] = {"object": {"type": "commit", "sha": RELEASE}}
+        self.assertEqual(self.line(), "Keel v0.3.0 is out. Run /keel:upgrade.")
+
+    def test_is_silent_unless_the_release_is_ahead_of_the_pin(self):
+        for status in ("identical", "behind", "diverged", "sideways"):
+            with self.subTest(status=status):
+                self.answers[f"{API}compare/{PIN}...{RELEASE}?per_page=1"] = {"status": status}
+                self.assertIsNone(self.line())
+
+    def test_is_silent_and_puts_no_unsafe_tag_or_hash_in_a_url(self):
+        for latest, ref in (
+            ({"tag_name": "../../x"}, None),
+            ({"tag_name": "v0.3.0/.."}, None),
+            ({"tag_name": "v0.3.0..x"}, None),
+            ({"tag_name": 3}, None),
+            ({"tag_name": "v0.3.0"}, {"object": {"type": "commit", "sha": "main"}}),
+            ({"tag_name": "v0.3.0"}, {"object": {"type": "tag", "sha": "../x"}}),
+            ({"tag_name": "v0.3.0"}, {"object": {"type": "tree", "sha": RELEASE}}),
+        ):
+            with self.subTest(latest=latest, ref=ref):
+                self.answers[f"{API}releases/latest"] = latest
+                if ref:
+                    self.answers[f"{API}git/ref/tags/v0.3.0"] = ref
+                out, err, network = self.run_hook()
+                self.assertEqual((out, err), ("", ""))
+                safe = {f"{API}git/commits/{PIN}", f"{API}releases/latest", f"{API}git/ref/tags/v0.3.0"}
+                self.assertLessEqual({url for url, _, _ in network.asked}, safe)
+
+    def test_the_installed_notice_wins_and_asks_nothing_about_releases(self):
+        self.answers[f"{API}git/commits/{PIN}"] = {"sha": PIN, "tree": {"sha": OTHER}}
+        out, _, network = self.run_hook()
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], "This project uses Keel 1111111. Run /keel:upgrade.")
+        self.assertEqual([url for url, _, _ in network.asked], [f"{API}git/commits/{PIN}"])
+
+
 class ScriptTest(unittest.TestCase):
     def test_exits_0_silently_and_writes_no_bytecode_as_a_command(self):
         with tempfile.TemporaryDirectory() as tmp:
