@@ -456,11 +456,15 @@ def pinned_ref(text):
 
 
 def same_settings(text, other):
-    """Return True when the settings.json texts hold the same JSON, whatever their layout; None is no file."""
+    """Return True when the settings.json texts hold the same JSON, whatever their layout; None is no file.
+
+    Both are read as project_files.read_settings reads them, so a text that repeats a key, which
+    one reader would take as its first copy and another as its last, is never the same.
+    """
     if text is None or other is None:
         return text is other
     try:
-        return json.loads(text) == json.loads(other)
+        return project_files.read_settings(text) == project_files.read_settings(other)
     except ValueError:
         return False
 
