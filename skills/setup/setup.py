@@ -459,12 +459,17 @@ def same_settings(text, other):
     """Return True when the settings.json texts hold the same JSON, whatever their layout; None is no file.
 
     Both are read as project_files.read_settings reads them, so a text that repeats a key, which
-    one reader would take as its first copy and another as its last, is never the same.
+    one reader would take as its first copy and another as its last, is never the same. They are
+    compared as canonical JSON, not with ==, so true, 1 and 1.0 stay different values.
     """
     if text is None or other is None:
         return text is other
+
+    def canonical(settings_text):
+        return json.dumps(project_files.read_settings(settings_text), sort_keys=True, ensure_ascii=False)
+
     try:
-        return project_files.read_settings(text) == project_files.read_settings(other)
+        return canonical(text) == canonical(other)
     except ValueError:
         return False
 
