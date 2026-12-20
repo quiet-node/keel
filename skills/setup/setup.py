@@ -74,6 +74,7 @@ KEEL_WORKFLOW = "quiet-node/keel/.github/workflows/pr-check.yml"
 USES = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)", re.MULTILINE)
 DENIED = re.compile(r"\(HTTP 40[34]\)")
 ZEROS = "0" * 40
+TIMEOUT = 300  # seconds any one gh or git command may run
 FULL_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 GITHUB_URL = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", re.ASCII)
 BRANCH = "chore/keel-setup"
@@ -135,8 +136,8 @@ class Wait(Exception):
 
 
 def gh_run(args, cwd):
-    """Run gh with args in cwd, no shell; return (exit code, stdout, stderr)."""
-    done = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    """Run gh with args in cwd, no shell, for at most TIMEOUT seconds; return (exit code, stdout, stderr)."""
+    done = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, check=False, timeout=TIMEOUT)
     return done.returncode, done.stdout, done.stderr
 
 
@@ -153,6 +154,8 @@ def gh(step, *args, payload=None, missing_ok=False):
             code, out, err = gh_run(list(args), ROOT)
         except OSError as error:
             raise Stop(f"FAIL {step}: cannot run gh: {error.strerror}; install the GitHub CLI") from None
+        except subprocess.TimeoutExpired:
+            raise Stop(f"FAIL {step}: gh did not finish within {TIMEOUT} s") from None
     if code == 0:
         return out
     if missing_ok and "(HTTP 404)" in err:
@@ -170,12 +173,14 @@ def gh_json(step, *args, payload=None, missing_ok=False):
         raise Stop(f"FAIL {step}: gh printed something that is not JSON") from None
 
 
-def git(root, *args, step="caller", errors="strict"):
-    """Run git in root and return its stdout, decoded as UTF-8 with errors; raise Stop on failure."""
+def git(root, *args, step="caller", errors="strict", env=None):
+    """Run git in root, with env or else this process's environment, for at most TIMEOUT seconds; return its stdout, decoded as UTF-8 with errors; raise Stop on failure."""
     try:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors=errors, check=False)
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors=errors, check=False, timeout=TIMEOUT, env=env)
     except OSError as error:
         raise Stop(f"FAIL {step}: cannot run git: {error.strerror}") from None
+    except subprocess.TimeoutExpired:
+        raise Stop(f"FAIL {step}: git {args[0]} did not finish within {TIMEOUT} s") from None
     except UnicodeDecodeError:
         raise Stop(f"FAIL {step}: git {args[0]} printed text that is not UTF-8") from None
     if done.returncode != 0:
