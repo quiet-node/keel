@@ -4,7 +4,7 @@
 
 ## Your lens
 
-Make the review that `/security-review` makes, of exactly this change. Do not invoke the `/security-review` skill: it reads the diff of the session's own checkout, not this pull request. Ask only this: can input from outside the program reach something it must not?
+Review exactly this change for security defects. Ask only this: can input from outside the program reach something it must not?
 
 - Input from outside the program: files, the network, environment variables, command-line arguments, configuration, and text from an issue or a pull request.
 - Things it must not reach unchecked: a shell command or a subprocess, a query, a file path, a template, a deserializer, a permission or allow list, a secret, or output that another program trusts.
