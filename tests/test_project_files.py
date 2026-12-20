@@ -61,6 +61,11 @@ class PinSettingsTest(unittest.TestCase):
             '{"a": NaN}',
             '{"a": Infinity}',
             '{"a": 1e400}',
+            '{"a": 1e-999}',
+            '{"a": 1.00000000000000001}',
+            '{"a": 1e-99999999999999999999}',
+            '{"a": 0e99999999999999999999}',
+            '{"a": 0.1000000000000000055511151231257827021181583404541015625}',
             '{"a": "\\ud800"}',
             '{"\\udc00": 1}',
         ):
@@ -68,6 +73,15 @@ class PinSettingsTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     project_files.pin_settings(text, SHA)
 
+
+    def test_a_number_is_refused_with_what_it_would_be_written_back_as(self):
+        with self.assertRaisesRegex(ValueError, r"^holds the number 1e-999, which would be written back as 0\.0$"):
+            project_files.read_settings('{"a": 1e-999}')
+
+    def test_a_number_a_float_holds_exactly_is_kept(self):
+        for text, value in (('{"a": 1.5}', 1.5), ('{"a": 1e2}', 100.0), ('{"a": -0.0}', -0.0), ('{"a": 12345678901234567890}', 12345678901234567890)):
+            with self.subTest(text=text):
+                self.assertEqual(json.loads(project_files.pin_settings(text, SHA))["a"], value)
 
     def test_read_settings_refuses_what_pin_settings_refuses(self):
         self.assertEqual(project_files.read_settings('{"a": [1, {"b": 2}]}'), {"a": [1, {"b": 2}]})
