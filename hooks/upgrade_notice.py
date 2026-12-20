@@ -6,13 +6,19 @@ under CLAUDE_PLUGIN_ROOT hashed as /keel:upgrade hashes them, is not the tree of
 checkout's .claude/settings.json pins, else `Keel <tag> is out. Run /keel:upgrade.` when Keel's
 newest release is ahead of that pin. Otherwise, and on any failure, the hook prints nothing.
 
-It reads the checkout's .claude/settings.json and the plugin root, and writes nothing. GitHub's
-API is asked unauthenticated, each request for at most BUDGET seconds. Exit 0 always.
+It reads the checkout's .claude/settings.json, the plugin root, and its cache in
+CLAUDE_PLUGIN_DATA, and writes only the cache. GitHub's API is asked unauthenticated, each
+request for at most BUDGET seconds. The cache keeps the newest release for RELEASE_TTL seconds,
+and a commit's tree and a compare of two full hashes, which never change, without expiry; with
+no CLAUDE_PLUGIN_DATA nothing is cached. Exit 0 always.
 """
 
+import contextlib
 import json
 import os
 import sys
+import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -23,7 +29,10 @@ import upgrade  # noqa: E402
 
 API = f"https://api.github.com/repos/{upgrade.KEEL}"
 BUDGET = 2.0  # seconds the requests of one run may take
-CAP = 1 << 20  # bytes one answer may hold
+CAP = 1 << 20  # bytes one answer or the cache file may hold
+CACHE = "upgrade-notice.json"  # the cache file in CLAUDE_PLUGIN_DATA
+RELEASE_TTL = 24 * 60 * 60  # seconds the newest release stays cached
+KEPT = 32  # entries the cache keeps, the newest
 
 
 def get(path):
@@ -36,25 +45,83 @@ def get(path):
     return json.loads(data)
 
 
-def newest_release():
-    """Return (tag, commit) of Keel's newest release, its tag read through git/ref/tags and peeled to a commit."""
+def load(path):
+    """Return the cache file at path as a dict; {} when path is None or the file is missing, over CAP bytes, or not a JSON object."""
+    try:
+        with open(path, "rb") as file:
+            cache = json.loads(file.read(CAP + 1))
+    except (OSError, TypeError, ValueError):
+        return {}
+    return cache if isinstance(cache, dict) else {}
+
+
+def save(path, cache):
+    """Write the newest KEPT entries of cache to path whole or not at all: a temporary file in its folder, then a rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{CACHE}.")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            json.dump(dict(list(cache.items())[-KEPT:]), file)
+        os.replace(temporary, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+
+
+def cached(cache, key, check, ask):
+    """Return check(cache[key]); when that raises, return check(ask()) and cache it as the newest entry.
+
+    check returns the value it accepts and raises on any other, so no value from the cache file
+    or from GitHub reaches a URL path or the session unchecked.
+    """
+    try:
+        return check(cache[key])
+    except Exception:
+        value = check(ask())
+        cache.pop(key, None)
+        cache[key] = value
+        return value
+
+
+def sha(value):
+    """Return value when it is a full 40-character hash; raise otherwise."""
+    return upgrade.full_sha(value, "a hash", "notice")
+
+
+def status(value):
+    """Return value when it is a status the compare API answers; raise otherwise."""
+    if value not in upgrade.STATUSES:
+        raise ValueError(f"{value!r} is not a compare status")
+    return value
+
+
+def newest_release(now):
+    """Return [now, tag, commit] of Keel's newest release, its tag read through git/ref/tags and peeled to a commit."""
     tag = upgrade.tag_name(get("releases/latest")["tag_name"], "notice")
     target = get(f"git/ref/tags/{tag}")["object"]
     if target["type"] == "tag":
-        target = get(f"git/tags/{upgrade.full_sha(target['sha'], 'the tag object', 'notice')}")["object"]
+        target = get(f"git/tags/{sha(target['sha'])}")["object"]
     if target["type"] != "commit":
         raise ValueError(f"tag {tag} does not point at a commit")
-    return tag, upgrade.full_sha(target["sha"], "the release", "notice")
+    return [now, tag, target["sha"]]
 
 
-def notice(project, plugin_root):
+def notice(project, plugin_root, cache, now):
     """Return the line for the session, or None when none applies; raise on any failure."""
     pin = upgrade.settings_pin((Path(project) / upgrade.SETTINGS).read_text(encoding="utf-8"))
-    tree = upgrade.full_sha(get(f"git/commits/{pin}")["tree"]["sha"], "the pin's tree", "notice")
+    tree = cached(cache, f"tree {pin}", sha, lambda: get(f"git/commits/{pin}")["tree"]["sha"])
     if upgrade.plugin_tree(plugin_root, "notice") != tree:
         return f"This project uses Keel {pin[:7]}. Run /keel:upgrade."
-    tag, release = newest_release()
-    if get(f"compare/{pin}...{release}?per_page=1")["status"] == "ahead":
+
+    def fresh(release):
+        """Return release when it was asked less than RELEASE_TTL seconds before now and holds a safe tag and a full hash; raise otherwise."""
+        asked, tag, commit = release
+        if not 0 <= now - asked < RELEASE_TTL:
+            raise ValueError("the cached release has expired")
+        return [asked, upgrade.tag_name(tag, "notice"), sha(commit)]
+
+    _, tag, release = cached(cache, "release", fresh, lambda: newest_release(now))
+    if cached(cache, f"compare {pin}...{release}", status, lambda: get(f"compare/{pin}...{release}?per_page=1")["status"]) == "ahead":
         return f"Keel {tag} is out. Run /keel:upgrade."
     return None
 
@@ -62,8 +129,16 @@ def notice(project, plugin_root):
 def main():
     """Print the SessionStart output carrying the line notice returns; print nothing on any failure."""
     try:
-        project = os.environ.get("CLAUDE_PROJECT_DIR") or json.load(sys.stdin)["cwd"]
-        line = notice(project, os.environ["CLAUDE_PLUGIN_ROOT"])
+        data = os.environ.get("CLAUDE_PLUGIN_DATA")
+        path = Path(data) / CACHE if data else None
+        cache = load(path)
+        before = dict(cache)
+        try:
+            project = os.environ.get("CLAUDE_PROJECT_DIR") or json.load(sys.stdin)["cwd"]
+            line = notice(project, os.environ["CLAUDE_PLUGIN_ROOT"], cache, time.time())
+        finally:
+            if path and cache != before:
+                save(path, cache)
     except Exception:
         return
     if line:
