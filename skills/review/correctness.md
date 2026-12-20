@@ -6,7 +6,13 @@
 
 ### Step 1
 
-Run the `code-review` skill through the Skill tool with the arguments `high {n}`, exactly: the literal form is `/code-review high {n}`. Never add `--fix`, `--comment`, `--max-findings`, or `ultra`, and never pass another level. Its findings are candidates, nothing more: keep only those you can prove, on lines this round's scope covers.
+Find every way the change can be wrong. This step is for recall, not judgment: write down every candidate that has a concrete failure scenario, even one you only half believe, because a candidate dropped here is never proven. Work through the diff file one file and one hunk at a time, and run all three passes below on each file before you move to the next. Use only this round's diff file and the files it leads you to; never fetch the pull request's diff another way.
+
+- **Line and function.** Read each hunk and the whole function or block around it. For each changed line, ask which input, state, timing, or environment makes it wrong. Check each branch, exit code, and enum value against what it must report, and each statement that can fail against how its error is handled. Try values that are valid but unusual: empty, quoted, non-UTF-8, a tool that is missing, a second copy of something that must be unique.
+- **Removed behavior.** For each line the diff deletes or replaces, name what it guaranteed, and find where the new code still guarantees it.
+- **Across files.** For each changed function, read its callers and callees, and check that the change breaks none of them. For each changed line of text or configuration, open every file, path, decision, section, or symbol it cites, restates, or triggers, and compare: a cited path that does not exist, a reference that is never defined, a restated rule that differs from its source, a claim of "every", "all", or "never" that a search contradicts, and a trigger that now also runs or cancels something else are all candidates.
+
+Then prove each candidate as Step 2 and the rules below say, and drop only those you cannot prove.
 
 ### Step 2
 
