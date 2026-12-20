@@ -1,5 +1,7 @@
 """Tests for skills/upgrade/upgrade.py with gh and claude stubbed and git run on temp repositories."""
 
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -11,8 +13,24 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "upgrade"))
+sys.path.insert(0, str(ROOT / "skills" / "setup"))
 
+import project_files  # noqa: E402
+import setup  # noqa: E402
 import upgrade  # noqa: E402
+
+from tests.test_setup import NOT_FOUND, REPO, FakeGh, SetupCase, contents, ok, repo  # noqa: E402
+
+KEEL = "quiet-node/keel"
+# Keel's main runs V1, V2, V3 in that order; OFF forks from V1 and is on no branch of main.
+V1, V2, V3, OFF = "1" * 40, "2" * 40, "3" * 40, "4" * 40
+MAIN = [V1, V2, V3]
+TREES = {V1: "a" * 40, V2: "b" * 40, V3: "c" * 40, OFF: "d" * 40}
+TEMPLATE = (ROOT / "skills" / "pr-check" / "keel-pr-check.yml").read_text(encoding="utf-8")
+SETTINGS_PATH = f"repos/{REPO}/contents/.claude/settings.json?ref=main"
+CALLER_PATH = f"repos/{REPO}/contents/.github/workflows/keel-pr-check.yml?ref=main"
+KEEL_PATH = f"repos/{REPO}/contents/.claude/keel.toml?ref=main"
+KEEL_TOML = 'version = 1\n\n[project]\nowners = ["acme"]\n\n[paths]\nrules = [".claude/**", ".github/**"]\n'
 
 COMMIT_ENV = {
     "PATH": os.environ.get("PATH", os.defpath),
@@ -23,6 +41,49 @@ COMMIT_ENV = {
     "GIT_COMMITTER_NAME": "Test",
     "GIT_COMMITTER_EMAIL": "test@example.com",
 }
+
+
+def status(base, head):
+    """Return where head stands against base in the history above, as GitHub's compare API says."""
+    head = MAIN[-1] if head == "main" else head
+    if base == head:
+        return "identical"
+    if OFF in (base, head):
+        other = head if base == OFF else base
+        if other != V1:
+            return "diverged"
+        return "behind" if head == V1 else "ahead"
+    return "ahead" if MAIN.index(head) > MAIN.index(base) else "behind"
+
+
+def settings_text(pin):
+    """Return a default branch settings.json pinning Keel at pin, beside a key of the project's own."""
+    return project_files.pin_settings('{"permissions": {"allow": ["Bash(ls)"]}}', pin)
+
+
+def caller_at(pin):
+    """Return Keel's caller pinned at pin."""
+    return TEMPLATE.replace("0" * 40, pin)
+
+
+def keel_routes(settings=V1, caller=V1, release=("v0.2.0", V2), keel_toml=KEEL_TOML):
+    """Return gh routes for acme/notes pinned at settings and caller, with Keel's newest release (tag, commit)."""
+    tag, sha = release
+    routes = {
+        ("GET", f"repos/{REPO}"): ok(repo()),
+        ("GET", SETTINGS_PATH): ok(contents(settings_text(settings))),
+        ("GET", CALLER_PATH): ok(contents(caller_at(caller))),
+        ("GET", KEEL_PATH): ok(contents(keel_toml)),
+        ("GET", f"repos/{KEEL}/releases/latest"): ok({"tag_name": tag, "name": tag}),
+        ("GET", f"repos/{KEEL}/git/ref/tags/{tag}"): ok({"ref": f"refs/tags/{tag}", "object": {"type": "commit", "sha": sha}}),
+        ("GET", f"repos/{KEEL}/git/ref/tags/v0.1.0"): ok({"ref": "refs/tags/v0.1.0", "object": {"type": "commit", "sha": V1}}),
+    }
+    for one in TREES:
+        routes[("GET", f"repos/{KEEL}/git/commits/{one}")] = ok({"sha": one, "tree": {"sha": TREES[one]}})
+        routes[("GET", f"repos/{KEEL}/contents/skills/pr-check/keel-pr-check.yml?ref={one}")] = ok(contents(TEMPLATE))
+        for other in [*TREES, "main"]:
+            routes[("GET", f"repos/{KEEL}/compare/{one}...{other}?per_page=1")] = ok({"status": status(one, other)})
+    return routes
 
 
 def write_files(root, files):
@@ -85,6 +146,161 @@ class PluginTreeTest(unittest.TestCase):
     def test_an_edited_file_gives_another_hash(self):
         (self.root / "docs" / "guide.md").write_text("# Guide, edited\n", encoding="utf-8")
         self.assertNotEqual(upgrade.plugin_tree(self.root), self.expected)
+
+
+class UpgradeCase(SetupCase):
+    """A checkout of acme/notes whose origin is served by the fake ssh, with the installed tree and claude stubbed."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_settings(V1)
+        self.tree = TREES[V1]
+        plugin = self.tmp / "plugin"
+        write_files(plugin, {".claude-plugin/plugin.json": '{"name": "keel", "version": "0.1.0"}\n'})
+        for patch in (mock.patch.object(upgrade, "PLUGIN_ROOT", plugin), mock.patch.object(upgrade, "plugin_tree", lambda root: self.tree)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_upgrade(self, routes, *argv):
+        """Run upgrade.main with gh answered from routes; return (exit code, stdout, the FakeGh)."""
+        fake = FakeGh(routes, self.root)
+        out = io.StringIO()
+        with mock.patch.object(setup, "gh_run", fake), contextlib.redirect_stdout(out):
+            code = upgrade.main([*argv, "--root", str(self.root)])
+        return code, out.getvalue(), fake
+
+    def assert_only_reads(self, fake):
+        """Assert that every gh call was a GET or a read-only gh command."""
+        for key in fake.keys():
+            self.assertIn(key[0], ("GET", "pr"), key)
+            if key[0] == "pr":
+                self.assertEqual(key[1], "list", key)
+
+    def keel_calls(self, fake):
+        """Return the gh api paths called under Keel's repository."""
+        return [key[1] for key in fake.keys() if key[1].startswith(f"repos/{KEEL}")]
+
+
+class ReadTest(UpgradeCase):
+    def test_reports_the_installed_commit_the_release_and_the_pins(self):
+        self.tree = TREES[V2]
+        code, out, fake = self.run_upgrade(keel_routes(V2, V2))
+        lines = out.splitlines()
+        self.assertEqual(lines[:4], [
+            "PASS repo: acme/notes, public, admin",
+            f"PASS installed: Keel {V2}",
+            f"PASS release: v0.2.0 at {V2}, on Keel's main",
+            f"PASS pins: settings at {V2}, caller at {V2}, equal; installed Keel {V2} equals both pins; newest release v0.2.0 at {V2} equals both pins",
+        ], out)  # fmt: skip
+        self.assert_only_reads(fake)
+
+    def test_the_pins_line_says_which_pin_each_commit_equals(self):
+        self.tree = TREES[V1]
+        code, out, fake = self.run_upgrade(keel_routes(V1, V2))
+        self.assertIn(f"PASS pins: settings at {V1}, caller at {V2}, not equal; installed Keel {V1} equals the settings pin only; newest release v0.2.0 at {V2} equals the caller pin only\n", out)
+        self.tree = TREES[V3]
+        code, out, fake = self.run_upgrade(keel_routes(V1, V1, ("v0.3.0", V3)))
+        self.assertIn(f"installed Keel {V3} equals neither pin; newest release v0.3.0 at {V3} equals neither pin\n", out)
+
+    def test_the_installed_commit_is_the_candidate_whose_tree_matches(self):
+        cases = {
+            "the release": (TREES[V2], V2, {}),
+            "the tag of the installed version": (TREES[V1], V1, {}),
+            "the settings pin": (TREES[V3], V3, {"settings": V3, "caller": V2, "release": ("v0.3.0", V2)}),
+            "the caller pin": (TREES[V3], V3, {"settings": V2, "caller": V3, "release": ("v0.3.0", V2)}),
+        }
+        self.write_settings(V2)
+        for name, (tree, expected, given) in cases.items():
+            with self.subTest(name):
+                self.tree = tree
+                _, out, _ = self.run_upgrade(keel_routes(**{"settings": V2, "caller": V2, **given}))
+                self.assertIn(f"PASS installed: Keel {expected}\n", out)
+
+    def test_the_checkout_pin_is_a_candidate_too(self):
+        self.write_settings(OFF)
+        self.tree = TREES[OFF]
+        routes = keel_routes(V2, V2)
+        routes[("GET", f"repos/{KEEL}/git/ref/tags/v0.1.0")] = NOT_FOUND
+        _, out, fake = self.run_upgrade(routes)
+        self.assertIn(f"PASS installed: Keel {OFF}\n", out)
+
+    def test_an_unknown_candidate_is_skipped(self):
+        self.write_settings("9" * 40)
+        self.tree = TREES[V2]
+        routes = keel_routes(V2, V2)
+        routes[("GET", f"repos/{KEEL}/git/commits/{'9' * 40}")] = NOT_FOUND
+        _, out, _ = self.run_upgrade(routes)
+        self.assertIn(f"PASS installed: Keel {V2}\n", out)
+
+    def test_no_matching_tree_fails_and_changes_nothing(self):
+        self.tree = "e" * 40
+        code, out, fake = self.run_upgrade(keel_routes(V1, V1))
+        self.assertEqual(code, 2)
+        self.assertEqual(out.splitlines()[-1], "FAIL installed: cannot prove which Keel commit is installed")
+        self.assert_only_reads(fake)
+
+    def test_a_pin_that_is_not_a_full_hash_fails_before_any_keel_call(self):
+        for settings, caller in (("main", V1), (V1[:39], V1), ("A" * 40, V1), (V1, "main"), (V1, V1[:39])):
+            with self.subTest(settings=settings, caller=caller):
+                code, out, fake = self.run_upgrade(keel_routes(settings, caller))
+                self.assertEqual(code, 2)
+                self.assertTrue(out.splitlines()[-1].startswith("FAIL pins: "), out)
+                self.assertEqual(self.keel_calls(fake), [])
+
+    def test_a_caller_that_calls_keel_twice_or_not_at_all_fails(self):
+        for text in (caller_at(V1) + f"  again:\n    uses: quiet-node/keel/.github/workflows/pr-check.yml@{V1}\n", caller_at(V1).replace("quiet-node/keel", "someone/else")):
+            with self.subTest(text=text):
+                routes = keel_routes()
+                routes[("GET", CALLER_PATH)] = ok(contents(text))
+                code, out, fake = self.run_upgrade(routes)
+                self.assertEqual(code, 2)
+                self.assertTrue(out.splitlines()[-1].startswith("FAIL pins: "), out)
+                self.assertEqual(self.keel_calls(fake), [])
+
+    def test_no_caller_fails_naming_setup(self):
+        routes = keel_routes()
+        routes[("GET", CALLER_PATH)] = NOT_FOUND
+        code, out, _ = self.run_upgrade(routes)
+        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL pins: no caller on main; run /keel:setup first"))
+
+    def test_no_settings_pin_fails(self):
+        routes = keel_routes()
+        routes[("GET", SETTINGS_PATH)] = NOT_FOUND
+        code, out, _ = self.run_upgrade(routes)
+        self.assertEqual(code, 2)
+        self.assertTrue(out.splitlines()[-1].startswith("FAIL pins: .claude/settings.json"), out)
+
+    def test_a_release_tag_that_is_not_a_safe_name_never_reaches_a_url(self):
+        for tag in ("../../x", "v1/../../repos", "v1?x=1", "", "-v1", "v1..2", "v1\n"):
+            with self.subTest(tag=tag):
+                routes = keel_routes()
+                routes[("GET", f"repos/{KEEL}/releases/latest")] = ok({"tag_name": tag})
+                code, out, fake = self.run_upgrade(routes)
+                self.assertEqual(code, 2)
+                self.assertTrue(out.splitlines()[-1].startswith("FAIL release: "), out)
+                self.assertFalse([path for path in self.keel_calls(fake) if "/git/" in path], fake.keys())
+
+    def test_an_annotated_tag_is_peeled_to_its_commit(self):
+        self.tree = TREES[V2]
+        routes = keel_routes(V2, V2)
+        routes[("GET", f"repos/{KEEL}/git/ref/tags/v0.2.0")] = ok({"object": {"type": "tag", "sha": "5" * 40}})
+        routes[("GET", f"repos/{KEEL}/git/tags/{'5' * 40}")] = ok({"object": {"type": "commit", "sha": V2}})
+        _, out, _ = self.run_upgrade(routes)
+        self.assertIn(f"PASS release: v0.2.0 at {V2}, on Keel's main\n", out)
+
+    def test_a_tag_whose_commit_is_not_a_full_hash_fails(self):
+        routes = keel_routes()
+        routes[("GET", f"repos/{KEEL}/git/ref/tags/v0.2.0")] = ok({"object": {"type": "commit", "sha": "main"}})
+        code, out, fake = self.run_upgrade(routes)
+        self.assertEqual(code, 2)
+        self.assertTrue(out.splitlines()[-1].startswith("FAIL release: "), out)
+
+    def test_a_release_that_is_not_on_keel_main_fails(self):
+        self.tree = TREES[OFF]
+        code, out, fake = self.run_upgrade(keel_routes(V1, V1, ("v0.2.0", OFF)))
+        self.assertEqual(code, 2)
+        self.assertEqual(out.splitlines()[-1], f"FAIL release: v0.2.0 points at {OFF}, which is not on Keel's main")
+        self.assert_only_reads(fake)
 
 
 if __name__ == "__main__":
