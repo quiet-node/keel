@@ -1,19 +1,29 @@
 """Load and validate a project's .claude/keel.toml, match paths against its globs, and find rules paths.
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
-ConfigError, and rules_paths() with the git helpers it is built from (commit_hash, squash_tree,
-diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links, landing_index, names_of, landings, rules_among,
-ChangeError, CheckoutError).
+ConfigError, FORMAT, MIGRATIONS, migrate(), and rules_paths() with the git helpers it is built
+from (commit_hash, squash_tree, diff, parse_raw, read_blobs, tree_links, fold, follow, fold_links,
+landing_index, names_of, landings, rules_among, ChangeError, CheckoutError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
 library only. Python 3.13 or later (glob.translate) and git 2.40 or
 later (--attr-source).
+
+    keel_config.py migrate
+
+reads keel.toml text on stdin and prints it in format FORMAT on stdout: byte for byte when no
+migration applies, else written with skills/setup/project_files.py's toml_text. Exit 2 with one
+line on stderr when the text is not a valid keel.toml. /keel:upgrade runs this command from the
+release it moves a project to, so every release keeps it.
 """
 
+import argparse
 import functools
 import glob
+import importlib.util
 import json
 import re
 import subprocess
+import sys
 import tomllib
 import unicodedata
 from pathlib import Path, PurePosixPath
@@ -24,6 +34,10 @@ SCHEMA_PATH = Path(__file__).resolve().parent / "keel.schema.json"
 ALWAYS_RULES = (".claude/keel.toml", ".gitmodules")
 # A symbolic link or a submodule on either side of a change makes its path a rules path.
 LINK_MODES = frozenset({"120000", "160000"})
+# The keel.toml format this Keel reads: the schema's version.const.
+FORMAT = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))["properties"]["version"]["const"]
+# n -> a function that returns a format n config, as a dict, turned into format n + 1; one per format below FORMAT.
+MIGRATIONS = {}
 
 
 def type_name(value):
@@ -147,10 +161,12 @@ def load_file(path):
 
 
 def loads(data, label):
-    """Parse and validate keel.toml bytes; label names their source in a one-line error.
+    """Parse, migrate, and validate keel.toml bytes; label names their source in a one-line error.
 
     This is the one place a config is decoded: strictly as UTF-8, as TOML requires, and with no
-    newline translation, so a file and a git blob holding the same bytes are judged alike.
+    newline translation, so a file and a git blob holding the same bytes are judged alike. An
+    older format is migrated in memory before validation, so this Keel reads a file an older Keel
+    wrote until the upgrade pull request rewrites it.
     """
     try:
         config = tomllib.loads(data.decode("utf-8"))
@@ -158,11 +174,42 @@ def loads(data, label):
         raise ConfigError(f"{label}: invalid TOML: {error}") from error
     except RecursionError as error:
         raise ConfigError(f"{label}: invalid TOML: nested too deeply") from error
+    config = migrate(config)
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     errors = validate(config, schema, schema)
     if errors:
         raise ConfigError("\n".join(errors))
     return config
+
+
+def migrate(config):
+    """Return config turned into format FORMAT, one MIGRATIONS step per format; config itself when no step starts at its version.
+
+    Pure: each step returns a new dict. A version no step starts at, such as FORMAT, a newer
+    format, or one that is not an integer, is left for validation to judge.
+    """
+    version = config.get("version")
+    if type(version) is not int or version not in MIGRATIONS:
+        return config
+    for step in range(version, FORMAT):
+        config = MIGRATIONS[step](config)
+    return config
+
+
+def migrate_text(data):
+    """Return keel.toml bytes in format FORMAT: data itself when no migration applies, else the migrated config as toml_text writes it.
+
+    Raises ConfigError for data that is not a valid keel.toml once migrated, and ValueError when
+    toml_text cannot write the migrated config. project_files is imported by its path, since
+    python3 -I leaves shared/'s sibling folders off sys.path.
+    """
+    config = loads(data, "stdin")
+    if config == tomllib.loads(data.decode("utf-8")):
+        return data
+    spec = importlib.util.spec_from_file_location("project_files", Path(__file__).resolve().parents[1] / "skills" / "setup" / "project_files.py")
+    project_files = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(project_files)
+    return project_files.toml_text(config).encode("utf-8")
 
 
 def load(project_dir):
@@ -555,3 +602,21 @@ def rules_paths(repo_dir, base, head, config):
     tree = squash_tree(repo_dir, base_hash, head_hash)
     link_sets = [landings(repo_dir, base_hash, skip_checkout=True), landings(repo_dir, head_hash), landings(repo_dir, tree)]
     return rules_among(parse_raw(diff(repo_dir, base_hash, tree, "--raw")), config, link_sets)
+
+
+def main(argv=None):
+    """Run the migrate command and return the exit code."""
+    parser = argparse.ArgumentParser(prog="keel_config.py", description="Print keel.toml text from stdin in this Keel's format.")
+    parser.add_argument("command", choices=["migrate"])
+    parser.parse_args(argv)
+    try:
+        out = migrate_text(sys.stdin.buffer.read())
+    except (ConfigError, ValueError) as error:
+        print("error: " + "; ".join(str(error).splitlines()), file=sys.stderr)
+        return 2
+    sys.stdout.buffer.write(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
