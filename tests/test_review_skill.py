@@ -170,6 +170,13 @@ class SkillTest(unittest.TestCase):
                 self.assertIn(result, text)
         self.assertIn("commit a test that fails first, then the fix", text)
 
+    def test_a_stopped_round_waits_for_the_owner(self):
+        stopped = next(line for line in body().split("\n") if line.startswith("    - `stopped`:"))
+        for needle in ("Show the `stopped` line `finish` printed", "ask the owner whether to run the next round",
+                       "Run it only when the owner's own words say go; never on your own"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, stopped)
+
     def test_writing_rules(self):
         fields, text = split(SKILL)
         self.assertIsNone(BANNED.search(fields["description"] + text))

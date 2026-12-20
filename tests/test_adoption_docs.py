@@ -128,6 +128,9 @@ class AdoptionDocsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, review)
 
+    def test_readme_settings_fixes_the_automatic_rounds(self):
+        self.assertIn("the five review rounds that run with no word from the owner", section(README, "## Settings"))
+
     def test_readme_settings_names_every_schema_key(self):
         settings = section(README, "## Settings")
         schema = json.loads((ROOT / "shared" / "keel.schema.json").read_text(encoding="utf-8"))
