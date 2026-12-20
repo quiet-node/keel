@@ -667,6 +667,16 @@ class FetchTest(UpgradeCase):
     def test_a_symbolic_link_to_the_pr_check_folder_is_never_followed(self):
         self.refuse_a_linked_folder(["skills/pr-check/keel-pr-check.yml"], "FAIL upgrade: cannot read the caller of v0.3.0")
 
+    def test_a_caller_or_schema_over_the_size_cap_is_refused(self):
+        cases = {
+            "the caller": ({"skills/pr-check/keel-pr-check.yml": NEW_TEMPLATE + "#" * 2400}, format_2_schema(), "FAIL upgrade: cannot read the caller of v0.3.0"),
+            "the schema": ({}, format_2_schema() + " " * 200, "FAIL upgrade: cannot read the keel.toml format of v0.3.0"),
+        }
+        for name, (files, schema, last) in cases.items():
+            with self.subTest(name), mock.patch.object(upgrade, "FILE_CAP", 2400):
+                sha = self.release(files, schema=schema, migrations=[TO_FORMAT_2])
+                self.refused(self.routes(sha, LABELLED), last)
+
     def test_a_release_format_that_cannot_be_read_is_refused(self):
         cases = {"no schema": None, "not JSON": "{", "a const that is text": '{"properties": {"version": {"const": "2"}}}', "a const that is a bool": '{"properties": {"version": {"const": true}}}'}
         for name, schema in cases.items():
