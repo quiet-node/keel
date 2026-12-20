@@ -153,7 +153,19 @@ class ValidateTest(unittest.TestCase):
         self.assertIn("items[0].who: only the open item has one", self.errors(bad))
 
     def test_text_must_be_one_clean_line(self):
-        for title in ("two\nlines", "tab\there", "line\u2028sep", "a" * 121, " padded", ""):
+        for title in (
+            "two\nlines",
+            "tab\there",
+            "line\u2028sep",
+            "a" * 121,
+            " padded",
+            "",
+            "bidi\u202eoverride",
+            "zero\u200bwidth",
+            "isolate\u2066x",
+            "private\ue000use",
+            "unassigned\U000e0fff",
+        ):
             with self.subTest(title=title):
                 bad = copy.deepcopy(PLAN)
                 bad["items"][0]["title"] = title
@@ -169,6 +181,12 @@ class ValidateTest(unittest.TestCase):
             "Due 2026-12-20",
             "Step 3 of 5",
             "Step 3/5",
+            "Use _emphasis_",
+            "Some <b>html</b>",
+            "A | pipe",
+            "A `code` word",
+            "A back\\slash",
+            "# heading",
         ):
             with self.subTest(title=title):
                 bad = copy.deepcopy(PLAN)
@@ -177,6 +195,21 @@ class ValidateTest(unittest.TestCase):
                     "items[3].title: must be plain words, with no markup, icon, checkbox, date, or count",
                     self.errors(bad),
                 )
+
+    def test_open_line_stays_within_the_line_limit(self):
+        bad = copy.deepcopy(PLAN)
+        bad["items"][1].update(title="t" * 120, who="w" * 120)
+        self.assertIn("items[1]: the open line is longer than 120 characters", self.errors(bad))
+        ok = copy.deepcopy(PLAN)
+        ok["items"][1].update(title="t" * 55, who="w" * 51)
+        self.assertEqual(self.errors(ok), [])
+        self.assertLessEqual(max(map(len, roadmap.render(ok, detail=False).splitlines())), 120)
+
+    def test_a_name_may_start_with_a_hash_but_a_title_may_not(self):
+        self.assertEqual(self.errors(plan(name="#12 Export notes")), [])
+        bad = copy.deepcopy(PLAN)
+        bad["items"][0]["steps"][0]["title"] = "#12 first"
+        self.assertTrue(self.errors(bad))
 
     def test_errors_never_quote_the_input(self):
         bad = copy.deepcopy(PLAN)
