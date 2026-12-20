@@ -324,24 +324,27 @@ def release_bytes(tree, path, cap):
     return data
 
 
-def release_format(tree, tag):
-    """Return the keel.toml format of the release fetched at tree: version.const of its schema, read as JSON and nothing else."""
+def release_schema(tree, tag):
+    """Return the keel.toml schema of the release fetched at tree, read as JSON data; raise Stop unless its version.const, the format, is an integer."""
     try:
-        found = json.loads(release_bytes(tree, SCHEMA, FILE_CAP))["properties"]["version"]["const"]
+        schema = json.loads(release_bytes(tree, SCHEMA, FILE_CAP))
+        found = schema["properties"]["version"]["const"]
     except (ValueError, KeyError, TypeError, RecursionError):
         found = None
     if type(found) is not int:
         raise Stop(f"FAIL upgrade: cannot read the keel.toml format of {tag}")
-    return found
+    return schema
 
 
-def migrate(keel_text, owners, target, migrations, tag, default):
-    """Return keel_text moved to format target by the steps of migrations(), the bytes of a migrations.json, read only when the format changed.
+def migrate(keel_text, owners, schema, migrations, tag, default):
+    """Return keel_text moved to the format of schema by the steps of migrations(), the bytes of a migrations.json, read only when the format changed.
 
     The steps are data that this Keel applies with its own code, so nothing of the release runs. A
-    file already in format target is returned as it is; any other result must keep owners as
-    project.owners and be in format target.
+    file already in the format is returned as it is; any other result must keep owners as
+    project.owners, be in the format, and pass schema, checked by this Keel's validator. A schema
+    the validator cannot read, such as a pattern that is no regex, is refused.
     """
+    target = schema["properties"]["version"]["const"]
     version = tomllib.loads(keel_text).get("version")
     if type(version) is int and version == target:
         return keel_text
@@ -357,18 +360,25 @@ def migrate(keel_text, owners, target, migrations, tag, default):
     project = config.get("project")
     if type(config.get("version")) is not int or config["version"] != target or not isinstance(project, dict) or project.get("owners") != owners:
         raise Stop(f"FAIL upgrade: the migration of {tag} gave no valid keel.toml; check it by hand")
+    try:
+        errors = keel_config.validate(config, schema, schema)
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError, RecursionError, re.error):
+        raise Stop(f"FAIL upgrade: cannot read the keel.toml format of {tag}") from None
+    if errors:
+        raise Stop(f"FAIL upgrade: the migration of {tag} gave no valid keel.toml; check it by hand")
     return text
 
 
 def release_files(keel_text, owners, installed, tag, release, default):
     """Return (caller text, keel.toml text) as the release writes them: its caller pinned at itself, and keel.toml in its format.
 
-    When the release is installed, the caller template, the format, and migrations.json are this
-    Keel's own, and its schema validates the result. Otherwise the three are read as data from
-    the release's tree, fetched by its hash, and no file of it runs.
+    When the release is installed, the caller template, the schema, and migrations.json are this
+    Keel's own, and the result is loaded as this Keel loads any keel.toml. Otherwise the three are
+    read as data from the release's tree, fetched by its hash, and no file of it runs.
     """
     if release == installed:
-        text = migrate(keel_text, owners, keel_config.FORMAT, keel_config.MIGRATIONS_PATH.read_bytes, tag, default)
+        schema = json.loads(keel_config.SCHEMA_PATH.read_text(encoding="utf-8"))
+        text = migrate(keel_text, owners, schema, keel_config.MIGRATIONS_PATH.read_bytes, tag, default)
         keel_config.loads(text.encode("utf-8"), KEEL_TOML)
         return setup.caller_text(release), text
     with release_tree(release) as tree:
@@ -378,7 +388,7 @@ def release_files(keel_text, owners, installed, tag, release, default):
             raise Stop(f"FAIL upgrade: cannot read the caller of {tag}") from None
         if template.count(ZEROS) != 1:
             raise Stop(f"FAIL upgrade: the caller of {tag} must hold exactly one zero hash")
-        migrated = migrate(keel_text, owners, release_format(tree, tag), lambda: release_bytes(tree, MIGRATIONS, keel_config.MIGRATIONS_CAP), tag, default)
+        migrated = migrate(keel_text, owners, release_schema(tree, tag), lambda: release_bytes(tree, MIGRATIONS, keel_config.MIGRATIONS_CAP), tag, default)
         return template.replace(ZEROS, release), migrated
 
 
