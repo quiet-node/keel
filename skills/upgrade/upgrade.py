@@ -139,15 +139,20 @@ def full_sha(value, what, step):
     return value
 
 
+def tag_name(tag, step):
+    """Return tag when it is a tag name safe in a URL path; raise Stop naming step otherwise."""
+    if not isinstance(tag, str) or not TAG.fullmatch(tag) or ".." in tag:
+        raise Stop(f"FAIL {step}: {tag!r} is not a tag name Keel uses")
+    return tag
+
+
 def tag_commit(tag, step):
     """Return the commit Keel's tag names, peeling an annotated tag; None when Keel has no such tag.
 
     The tag is read through git/ref/tags, which a branch of the same name cannot shadow.
     """
-    if not isinstance(tag, str) or not TAG.fullmatch(tag) or ".." in tag:
-        raise Stop(f"FAIL {step}: {tag!r} is not a tag name Keel uses")
     try:
-        target = gh_json(step, "api", f"repos/{KEEL}/git/ref/tags/{tag}", missing_ok=True)["object"]
+        target = gh_json(step, "api", f"repos/{KEEL}/git/ref/tags/{tag_name(tag, step)}", missing_ok=True)["object"]
     except NotFound:
         return None
     if target["type"] == "tag":
@@ -173,26 +178,35 @@ def on_main(sha, step):
     return compare(sha, "main", step) in ("ahead", "identical")
 
 
-def read_pins(repo):
-    """Return the Pins of the default branch; raise Stop unless the caller exists, both pins are full hashes, and settings.json names Keel's repository.
+def settings_pin(text):
+    """Return the Keel commit settings.json text pins; raise ValueError, its message ending the sentence "settings.json ...", unless the pin is a full hash and the source names Keel's repository.
 
     Claude Code loads the marketplace named keel from settings.json, so a source other than
     project_files.KEEL_SOURCE, apart from its ref, would load another repository's plugin.
     """
+    try:
+        source = project_files.read_settings(text)["extraKnownMarketplaces"]["keel"]["source"]
+    except (ValueError, KeyError, TypeError):
+        source = None
+    ref = source.get("ref") if isinstance(source, dict) else None
+    if not isinstance(ref, str) or not FULL_SHA.fullmatch(ref):
+        raise ValueError("must pin Keel at a full 40-character commit hash (extraKnownMarketplaces.keel.source.ref)")
+    if {key: value for key, value in source.items() if key != "ref"} != project_files.KEEL_SOURCE:
+        raise ValueError(f"does not pin Keel's repository {KEEL}; fix it by hand")
+    return ref
+
+
+def read_pins(repo):
+    """Return the Pins of the default branch; raise Stop unless the caller exists, both pins are full hashes, and settings.json names Keel's repository."""
     default = repo["default_branch"]
     caller = file_on(repo, CALLER, default, "pins")
     if caller is None:
         raise Stop(f"FAIL pins: no caller on {default}; run /keel:setup first")
     settings = file_on(repo, SETTINGS, default, "pins")
     try:
-        source = project_files.read_settings(settings)["extraKnownMarketplaces"]["keel"]["source"]
-    except (ValueError, KeyError, TypeError):
-        source = None
-    ref = source.get("ref") if isinstance(source, dict) else None
-    if not isinstance(ref, str) or not FULL_SHA.fullmatch(ref):
-        raise Stop(f"FAIL pins: {SETTINGS} on {default} must pin Keel at a full 40-character commit hash (extraKnownMarketplaces.keel.source.ref)")
-    if {key: value for key, value in source.items() if key != "ref"} != project_files.KEEL_SOURCE:
-        raise Stop(f"FAIL pins: {SETTINGS} on {default} does not pin Keel's repository {KEEL}; fix it by hand")
+        ref = settings_pin(settings)
+    except ValueError as error:
+        raise Stop(f"FAIL pins: {SETTINGS} on {default} {error}") from None
     calls = [ref.partition("@")[2] for ref in USES.findall(caller) if ref.partition("@")[0] == KEEL_WORKFLOW]
     if len(calls) != 1 or not FULL_SHA.fullmatch(calls[0]):
         raise Stop(f"FAIL pins: {CALLER} on {default} must call {KEEL_WORKFLOW} once, at a full 40-character commit hash")
