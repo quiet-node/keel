@@ -676,6 +676,19 @@ class FetchTest(UpgradeCase):
                 sha = self.release(schema=format_2_schema(), migrations=migrations)
                 self.refused(self.routes(sha, keel_toml), "FAIL upgrade: the migration of v0.3.0 gave no valid keel.toml; check it by hand")
 
+    def test_a_migration_the_release_s_schema_refuses_is_refused(self):
+        sha = self.release(schema=format_2_schema(), migrations=[step()])
+        self.refused(self.routes(sha, LABELLED), "FAIL upgrade: the migration of v0.3.0 gave no valid keel.toml; check it by hand")
+
+    def test_a_release_schema_that_cannot_be_read_is_refused(self):
+        bad_pattern, bad_ref = json.loads(format_2_schema()), json.loads(format_2_schema())
+        bad_pattern["properties"]["project"]["properties"]["owners"] = {"type": "array", "items": {"type": "string", "pattern": "(", "description": "a login"}}
+        bad_ref["properties"]["labels"] = {"$ref": "#/nowhere"}
+        for name, schema in {"a pattern that is no regex": bad_pattern, "a $ref to nothing": bad_ref}.items():
+            with self.subTest(name):
+                sha = self.release(schema=json.dumps(schema), migrations=[TO_FORMAT_2])
+                self.refused(self.routes(sha, LABELLED), "FAIL upgrade: cannot read the keel.toml format of v0.3.0")
+
     def test_a_hash_keel_does_not_hold_is_refused(self):
         self.release()
         code, out, fake = self.run_upgrade(self.routes("5" * 40))
