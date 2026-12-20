@@ -1,9 +1,9 @@
 """Load and validate a project's .claude/keel.toml, match paths against its globs, and find rules paths.
 
 This is the API Keel's skills and checks import: load(), load_file(), loads(), matches(),
-ConfigError, FORMAT, MIGRATIONS_PATH, read_migrations(), apply_migrations(), migrate_text(), and
-rules_paths() with the git helpers it is built from (commit_hash, squash_tree, diff, parse_raw,
-read_blobs, tree_links, fold, follow, fold_links, landing_index, names_of, landings, rules_among,
+ConfigError, FORMAT, MIGRATIONS_PATH, read_migrations(), apply_migrations(), and rules_paths()
+with the git helpers it is built from (commit_hash, squash_tree, diff, parse_raw, read_blobs,
+tree_links, fold, follow, fold_links, landing_index, names_of, landings, rules_among,
 ChangeError, CheckoutError).
 The schema keywords used by shared/keel.schema.json are interpreted here with the standard
 library only. Python 3.13 or later (glob.translate) and git 2.40 or
@@ -173,7 +173,7 @@ def loads(data, label):
     An older format is migrated in memory before validation, so this Keel reads a file an older
     Keel wrote until the upgrade pull request rewrites it.
     """
-    return migrated(data, label)[1]
+    return migrated(data, label)
 
 
 def parse(text, label):
@@ -415,7 +415,7 @@ def apply_migrations(text, steps, target):
 
 
 def migrated(data, label):
-    """Return (text, config): keel.toml bytes decoded, turned into format FORMAT, parsed, and validated.
+    """Return the config of keel.toml bytes: decoded, turned into format FORMAT in memory, parsed, and validated.
 
     This is the one place a config is decoded: strictly as UTF-8, as TOML requires, and with no
     newline translation, so a file and a git blob holding the same bytes are judged alike. When a
@@ -440,15 +440,7 @@ def migrated(data, label):
     errors = validate(config, schema, schema)
     if errors:
         raise ConfigError("\n".join(errors))
-    return text, config
-
-
-def migrate_text(data):
-    """Return keel.toml bytes in format FORMAT: data itself when no migration applies, else the text the steps of migrations.json write.
-
-    Raise ConfigError for data that is not a valid keel.toml once migrated.
-    """
-    return migrated(data, "stdin")[0].encode("utf-8")
+    return config
 
 
 def load(project_dir):

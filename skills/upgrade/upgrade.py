@@ -18,8 +18,10 @@ that file with every line indented four spaces:
 5. upgrade or sync, decided by ancestry alone, never by dates or names. When the newest release
    is ahead of a pin and behind none, the upgrade pull request: the settings pin moved with every
    other key kept, the whole caller replaced by the release's, and keel.toml rewritten when the
-   release's own migrate command changes it. A release other than the installed one is fetched
-   by its full hash into a temporary folder, and its migrate command runs there with PATH alone.
+   release's format is newer: this Keel's own code applies the release's migrations.json, data
+   only, line by line. A release other than the installed one is fetched by its full hash into a
+   temporary folder, and its caller, schema, and migrations.json are read there as data; no file
+   of it runs, and a step this Keel cannot apply is refused.
    Without --yes the run shows each file and asks; with --yes it opens one chore ticket, pushes
    chore/<n>-keel-upgrade from a temporary worktree, opens the pull request, and installs
    nothing. Else, when both pins are equal and ahead of the installed Keel, the sync: with --yes
@@ -45,7 +47,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))  # the shared modules live in shared/, beside skills/
@@ -81,8 +83,9 @@ from setup import (  # noqa: E402
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]  # the installed Keel
 KEEL = "quiet-node/keel"
 KEEL_URL = "https://github.com/quiet-node/keel"  # fetched by a full commit hash only, never a name
-MIGRATE_TIMEOUT = 30  # seconds the release's migrate command may run
-OUTPUT_CAP = 1 << 20  # bytes of keel.toml the release's migrate command may print
+FILE_CAP = 1 << 16  # bytes the caller or the schema of a fetched release may hold
+SCHEMA = "shared/keel.schema.json"  # the keel.toml schema, read for its format only, in Keel's tree
+MIGRATIONS = "shared/migrations.json"  # the keel.toml migrations, data only, in Keel's tree
 CLAUDE_TIMEOUT = 300  # seconds one claude plugin command may run
 KEEL_REPO = {"full_name": KEEL}  # Keel's repository, as setup.file_on takes it
 CALLER_TEMPLATE = "skills/pr-check/keel-pr-check.yml"  # the caller, with zeros for the pin, in Keel's tree
@@ -277,7 +280,7 @@ def check_old_caller(pins):
 
 
 def shown(data):
-    """Return the first line of data, bytes a fetched command wrote, with each character a terminal could act on as ?."""
+    """Return the first line of data, bytes a command wrote, with each character a terminal could act on as ?."""
     line = next((line for line in data.decode("utf-8", "replace").splitlines() if line.strip()), "no message")
     return "".join(char if char.isprintable() else "?" for char in line.strip())
 
@@ -301,55 +304,75 @@ def release_tree(release):
         yield tree
 
 
-def run_migration(tree, keel_text, tag):
-    """Return keel_text as the migrate command of the release checked out at tree prints it.
+def release_bytes(tree, path, cap):
+    """Return the bytes of path in the fetched tree; raise ValueError when it or a folder above it is a symbolic link, it is not a regular file, or it holds more than cap bytes.
 
-    The command is the release's code, run before any review, so it gets only PATH: no GH_TOKEN or
-    other secret. It runs in the temporary folder, for at most MIGRATE_TIMEOUT seconds, and what it
-    prints is read up to OUTPUT_CAP bytes and must be UTF-8 TOML. Its output goes through files,
-    so memory stays bounded whatever it prints.
+    So a link in a release cannot make /keel:upgrade read a file of this machine.
     """
-    command = [sys.executable, "-I", str(tree / "shared" / "keel_config.py"), "migrate"]
-    with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        given.write(keel_text.encode("utf-8"))
-        given.seek(0)
-        try:
-            done = subprocess.run(command, stdin=given, stdout=out, stderr=err, cwd=tree.parent, env={"PATH": os.environ.get("PATH", os.defpath)}, timeout=MIGRATE_TIMEOUT, check=False)
-        except subprocess.TimeoutExpired:
-            raise Stop(f"FAIL upgrade: the migration of {tag} did not finish within {MIGRATE_TIMEOUT} s") from None
-        except OSError as error:
-            raise Stop(f"FAIL upgrade: cannot run the migration of {tag}: {error.strerror}") from None
-        if done.returncode != 0:
-            err.seek(0)
-            raise Stop(f"FAIL upgrade: the migration of {tag} failed: {shown(err.read(OUTPUT_CAP))}")
-        out.seek(0)
-        data = out.read(OUTPUT_CAP + 1)
-    if len(data) > OUTPUT_CAP:
-        raise Stop(f"FAIL upgrade: the migration of {tag} printed more than {OUTPUT_CAP} bytes")
+    place = tree
+    for part in PurePosixPath(path).parts:
+        place = place / part
+        if place.is_symlink():
+            raise ValueError(f"{path} passes through a symbolic link")
+    if not place.is_file():
+        raise ValueError(f"{path} is not a file")
+    with place.open("rb") as file:
+        data = file.read(cap + 1)
+    if len(data) > cap:
+        raise ValueError(f"{path} holds more than {cap} bytes")
+    return data
+
+
+def release_format(tree, tag):
+    """Return the keel.toml format of the release fetched at tree: version.const of its schema, read as JSON and nothing else."""
     try:
-        text = data.decode("utf-8")
-        tomllib.loads(text)
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
-        raise Stop(f"FAIL upgrade: the migration of {tag} printed no keel.toml") from None
-    return text
+        found = json.loads(release_bytes(tree, SCHEMA, FILE_CAP))["properties"]["version"]["const"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        found = None
+    if type(found) is not int:
+        raise Stop(f"FAIL upgrade: cannot read the keel.toml format of {tag}")
+    return found
 
 
-def release_files(keel_text, installed, tag, release):
-    """Return (caller text, keel.toml text) as the release writes them: its caller pinned at itself, and keel.toml migrated by its code.
+def migrate(keel_text, target, migrations, tag, default):
+    """Return keel_text moved to format target by the steps of migrations(), the bytes of a migrations.json, read only when the format changed.
 
-    When the release is installed, that is this Keel's own template and migrate; otherwise both
-    come from the release's tree, fetched by its hash.
+    The steps are data that this Keel applies with its own code, so nothing of the release runs. A
+    file already in format target is returned as it is.
+    """
+    version = tomllib.loads(keel_text).get("version")
+    if type(version) is int and version == target:
+        return keel_text
+    try:
+        steps = keel_config.read_migrations(migrations())
+    except (OSError, ValueError):
+        raise Stop(f'FAIL upgrade: {tag} needs a keel.toml change this Keel cannot apply; install {tag} by hand (README "Updating Keel"), type /reload-plugins, then run /keel:upgrade') from None
+    try:
+        return keel_config.apply_migrations(keel_text, steps, target)
+    except ValueError as error:
+        raise Stop(f"FAIL upgrade: cannot migrate {KEEL_TOML} on {default} to {tag}: {error}; fix it by hand") from None
+
+
+def release_files(keel_text, installed, tag, release, default):
+    """Return (caller text, keel.toml text) as the release writes them: its caller pinned at itself, and keel.toml in its format.
+
+    When the release is installed, the caller template, the format, and migrations.json are this
+    Keel's own, and its schema validates the result. Otherwise the three are read as data from
+    the release's tree, fetched by its hash, and no file of it runs.
     """
     if release == installed:
-        return setup.caller_text(release), keel_config.migrate_text(keel_text.encode("utf-8")).decode("utf-8")
+        text = migrate(keel_text, keel_config.FORMAT, keel_config.MIGRATIONS_PATH.read_bytes, tag, default)
+        keel_config.loads(text.encode("utf-8"), KEEL_TOML)
+        return setup.caller_text(release), text
     with release_tree(release) as tree:
         try:
-            template = (tree / CALLER_TEMPLATE).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            template = release_bytes(tree, CALLER_TEMPLATE, FILE_CAP).decode("utf-8")
+        except ValueError:
             raise Stop(f"FAIL upgrade: cannot read the caller of {tag}") from None
         if template.count(ZEROS) != 1:
             raise Stop(f"FAIL upgrade: the caller of {tag} must hold exactly one zero hash")
-        return template.replace(ZEROS, release), run_migration(tree, keel_text, tag)
+        migrated = migrate(keel_text, release_format(tree, tag), lambda: release_bytes(tree, MIGRATIONS, keel_config.MIGRATIONS_CAP), tag, default)
+        return template.replace(ZEROS, release), migrated
 
 
 def blob_hash(text):
@@ -433,7 +456,7 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
     """Show, then on the owner's yes, the approval code yes, open the pull request that moves both pins to the release.
 
     It sets the settings pin, keeping every other key, replaces the whole caller with the
-    release's, and rewrites keel.toml when the release's migration changes it. The pull request
+    release's, and rewrites keel.toml when the release's format is newer. The pull request
     must pass the required check, so its files are all rules paths or none are.
     When the branch or the pull request fails after the ticket opened, the ticket is closed as not planned.
     """
@@ -447,7 +470,7 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
         settings = project_files.pin_settings(pins.settings_text, release)
     except ValueError as error:
         raise Stop(f"FAIL upgrade: {SETTINGS} on {default} {error}; fix it by hand") from None
-    caller, migrated = release_files(keel_text, installed, tag, release)
+    caller, migrated = release_files(keel_text, installed, tag, release, default)
     base = {SETTINGS: pins.settings_text, CALLER: pins.caller_text, KEEL_TOML: keel_text}
     files = {path: text for path, text in {SETTINGS: settings, CALLER: caller, KEEL_TOML: migrated}.items() if text != base[path]}
     rules = [keel_config.matches(path, globs) for path in files]
