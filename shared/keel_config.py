@@ -337,7 +337,7 @@ def value_end(lines, index, end):
 def text_operation(lines, operation, newline):
     """Apply operation to keel.toml lines in place, editing only the lines it must, so comments and layout stay.
 
-    New lines end with newline. Raise ValueError when the table or key is not where a line editor
+    New lines end with newline; add_default puts its line after the last line of the table that is neither blank nor a comment, so a comment above the next header stays with it. Raise ValueError when the table or key is not where a line editor
     finds it: a header [name] of dotted bare keys, and a line key = value inside it.
     """
     kind = operation["op"]
@@ -360,7 +360,7 @@ def text_operation(lines, operation, newline):
         if place is None:
             lines += [newline, f"[{table}]{newline}", added]
         else:
-            lines.insert(max((index + 1 for index in range(*place) if lines[index].strip()), default=place[0]), added)
+            lines.insert(max((index + 1 for index in range(*place) if lines[index].strip() and not lines[index].lstrip().startswith("#")), default=place[0]), added)
         return
     if place is None:
         raise ValueError(f"has no header [{table}]")
