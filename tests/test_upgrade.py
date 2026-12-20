@@ -160,7 +160,12 @@ class UpgradeCase(SetupCase):
         self.tree = TREES[V1]
         plugin = self.tmp / "plugin"
         write_files(plugin, {".claude-plugin/plugin.json": '{"name": "keel", "version": "0.1.0"}\n'})
-        for patch in (mock.patch.object(upgrade, "PLUGIN_ROOT", plugin), mock.patch.object(upgrade, "plugin_tree", lambda root: self.tree)):
+        patches = (
+            mock.patch.object(upgrade, "PLUGIN_ROOT", plugin),
+            mock.patch.object(upgrade, "plugin_tree", lambda root: self.tree),
+            mock.patch.object(upgrade, "KEEL_URL", str(self.tmp / "no-keel.git")),  # no test reaches GitHub
+        )
+        for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -320,7 +325,7 @@ class DecideTest(UpgradeCase):
             "pins ahead of the release": ((V3, V3, ("v0.2.0", V2), V3), 0, f"PASS upgrade: Keel {V3} installed and pinned, ahead of the newest release v0.2.0"),
             "pins ahead of the installed Keel": ((V2, V2, ("v0.2.0", V2), V1), 1, f"ASK sync: install Keel {V2} on this machine"),
             "unreleased pins ahead of the installed Keel": ((V3, V3, ("v0.2.0", V2), V1), 1, f"ASK sync: install Keel {V3} on this machine"),
-            "release ahead of the pins": ((V1, V1, ("v0.2.0", V2), V1), 1, f"ASK upgrade: move Keel from {V1} to v0.2.0 ({V2})"),
+            "release ahead of the pins": ((V1, V1, ("v0.2.0", V2), V2), 1, f"ASK upgrade: move Keel from {V1} to v0.2.0 ({V2})"),
             "release ahead of one pin, equal to the other": ((V1, V2, ("v0.2.0", V2), V2), 1, f"ASK upgrade: move Keel from {V1} and {V2} to v0.2.0 ({V2})"),
         }
         for name, (state, code, last) in cases.items():
@@ -453,6 +458,108 @@ class PlanTest(UpgradeCase):
                 self.assertEqual(code, 2, out)
                 self.assertTrue(out.splitlines()[-1].startswith("FAIL upgrade: "), out)
                 self.assert_only_reads(fake)
+
+
+
+# The migrate command of a fetched release for FetchTest: it records its environment and folder, then
+# prints stdin with one comment added. BODY is replaced per test.
+FAKE_MIGRATE = """import os, sys
+with open(RECORD, "w", encoding="utf-8") as record:
+    record.write(os.getcwd() + "\\n" + "\\n".join(sorted(os.environ)))
+data = sys.stdin.buffer.read()
+BODY
+"""
+PRINT_MIGRATED = 'sys.stdout.buffer.write(data + b"# migrated by v0.3.0\\n")'
+NEW_TEMPLATE = TEMPLATE.replace("name: Keel pull request check", "name: Keel check v3")
+
+
+class FetchTest(UpgradeCase):
+    """A run by an installed Keel older than the newest release: the release's caller and migration come from its fetched tree."""
+
+    def setUp(self):
+        super().setUp()
+        self.keel = self.tmp / "keel.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.keel)], check=True)
+        self.work = self.tmp / "keel-work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
+        self.record = self.tmp / "record.txt"
+        patch = mock.patch.object(upgrade, "KEEL_URL", str(self.keel))
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ["GH_TOKEN"] = "secret"
+
+    def release(self, body=PRINT_MIGRATED, template=NEW_TEMPLATE):
+        """Commit a Keel release whose migrate command runs body, push it to the fake Keel, and return its hash."""
+        script = FAKE_MIGRATE.replace("RECORD", repr(str(self.record))).replace("BODY", body)
+        write_files(self.work, {"shared/keel_config.py": script, "skills/pr-check/keel-pr-check.yml": template})
+        for command in (["add", "-A"], ["commit", "-q", "-m", "release"], ["push", "-q", str(self.keel), "HEAD:refs/heads/main"]):
+            subprocess.run(["git", *command], cwd=self.work, env={**os.environ, "GIT_ALLOW_PROTOCOL": "file"}, capture_output=True, check=True)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True, check=True).stdout.strip()
+
+    def routes(self, sha):
+        """Return keel_routes with the newest release v0.3.0 at sha, on main and ahead of every pin."""
+        routes = keel_routes(V1, V1, ("v0.3.0", sha))
+        routes[("GET", f"repos/{KEEL}/git/commits/{sha}")] = ok({"sha": sha, "tree": {"sha": "e" * 40}})
+        routes[("GET", f"repos/{KEEL}/compare/{sha}...main?per_page=1")] = ok({"status": "identical"})
+        routes[("GET", f"repos/{KEEL}/compare/{V1}...{sha}?per_page=1")] = ok({"status": "ahead"})
+        return routes
+
+    def test_the_release_s_own_code_migrates_keel_toml_and_its_tree_gives_the_caller(self):
+        sha = self.release()
+        code, out, fake = self.run_upgrade(self.routes(sha))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.splitlines()[-1], f"ASK upgrade: move Keel from {V1} to v0.3.0 ({sha})")
+        for line in ("DIFF upgrade: .claude/keel.toml", "    +# migrated by v0.3.0", "    +name: Keel check v3", f"    +    uses: quiet-node/keel/.github/workflows/pr-check.yml@{sha}"):
+            with self.subTest(line=line):
+                self.assertIn(line + "\n", out)
+        cwd, *names = self.record.read_text(encoding="utf-8").splitlines()
+        self.assertIn("PATH", names)
+        for secret in ("GH_TOKEN", "HOME", "GIT_SSH_COMMAND"):
+            self.assertNotIn(secret, names)
+        self.assertFalse(Path(cwd).resolve().is_relative_to(self.root.resolve()))
+        self.assertFalse(Path(cwd).exists(), "the fetched tree is removed")
+        self.assert_only_reads(fake)
+
+    def test_a_hash_keel_does_not_hold_is_refused(self):
+        self.release()
+        missing = "5" * 40
+        code, out, fake = self.run_upgrade(self.routes(missing))
+        self.assertEqual(code, 2, out)
+        self.assertTrue(out.splitlines()[-1].startswith("FAIL upgrade: git fetch failed"), out)
+        self.assertFalse(self.record.exists())
+        self.assert_only_reads(fake)
+
+    def test_a_fetched_commit_other_than_the_release_is_refused(self):
+        sha = self.release()
+        real = upgrade.git
+
+        def lying(root, *args, **kwargs):
+            return "6" * 40 + "\n" if args == ("rev-parse", "FETCH_HEAD") else real(root, *args, **kwargs)
+
+        with mock.patch.object(upgrade, "git", lying):
+            code, out, _ = self.run_upgrade(self.routes(sha))
+        self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL upgrade: fetched {'6' * 40}, not the release {sha}"))
+        self.assertFalse(self.record.exists())
+
+    def test_a_migration_that_fails_hangs_floods_or_prints_no_toml_is_refused(self):
+        cases = {
+            "fails": ('sys.stderr.write("boom\\x1b[2J\\nmore\\n"); sys.exit(3)', "FAIL upgrade: the migration of v0.3.0 failed: boom?[2J"),
+            "hangs": ("import time; time.sleep(5)", "FAIL upgrade: the migration of v0.3.0 did not finish within 1 s"),
+            "floods": ('sys.stdout.buffer.write(b"#" * 101)', "FAIL upgrade: the migration of v0.3.0 printed more than 100 bytes"),
+            "prints no TOML": ('sys.stdout.buffer.write(b"version = ")', "FAIL upgrade: the migration of v0.3.0 printed no keel.toml"),
+            "prints no UTF-8": ('sys.stdout.buffer.write(b"\\xff")', "FAIL upgrade: the migration of v0.3.0 printed no keel.toml"),
+        }
+        for name, (body, last) in cases.items():
+            with self.subTest(name), mock.patch.object(upgrade, "MIGRATE_TIMEOUT", 1), mock.patch.object(upgrade, "OUTPUT_CAP", 100):
+                code, out, fake = self.run_upgrade(self.routes(self.release(body)))
+                self.assertEqual((code, out.splitlines()[-1]), (2, last), out)
+                self.assertNotIn("DIFF", out)
+                self.assert_only_reads(fake)
+
+    def test_a_release_caller_without_one_zero_hash_is_refused(self):
+        sha = self.release(template=NEW_TEMPLATE.replace("0" * 40, "main"))
+        code, out, _ = self.run_upgrade(self.routes(sha))
+        self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL upgrade: the caller of v0.3.0 must hold exactly one zero hash"), out)
 
 
 if __name__ == "__main__":
