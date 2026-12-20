@@ -10,8 +10,10 @@ checkout's .claude/settings.json pins, else `Keel <tag> is out. Run /keel:upgrad
 newest release is ahead of that pin. Otherwise, and on any failure, the hook prints nothing.
 
 It reads the checkout's .claude/settings.json and caller, the plugin root, and its cache in
-CLAUDE_PLUGIN_DATA, and writes only the cache. GitHub's API is asked unauthenticated, and the
-whole lookup ends within BUDGET seconds. The cache keeps the newest release for RELEASE_TTL
+CLAUDE_PLUGIN_DATA. It writes its cache there and, while it hashes the plugin root, a temporary
+git object database under the system temporary folder, removed before it exits; it writes
+nothing else. GitHub's API is asked unauthenticated, and the
+lookup of its answers ends within BUDGET seconds. The cache keeps the newest release for RELEASE_TTL
 seconds, and a commit's tree and a compare of two full hashes, which never change, without
 expiry; with no CLAUDE_PLUGIN_DATA nothing is cached. Exit 0 always.
 """
@@ -116,14 +118,17 @@ def newest_release(now, deadline):
     return [now, tag, target["sha"]]
 
 
-def notice(project, plugin_root, cache, now, deadline):
-    """Return the line for the session, or None when none applies; raise on any failure."""
+def notice(project, installed, cache, now, deadline):
+    """Return the line for the session, or None when none applies; raise on any failure.
+
+    installed is the tree hash of the installed Keel, hashed before the lookup starts.
+    """
     pin = upgrade.settings_pin((Path(project) / upgrade.SETTINGS).read_text(encoding="utf-8"))
     with contextlib.suppress(FileNotFoundError):
         if upgrade.caller_pin((Path(project) / upgrade.CALLER).read_text(encoding="utf-8")) != pin:
             return "This project's two Keel pins differ. Run /keel:upgrade."
     tree = cached(cache, f"tree {pin}", sha, lambda: get(f"git/commits/{pin}", deadline)["tree"]["sha"])
-    if upgrade.plugin_tree(plugin_root, "notice") != tree:
+    if installed != tree:
         return f"This project uses Keel {pin[:7]}. Run /keel:upgrade."
 
     def fresh(release):
@@ -142,16 +147,17 @@ def notice(project, plugin_root, cache, now, deadline):
 def main():
     """Print the SessionStart output carrying the line notice returns; print nothing on any failure or past BUDGET seconds.
 
-    notice runs in a daemon thread that main waits for at most BUDGET seconds, so a wait no
-    socket timeout bounds, such as a DNS lookup, cannot hold the session. A run cut short leaves
-    the cache as it was.
+    The installed Keel is hashed first, in this thread, because that is local and fast and its
+    temporary git directory must always be removed. notice then runs in a daemon thread that main
+    waits for at most BUDGET seconds, so a wait no socket timeout bounds, such as a DNS lookup,
+    cannot hold the session. A run cut short leaves the cache as it was.
     """
     found = []
 
-    def run(project, plugin_root, cache):
+    def run(project, installed, cache):
         """Append the line notice returns to found; append nothing when it raises."""
         with contextlib.suppress(Exception):
-            found.append(notice(project, plugin_root, cache, time.time(), time.monotonic() + BUDGET))
+            found.append(notice(project, installed, cache, time.time(), time.monotonic() + BUDGET))
 
     try:
         data = os.environ.get("CLAUDE_PLUGIN_DATA")
@@ -159,7 +165,8 @@ def main():
         cache = load(path)
         before = dict(cache)
         project = os.environ.get("CLAUDE_PROJECT_DIR") or json.load(sys.stdin)["cwd"]
-        worker = threading.Thread(target=run, args=(project, os.environ["CLAUDE_PLUGIN_ROOT"], cache), daemon=True)
+        installed = upgrade.plugin_tree(os.environ["CLAUDE_PLUGIN_ROOT"], "notice")
+        worker = threading.Thread(target=run, args=(project, installed, cache), daemon=True)
         worker.start()
         worker.join(BUDGET)
         if worker.is_alive():
