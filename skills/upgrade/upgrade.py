@@ -22,7 +22,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "setup"))  # setup'
 import keel_config  # noqa: E402
 import project_files  # noqa: E402
 import setup  # noqa: E402
-from setup import CALLER, FULL_SHA, KEEL_TOML, KEEL_WORKFLOW, SETTINGS, USES, ZEROS, NotFound, Stop, Wait, check_repo, file_on, gh_json, git, target_repo  # noqa: E402
+from setup import (  # noqa: E402
+    CALLER,
+    FULL_SHA,
+    KEEL_TOML,
+    KEEL_WORKFLOW,
+    OPEN_LIMIT,
+    SETTINGS,
+    USES,
+    ZEROS,
+    NotFound,
+    Stop,
+    Wait,
+    check_repo,
+    commit_files,
+    create_pull_request,
+    fetch_tip,
+    file_at,
+    file_on,
+    gh,
+    gh_json,
+    git,
+    target_repo,
+)
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]  # the installed Keel
 KEEL = "quiet-node/keel"
@@ -32,6 +54,7 @@ OUTPUT_CAP = 1 << 20  # bytes of keel.toml the release's migrate command may pri
 KEEL_REPO = {"full_name": KEEL}  # Keel's repository, as setup.file_on takes it
 CALLER_TEMPLATE = "skills/pr-check/keel-pr-check.yml"  # the caller, with zeros for the pin, in Keel's tree
 STATUSES = ("ahead", "behind", "identical", "diverged")  # where the compare API puts its head against its base
+UPGRADE_BRANCH = re.compile(r"chore/[0-9]+-keel-upgrade", re.ASCII)  # the head branch of an upgrade pull request
 TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)  # a tag name safe in a URL path, refused when it holds ..
 # The files that the hash of an installed copy leaves out: what Claude Code adds beside the plugin, and Python's bytecode.
 UNHASHED = (":(exclude).in_use", ":(exclude).orphaned_at", ":(exclude,glob)**/__pycache__/**")
@@ -290,7 +313,45 @@ def release_files(keel_text, installed, tag, release):
         return template.replace(ZEROS, release), run_migration(tree, keel_text, tag)
 
 
-def upgrade(repo, pins, installed, tag, release, yes):
+def open_upgrade(repo):
+    """Return the URL of an open upgrade pull request from a branch of this repository, never a fork's, or None.
+
+    Reads at most OPEN_LIMIT open pull requests; reaching it is refused, since one past it could be missed.
+    """
+    found = gh_json("upgrade", "pr", "list", "--repo", repo["full_name"], "--state", "open", "--limit", str(OPEN_LIMIT), "--json", "url,headRefName,isCrossRepository")
+    if len(found) >= OPEN_LIMIT:
+        raise Stop(f"FAIL upgrade: {OPEN_LIMIT} or more open pull requests; close some, then run /keel:upgrade again")
+    own = [pull["url"] for pull in found if pull.get("isCrossRepository") is False and UPGRADE_BRANCH.fullmatch(pull["headRefName"])]
+    return own[0] if own else None
+
+
+def create_ticket(repo, title, body):
+    """Open the issue and return (its URL, its number); raise Stop unless gh prints an issue URL of this repository."""
+    name = repo["full_name"]
+    with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as file:
+        file.write(body)
+        file.flush()
+        out = gh("upgrade", "issue", "create", "--repo", name, "--title", title, "--body-file", file.name)
+    url = out.strip().splitlines()[-1] if out.strip() else ""
+    found = re.fullmatch(rf"https://github\.com/{re.escape(name)}/issues/([0-9]+)", url, re.IGNORECASE | re.ASCII)
+    if found is None:
+        raise Stop(f"FAIL upgrade: gh issue create printed {url!r}, not an issue of {name}")
+    return url, int(found.group(1))
+
+
+def ticket_body(tag, release, old, files):
+    """Return the chore ticket of the upgrade, with every section Keel's ticket rules require of a chore."""
+    paths = ", ".join(f"`{path}`" for path in files)
+    return (
+        f"## Type\n\nchore\n\n## Goal\n\nMove this project to Keel {tag}, commit `{release}`.\n\n"
+        f"## Why\n\n{tag} is Keel's newest release, and the project pins Keel at {old}.\n\n"
+        f"## Acceptance criteria\n\n1. The pull request changes {paths} as `/keel:upgrade` showed them, and nothing else.\n\n"
+        f"## Out of scope\n\n- Installing {tag} on any machine: each clone runs `/keel:upgrade` once this merges.\n\n"
+        f"## Size estimate\n\n{len(files)} files, written by `/keel:upgrade`.\n"
+    )
+
+
+def upgrade(root, repo, pins, installed, tag, release, yes):
     """Show, then on the owner's yes open, the pull request that moves both pins to the release.
 
     It sets the settings pin, keeping every other key, replaces the whole caller with the
@@ -318,6 +379,28 @@ def upgrade(repo, pins, installed, tag, release, yes):
         for path, text in files.items():
             print_diff(path, base[path], text)
         raise Wait(f"ASK upgrade: move Keel from {old} to {tag} ({release})")
+    login = gh_json("upgrade", "api", "user")["login"]
+    if login.casefold() not in {owner.casefold() for owner in owners}:
+        raise Stop(f"FAIL upgrade: {login} is not in project.owners of {KEEL_TOML}, so the ticket would not count")
+    url = open_upgrade(repo)
+    if url:
+        raise Wait(f"TODO merge: {url}, then run /keel:upgrade to install it")
+    tip = fetch_tip(root, repo, "upgrade")
+    if any(file_at(root, tip, path, "upgrade") != text for path, text in base.items()):
+        raise Stop(f"FAIL upgrade: {default} changed while /keel:upgrade read it; run /keel:upgrade again")
+    title = f"chore: move Keel to {tag}"
+    marked = " and ".join(f"`{pin}`" for pin in dict.fromkeys((pins.settings, pins.caller)))
+    ticket, number = create_ticket(repo, title, ticket_body(tag, release, marked, files))
+    print(f"DONE ticket: opened {ticket}")
+    branch = f"chore/{number}-keel-upgrade"
+    commit_files(root, tip, branch, title, files, "upgrade")
+    body = (
+        f"Closes #{number}\n\nMoves Keel from {marked} to {tag}, commit `{release}`, in {', '.join(f'`{path}`' for path in files)}. Opened by `/keel:upgrade`.\n\n"
+        "Review it as a rules change: it changes the checks that judge every other pull request.\n"
+    )
+    url = create_pull_request(repo, branch, title, body, "upgrade")
+    print(f"DONE upgrade: opened {url} from {branch}")
+    raise Wait(f"TODO merge: {url}, then run /keel:upgrade to install it")
 
 
 def sync(pin, yes):
@@ -326,7 +409,7 @@ def sync(pin, yes):
         raise Wait(f"ASK sync: install Keel {pin} on this machine")
 
 
-def decide(repo, pins, installed, tag, release, yes):
+def decide(root, repo, pins, installed, tag, release, yes):
     """Upgrade the pins, sync this machine, or pass, judged by ancestry alone; nothing moves back or off main.
 
     An upgrade pull request when the newest release is ahead of a pin and behind none; else, with
@@ -339,7 +422,7 @@ def decide(repo, pins, installed, tag, release, yes):
         if where == "diverged":
             raise Stop(f"FAIL pins: {pin} and the newest release {tag} at {release} have diverged; move the pins by hand")
     if "ahead" in against.values() and "behind" not in against.values():
-        upgrade(repo, pins, installed, tag, release, yes)
+        upgrade(root, repo, pins, installed, tag, release, yes)
         return
     if len(pinned) == 2:
         raise Stop(f"FAIL pins: {SETTINGS} pins {pins.settings} and {CALLER} pins {pins.caller}; make them equal by hand, then run /keel:upgrade again")
@@ -374,7 +457,7 @@ def main(argv=None):
             f"PASS pins: settings at {pins.settings}, caller at {pins.caller}, {'equal' if pins.settings == pins.caller else 'not equal'}; "
             f"installed Keel {installed} {relation(installed, pins)}; newest release {tag} at {release} {relation(release, pins)}"
         )
-        decide(repo, pins, installed, tag, release, args.yes)
+        decide(root, repo, pins, installed, tag, release, args.yes)
     except Wait as wait:
         print(wait)
         return 1
