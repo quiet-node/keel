@@ -393,12 +393,13 @@ def create_ticket(repo, title, body):
 def ticket_body(tag, release, old, files):
     """Return the chore ticket of the upgrade, with every section Keel's ticket rules require of a chore."""
     paths = ", ".join(f"`{path}`" for path in files)
+    count, them = ("1 file", "it") if len(files) == 1 else (f"{len(files)} files", "them")
     return (
         f"## Type\n\nchore\n\n## Goal\n\nMove this project to Keel {tag}, commit `{release}`.\n\n"
         f"## Why\n\n{tag} is Keel's newest release, and the project pins Keel at {old}.\n\n"
-        f"## Acceptance criteria\n\n1. The pull request changes {paths} as `/keel:upgrade` showed them, and nothing else.\n\n"
+        f"## Acceptance criteria\n\n1. The pull request changes {paths} as `/keel:upgrade` showed {them}, and nothing else.\n\n"
         f"## Out of scope\n\n- Installing {tag} on any machine: each clone runs `/keel:upgrade` once this merges.\n\n"
-        f"## Size estimate\n\n{len(files)} files, written by `/keel:upgrade`.\n"
+        f"## Size estimate\n\n{count}, written by `/keel:upgrade`.\n"
     )
 
 
