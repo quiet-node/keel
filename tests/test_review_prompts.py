@@ -61,6 +61,10 @@ class PromptTest(unittest.TestCase):
         for phrase in (
             "This step is for recall, not judgment",
             "- **Line and function.**",
+            "write each candidate the pass turned up into the scratch file",
+            "- **Comments against code.**",
+            "- **Every way out.**",
+            "- **When inputs are read.**",
             "- **Removed behavior.**",
             "- **Across files.**",
             "Use only this round's diff file and the files it leads you to; never fetch the pull request's diff another way.",
