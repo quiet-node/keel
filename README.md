@@ -142,7 +142,7 @@ All project values live in `.claude/keel.toml`. The schema is `shared/keel.schem
 | `pull_requests.size.exclude` | list of globs | Paths left out of the count, written from the repository root with no leading `/`. |
 | `paths.rules` | list of globs | Rules paths: the files that define how the project works, such as `CLAUDE.md` and `.github/**`. Written from the repository root: a glob that starts with `/`, such as `/CLAUDE.md`, is refused as a config error, so write `CLAUDE.md`. A glob ending in `/` means the folder and everything below. Matched without regard to letter case. |
 
-Not configurable, by design: the type list, the review models, the number of review rounds, and the review seats. They are the same in every project, which is what makes the format shared.
+Not configurable, by design: the type list, the review models, the five review rounds that run with no word from the owner, and the review seats. They are the same in every project, which is what makes the format shared.
 
 A minimal file:
 
@@ -238,7 +238,7 @@ CI reads the title, body, and branch from the event file, never from a shell, an
 
 ## Review rules
 
-`/keel:review <n>` runs one round on pull request `n`. Run it from a clean checkout of the default branch that equals `origin/<default>`, as a login listed in `project.owners`. Keel refuses a pull request that comes from a fork (the verifier runs the head code on your machine), that does not name exactly one ticket of this repository, that changes nothing or more than 150 files, or whose base and head do not have exactly one merge base, or whose diff is over 300000 bytes. After round 4, or when nothing new was pushed since the last round, it runs no round.
+`/keel:review <n>` runs one round on pull request `n`. Run it from a clean checkout of the default branch that equals `origin/<default>`, as a login listed in `project.owners`. Keel refuses a pull request that comes from a fork (the verifier runs the head code on your machine), that does not name exactly one ticket of this repository, that changes nothing or more than 150 files, or whose base and head do not have exactly one merge base, or whose diff is over 300000 bytes. When nothing new was pushed since the last round, it runs no round.
 
 **Reviewers.** Every round runs three reviewers:
 
@@ -257,11 +257,11 @@ A fourth reviewer, Rules-weakening, joins when the pull request changes a rules 
 **Rounds.**
 
 1. Rounds 1 and 2 review the whole pull request.
-2. Rounds 3 and 4 review only the fixes since the previous round.
+2. Rounds 3, 4, and 5 review only the fixes since the previous round.
 3. The loop stops at the first clean round.
-4. After a fourth round that is not clean, Keel stops and tells the owner. The owner decides what happens next.
+4. Rounds 1 to 5 run with no word from the owner. A round 5 or later that is not clean ends `stopped`: the lead asks the owner, and runs the next round with the same `/keel:review <n>` only when the owner says go. Each later round reviews only the fixes since the previous round, with no upper limit on rounds. Keel cannot tell the owner from an agent that runs as the same GitHub login, so this rests on the skill's instruction, and every `stopped` round stays posted on the pull request for the owner to see.
 
-A round 3 or 4 whose previous head is no longer an ancestor of the new head (after a rebase) reviews the whole pull request instead. The verifier also checks each defect of the previous round: it is resolved only when a test that failed before the fix passes at the head, or, for a fix to text only, when the text is right at the head.
+A round 3 or later whose previous head is no longer an ancestor of the new head (after a rebase) reviews the whole pull request instead. The verifier also checks each defect of the previous round: it is resolved only when a test that failed before the fix passes at the head, or, for a fix to text only, when the text is right at the head.
 
 A new push after a clean round starts a new series at round 1.
 
@@ -300,7 +300,7 @@ The summary, written so a reader with no context can follow it, has this form (s
 
 ```
 <!-- keel-review round=2 head=<hash> base=<hash> result=not_clean -->
-## Keel review - round 2 of 4: ❌ failed
+## Keel review - round 2: ❌ failed
 
 ### Earlier Issues
 

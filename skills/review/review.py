@@ -39,14 +39,14 @@ import ticket_sections  # noqa: E402
 REVIEWERS = ("correctness", "security", "tests")
 RULES_SEAT = "rules_weakening"
 MODELS = {"correctness": "sonnet", "security": "opus", "tests": "sonnet", RULES_SEAT: "sonnet", "verifier": "opus"}
-MAX_ROUND = 4
+AUTO_ROUNDS = 5  # rounds that run on their own; a later round not clean stops for the owner
 MAX_DIFF_BYTES = 300_000
 MAX_FILES = 150
 MAX_COMMENT_CHARS = 60_000  # GitHub refuses a review or comment body over 65,536 characters
 MAX_INPUT_BYTES = 2_000_000
 HASH = re.compile(r"[0-9a-f]{40}")
 MARKER = re.compile(  # base is the merge base of the base branch and head; markers written before it have none
-    r"<!-- keel-review round=([1-4]) head=([0-9a-f]{40})(?: base=([0-9a-f]{40}))? result=(clean|not_clean|stopped) -->"
+    r"<!-- keel-review round=([1-9][0-9]*) head=([0-9a-f]{40})(?: base=([0-9a-f]{40}))? result=(clean|not_clean|stopped) -->"
 )
 FIELD = re.compile(r"\{([a-z_]+)\}")
 CLAIM = re.compile(
@@ -211,12 +211,10 @@ def current_series(markers, head, merge_base):
 
     A clean result counts for its head and merge base only, so a later push or
     a retarget starts a new series at round 1; a marker without a base never
-    matches. Raise ReviewError(2) after a stopped result, or when the
-    rounds of the series skip or repeat a number.
+    matches. A stopped result does not end the series: the lead asks the owner
+    before the next round. Raise ReviewError(2) when the rounds of the series
+    skip or repeat a number.
     """
-    if markers and markers[-1]["result"] == "stopped":
-        raise ReviewError(2, f"round {markers[-1]['round']} stopped the review: Keel runs no further round, "
-                             "the owner decides")
     if markers and markers[-1]["result"] == "clean":
         return None if markers[-1]["head"] == head and markers[-1]["base"] == merge_base else []
     cleans = [index for index, marker in enumerate(markers) if marker["result"] == "clean"]
@@ -379,8 +377,6 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
     if series is None:
         return {"done": "clean", "head": head}
     number = len(series) + 1
-    if number > MAX_ROUND:
-        raise ReviewError(2, f"round {MAX_ROUND} was the last: Keel runs no further round, the owner decides")
     since = series[-1]["head"] if series else None
     if since == head:
         raise ReviewError(2, f"no new commits since round {number - 1}: nothing to review")
@@ -487,7 +483,8 @@ def finish(out):
     """Check the verdicts and the pull request now, write review.json and replies.json, and return what to print.
 
     That is the result, and each proven defect that predates the pull request: it is never posted, so the owner
-    can open a ticket for it. A prior defect proven again counts as owned whatever its verdict says: it was posted
+    can open a ticket for it. A stopped result adds "stopped", the line that tells the owner the next round is
+    theirs to decide. A prior defect proven again counts as owned whatever its verdict says: it was posted
     as this pull request's, and stays open until a round marks it fixed.
     """
     plan = read_json(Path(out) / "plan.json", 2)
@@ -505,7 +502,7 @@ def finish(out):
     proven = [{**item, "proof": scrubbed(item["proof"], out), "owned": item["owned"] or item["id"] in prior_ids}
               for item in items if item["verdict"] == "proven"]
     defects = [item for item in proven if item["owned"]]
-    result = "clean" if not defects else "stopped" if plan["round"] == MAX_ROUND else "not_clean"
+    result = "clean" if not defects else "stopped" if plan["round"] >= AUTO_ROUNDS else "not_clean"
     review, replies = render(plan, result, proven, expected, threads)
     for text in [review["body"], *(item["body"] for item in review["comments"]), *(reply for reply, _, _ in replies)]:
         if len(text) > MAX_COMMENT_CHARS:
@@ -521,9 +518,12 @@ def finish(out):
         index.append({"comment": thread["comment"], "reply": f"reply-{number}.json",
                       "thread": f"thread-{number}.json" if action else None})
     write_json(Path(out) / "replies.json", {"replies": index})
-    return {"result": result, "pre_existing": [
+    shown = {"result": result, "pre_existing": [
         {"id": item["id"], "where": f"{item['file']}:{item['line']}" if "file" in item else None,
          "text": item["text"], "proof": item["proof"]} for item in proven if not item["owned"]]}
+    if result == "stopped":
+        shown["stopped"] = f"round {plan['round']} was not clean: the owner decides whether round {plan['round'] + 1} runs"
+    return shown
 
 
 def link(out, comments_file):
@@ -719,7 +719,7 @@ def render(plan, result, proven, expected, threads):
               for prior in plan["prior_defects"]]
     body = "\n".join([
         f"<!-- keel-review round={plan['round']} head={plan['head']} base={plan['merge_base']} result={result} -->",
-        f"## Keel review - round {plan['round']} of {MAX_ROUND}: {PASSED if result == 'clean' else FAILED}",
+        f"## Keel review - round {plan['round']}: {PASSED if result == 'clean' else FAILED}",
         "",
         *(["### Earlier Issues", "", STATUS_HEADERS[0], "|---|---|---|", *status, ""]
           if status else []),
