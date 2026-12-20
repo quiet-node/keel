@@ -33,6 +33,7 @@ later, standard library only.
 import argparse
 import contextlib
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -341,6 +342,12 @@ def release_files(keel_text, installed, tag, release):
         return template.replace(ZEROS, release), run_migration(tree, keel_text, tag)
 
 
+def blob_hash(text):
+    """Return the git blob hash of text as UTF-8, so a file is compared byte for byte, line ends included."""
+    data = text.encode("utf-8")
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
 def open_upgrade(repo):
     """Return the URL of an open upgrade pull request from a branch of this repository, never a fork's, or None.
 
@@ -414,7 +421,7 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
     if url:
         raise Wait(f"TODO merge: {url}, then run /keel:upgrade to install it")
     tip = fetch_tip(root, repo, "upgrade")
-    if any(file_at(root, tip, path, "upgrade") != text for path, text in base.items()):
+    if any(git(root, "rev-parse", f"{tip}:{path}", step="upgrade").strip() != blob_hash(text) for path, text in base.items()):
         raise Stop(f"FAIL upgrade: {default} changed while /keel:upgrade read it; run /keel:upgrade again")
     title = f"chore: move Keel to {tag}"
     marked = " and ".join(f"`{pin}`" for pin in dict.fromkeys((pins.settings, pins.caller)))
@@ -453,7 +460,8 @@ def sync(root, pin, yes):
     """Install Keel at the full hash pin on this machine once the owner says yes, leaving the checkout as it was.
 
     marketplace add rewrites the checkout's settings.json, reordering its keys, so when the file
-    then holds the same JSON as HEAD's, HEAD's bytes are written back. Any other change stays.
+    then holds the same JSON as HEAD's, git restores HEAD's copy, line ends included. Any other
+    change stays, and the index is never touched.
     """
     if not yes:
         raise Wait(f"ASK sync: install Keel {pin} on this machine")
@@ -465,8 +473,8 @@ def sync(root, pin, yes):
         now = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         now = None
-    if head is not None and now != head and setup.same_settings(now, head):
-        path.write_text(head, encoding="utf-8", newline="")
+    if head is not None and setup.same_settings(now, head):
+        git(root, "restore", "--worktree", "--source=HEAD", "--", SETTINGS, step="sync")
     print(f"DONE sync: installed Keel {pin} on this machine")
     raise Wait("TODO reload: type /reload-plugins")
 
