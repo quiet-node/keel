@@ -1098,6 +1098,15 @@ class AdoptionDraftTest(AdoptionCase):
         config = tomllib.loads(drafts(out)[".claude/keel.toml"])
         self.assertEqual(config["paths"]["rules"], [".claude/**", ".github/**", "**/CLAUDE.md", "**/GEMINI.md"])
 
+    def test_an_open_pull_request_whose_config_is_not_utf8_names_the_file(self):
+        self.make_adoption_repos()
+        routes = self.with_open_pull_request(self.routes(adoption=[PR_URL]))
+        routes[("GET", f"repos/{REPO}/contents/.claude/keel.toml?ref=abc")] = ok({"encoding": "base64", "content": base64.b64encode(b"version = 1\n# \xff\n").decode()})
+        code, out, _, fake = self.run_setup(routes)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.strip().splitlines()[-1], "FAIL config: .claude/keel.toml is not UTF-8")
+        self.assertNotIn(("pr", "merge"), fake.keys())
+
     def test_an_organization_names_the_admin_running_setup(self):
         self.make_adoption_repos()
         code, out, _, fake = self.run_setup(self.routes(owner_type="Organization"))
