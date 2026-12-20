@@ -334,10 +334,24 @@ def value_end(lines, index, end):
     raise ValueError(f"has a value whose end this Keel cannot find: {lines[index].strip()[:40]}")
 
 
+def entries_end(lines, first, end):
+    """Return the index after the last key = value in lines[first:end], or first when there is none.
+
+    A multi-line value counts whole, so the comments and blank lines after it, which belong to the next header, are left out. Raise ValueError as value_end does.
+    """
+    index = stop = first
+    while index < end:
+        if lines[index].strip() and not lines[index].lstrip().startswith("#"):
+            index = stop = value_end(lines, index, end)
+        else:
+            index += 1
+    return stop
+
+
 def text_operation(lines, operation, newline):
     """Apply operation to keel.toml lines in place, editing only the lines it must, so comments and layout stay.
 
-    New lines end with newline; add_default puts its line after the last line of the table that is neither blank nor a comment, so a comment above the next header stays with it. Raise ValueError when the table or key is not where a line editor
+    New lines end with newline; add_default puts its line after the last key = value of the table, a multi-line value included, so a comment above the next header stays with it. Raise ValueError when the table or key is not where a line editor
     finds it: a header [name] of dotted bare keys, and a line key = value inside it.
     """
     kind = operation["op"]
@@ -360,7 +374,7 @@ def text_operation(lines, operation, newline):
         if place is None:
             lines += [newline, f"[{table}]{newline}", added]
         else:
-            lines.insert(max((index + 1 for index in range(*place) if lines[index].strip() and not lines[index].lstrip().startswith("#")), default=place[0]), added)
+            lines.insert(entries_end(lines, *place), added)
         return
     if place is None:
         raise ValueError(f"has no header [{table}]")
