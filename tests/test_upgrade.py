@@ -190,6 +190,18 @@ class UpgradeCase(SetupCase):
             code = upgrade.main([*argv, "--root", str(self.root)])
         return code, out.getvalue(), fake
 
+    def asked(self, out):
+        """Return (the last line of out without its approval code, the code); the line must be an ASK line that ends with one."""
+        found = re.fullmatch(r"(ASK \w+: .*), approval code ([0-9a-f]{16})", out.splitlines()[-1])
+        self.assertIsNotNone(found, out)
+        return found.groups()
+
+    def run_yes(self, routes):
+        """Run upgrade on routes without --yes, then with --yes and the approval code that run showed; return what the second run gives."""
+        code, out, _ = self.run_upgrade(routes)
+        self.assertEqual(code, 1, out)
+        return self.run_upgrade(routes, "--yes", self.asked(out)[1])
+
     def assert_only_reads(self, fake):
         """Assert that every gh call was a GET or a read-only gh command, and that claude never ran."""
         self.assertEqual(self.claude_calls, [])
@@ -360,7 +372,7 @@ class DecideTest(UpgradeCase):
         for name, (state, code, last) in cases.items():
             with self.subTest(name):
                 got, out, fake = self.decide(*state)
-                self.assertEqual((got, out.splitlines()[-1]), (code, last), out)
+                self.assertEqual((got, self.asked(out)[0] if code == 1 else out.splitlines()[-1]), (code, last), out)
                 self.assert_only_reads(fake)
 
     def test_no_move_goes_back_or_off_main(self):
@@ -405,7 +417,7 @@ class PlanTest(UpgradeCase):
     def test_shows_each_changed_file_as_a_diff_then_asks(self):
         code, out, fake = self.run_upgrade(keel_routes(V1, V1))
         self.assertEqual(code, 1, out)
-        self.assertEqual(out.splitlines()[-1], f"ASK upgrade: move Keel from {V1} to v0.2.0 ({V2})")
+        self.assertEqual(self.asked(out)[0], f"ASK upgrade: move Keel from {V1} to v0.2.0 ({V2})")
         for line in (
             "DIFF upgrade: .claude/settings.json",
             "    --- a/.claude/settings.json",
@@ -546,7 +558,7 @@ class FetchTest(UpgradeCase):
         sha = self.release()
         code, out, fake = self.run_upgrade(self.routes(sha))
         self.assertEqual(code, 1, out)
-        self.assertEqual(out.splitlines()[-1], f"ASK upgrade: move Keel from {V1} to v0.3.0 ({sha})")
+        self.assertEqual(self.asked(out)[0], f"ASK upgrade: move Keel from {V1} to v0.3.0 ({sha})")
         for line in ("DIFF upgrade: .claude/keel.toml", "    +# migrated by v0.3.0", "    +name: Keel check v3", f"    +    uses: quiet-node/keel/.github/workflows/pr-check.yml@{sha}"):
             with self.subTest(line=line):
                 self.assertIn(line + "\n", out)
@@ -628,8 +640,9 @@ class OpenTest(UpgradeCase):
 
         return route
 
-    def routes(self, login="acme", open_pulls=()):
-        routes = keel_routes(V1, V1)
+    def routes(self, login="acme", open_pulls=(), release=("v0.2.0", V2)):
+        """Return the routes of a yes run by login, with open_pulls open and Keel's newest release (tag, commit)."""
+        routes = keel_routes(V1, V1, release)
         routes[("GET", "user")] = ok({"login": login})
         routes[("pr", "list")] = ok(list(open_pulls))
         routes[("issue", "create")] = self.capture("issue", (0, ISSUE_URL + "\n", ""))
@@ -641,7 +654,7 @@ class OpenTest(UpgradeCase):
 
     def test_yes_opens_one_chore_ticket_and_one_pull_request(self):
         head = self.git("rev-parse", "HEAD")
-        code, out, fake = self.run_upgrade(self.routes(), "--yes")
+        code, out, fake = self.run_yes(self.routes())
         self.assertEqual(code, 1, out)
         self.assertEqual(out.splitlines()[-3:], [
             f"DONE ticket: opened {ISSUE_URL}",
@@ -676,7 +689,7 @@ class OpenTest(UpgradeCase):
         routes = self.routes()
         routes[("pr", "create")] = (1, "", "boom\n")
         routes[("issue", "close")] = (0, "", "")
-        code, out, fake = self.run_upgrade(routes, "--yes")
+        code, out, fake = self.run_yes(routes)
         self.assertEqual(code, 2, out)
         self.assertIn("boom", out.splitlines()[-1])
         self.assertNotIn("close", out.splitlines()[-1])
@@ -692,7 +705,7 @@ class OpenTest(UpgradeCase):
         hook = self.origin / "hooks" / "pre-receive"
         hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         hook.chmod(0o755)
-        code, out, fake = self.run_upgrade(routes, "--yes")
+        code, out, fake = self.run_yes(routes)
         self.assertEqual(code, 2, out)
         self.assertIn(("issue", "close"), fake.keys())
         self.assertNotIn(("pr", "create"), fake.keys())
@@ -701,7 +714,7 @@ class OpenTest(UpgradeCase):
         self.git("push", "-q", "origin", "HEAD:refs/heads/chore/7-keel-upgrade")
         routes = self.routes()
         routes[("issue", "close")] = (0, "", "")
-        code, out, fake = self.run_upgrade(routes, "--yes")
+        code, out, fake = self.run_yes(routes)
         self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: branch chore/7-keel-upgrade exists with no open pull request; delete it or open its pull request, then run /keel:upgrade again"))
         self.assertIn(("issue", "close"), fake.keys())
 
@@ -709,7 +722,7 @@ class OpenTest(UpgradeCase):
         routes = self.routes()
         routes[("pr", "create")] = (1, "", "boom\n")
         routes[("issue", "close")] = (1, "", "denied\n")
-        code, out, _ = self.run_upgrade(routes, "--yes")
+        code, out, _ = self.run_yes(routes)
         last = out.splitlines()[-1]
         self.assertEqual(code, 2, out)
         self.assertIn("boom", last)
@@ -722,32 +735,48 @@ class OpenTest(UpgradeCase):
         self.git("push", "-q", "origin", "main")
         routes = self.routes()
         routes[("GET", KEEL_PATH)] = ok(contents(crlf))
-        code, out, _ = self.run_upgrade(routes, "--yes")
+        code, out, _ = self.run_yes(routes)
         self.assertEqual(code, 1, out)
         self.assertIn(f"DONE ticket: opened {ISSUE_URL}\n", out)
 
     def test_a_signed_in_user_who_is_not_an_owner_is_refused(self):
-        code, out, fake = self.run_upgrade(self.routes(login="mallory"), "--yes")
+        code, out, fake = self.run_yes(self.routes(login="mallory"))
         self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: mallory is not in project.owners of .claude/keel.toml, so the ticket would not count"))
         self.assert_only_reads(fake)
-        code, out, _ = self.run_upgrade(self.routes(login="ACME"), "--yes")
+        code, out, _ = self.run_yes(self.routes(login="ACME"))
         self.assertEqual(code, 1, out)
         self.assertIn("DONE ticket", out, "logins compare ignoring case, as GitHub's do")
 
     def test_an_open_upgrade_pull_request_stops_the_run(self):
         mine = {"url": PULL_URL, "headRefName": "chore/7-keel-upgrade", "isCrossRepository": False}
         others = [{"url": "x", "headRefName": "chore/7-keel-upgrade", "isCrossRepository": True}, {"url": "y", "headRefName": "chore/keel-upgrade", "isCrossRepository": False}]
-        code, out, fake = self.run_upgrade(self.routes(open_pulls=[*others, mine]), "--yes")
+        code, out, fake = self.run_yes(self.routes(open_pulls=[*others, mine]))
         self.assertEqual((code, out.splitlines()[-1]), (1, f"TODO merge: {PULL_URL}, then run /keel:upgrade to install it"))
         self.assert_only_reads(fake)
-        code, out, fake = self.run_upgrade(self.routes(open_pulls=others), "--yes")
+        code, out, fake = self.run_yes(self.routes(open_pulls=others))
         self.assertIn(("issue", "create"), fake.keys(), "a fork's or another branch's pull request does not count")
+
+    def test_yes_acts_only_on_the_tag_release_and_files_it_showed(self):
+        _, out, _ = self.run_upgrade(self.routes())
+        shown = self.asked(out)[1]
+        newer = self.routes(release=("v0.3.0", V3))
+        renamed = self.routes(release=("v0.2.1", V2))
+        edited = self.routes()
+        edited[("GET", SETTINGS_PATH)] = ok(contents(project_files.pin_settings('{"permissions": {"allow": ["Bash(pwd)"]}}', V1)))
+        for name, routes, tree in (("a newer release", newer, TREES[V3]), ("another tag", renamed, TREES[V2]), ("another file", edited, TREES[V2])):
+            with self.subTest(name):
+                self.tree = tree
+                code, out, fake = self.run_upgrade(routes, "--yes", shown)
+                self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: what /keel:upgrade would open changed since you said yes; run /keel:upgrade again"), out)
+                self.assertNotIn("DIFF", out)
+                self.assertNotIn(("GET", "user"), fake.keys())
+                self.assert_only_reads(fake)
 
     def test_a_default_branch_that_changed_since_it_was_read_is_refused(self):
         write_files(self.root, {".claude/keel.toml": KEEL_TOML + "\n[commits]\nscopes = []\n"})
         self.git("commit", "-q", "-am", "chore: change keel.toml")
         self.git("push", "-q", "origin", "main")
-        code, out, fake = self.run_upgrade(self.routes(), "--yes")
+        code, out, fake = self.run_yes(self.routes())
         self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL upgrade: main changed while /keel:upgrade read it; run /keel:upgrade again"))
         self.assert_only_reads(fake)
 
@@ -776,7 +805,7 @@ class SyncTest(UpgradeCase):
 
     def test_yes_installs_the_pinned_commit_and_leaves_the_checkout_unchanged(self):
         self.claude_answers = [self.rewrite(lambda settings: dict(reversed(settings.items()))), lambda args, cwd: (0, "updated\n", "")]
-        code, out, fake = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        code, out, fake = self.run_yes(keel_routes(V2, V2))
         self.assertEqual(code, 1, out)
         self.assertEqual(out.splitlines()[-2:], [f"DONE sync: installed Keel {V2} on this machine", "TODO reload: type /reload-plugins"])
         self.assertEqual(self.claude_calls, [
@@ -792,20 +821,20 @@ class SyncTest(UpgradeCase):
         self.git("commit", "-q", "-am", "chore: write settings.json with CRLF")
         head = (self.root / ".claude" / "settings.json").read_bytes()
         self.claude_answers = [self.rewrite(lambda settings: dict(reversed(settings.items()))), lambda args, cwd: (0, "", "")]
-        code, out, _ = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        code, out, _ = self.run_yes(keel_routes(V2, V2))
         self.assertEqual(code, 1, out)
         self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), head)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_a_settings_json_that_now_differs_from_head_is_left_as_written(self):
         self.claude_answers = [self.rewrite(lambda settings: {**settings, "theirs": True}), lambda args, cwd: (0, "", "")]
-        code, out, _ = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        code, out, _ = self.run_yes(keel_routes(V2, V2))
         self.assertEqual(code, 1, out)
         self.assertIn('"theirs": true', (self.root / ".claude" / "settings.json").read_text(encoding="utf-8"))
 
     def test_a_failing_or_missing_claude_stops_the_sync(self):
         self.claude_answers = [lambda args, cwd: (1, "", "Error: no such marketplace\x1b[0m\n")]
-        code, out, _ = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        code, out, _ = self.run_yes(keel_routes(V2, V2))
         self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL sync: claude plugin marketplace add failed: Error: no such marketplace?[0m"))
         self.assertEqual(len(self.claude_calls), 1, "update never runs after a failed add")
 
@@ -813,12 +842,18 @@ class SyncTest(UpgradeCase):
             raise FileNotFoundError(2, "No such file or directory")
 
         self.claude_calls, self.claude_answers = [], [missing]
-        code, out, _ = self.run_upgrade(keel_routes(V2, V2), "--yes")
+        code, out, _ = self.run_yes(keel_routes(V2, V2))
         self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL sync: cannot run claude: No such file or directory"))
+
+    def test_yes_installs_only_the_pin_it_showed(self):
+        _, out, _ = self.run_upgrade(keel_routes(V2, V2))
+        code, out, fake = self.run_upgrade(keel_routes(V3, V3, ("v0.3.0", V3)), "--yes", self.asked(out)[1])
+        self.assertEqual((code, out.splitlines()[-1]), (2, "FAIL sync: what /keel:upgrade would install changed since you said yes; run /keel:upgrade again"), out)
+        self.assert_only_reads(fake)
 
     def test_without_yes_it_only_asks(self):
         code, out, fake = self.run_upgrade(keel_routes(V2, V2))
-        self.assertEqual((code, out.splitlines()[-1]), (1, f"ASK sync: install Keel {V2} on this machine"))
+        self.assertEqual((code, self.asked(out)[0]), (1, f"ASK sync: install Keel {V2} on this machine"))
         self.assert_only_reads(fake)
 
 
@@ -830,7 +865,7 @@ class SkillTest(unittest.TestCase):
         keys = dict(line.split(": ", 1) for line in match.group(1).splitlines())
         self.assertEqual(keys["name"], "upgrade")
         self.assertNotIn(": ", keys["description"])
-        for needle in ("upgrade.py", "--yes", "ASK upgrade", "ASK sync", "DIFF", "TODO", "/reload-plugins", "every line", "Never"):
+        for needle in ("upgrade.py", "--yes <code>", "approval code", "ASK upgrade", "ASK sync", "DIFF", "TODO", "/reload-plugins", "every line", "Never"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
         self.assertLess(text.index("ASK upgrade"), text.index("--yes"))
