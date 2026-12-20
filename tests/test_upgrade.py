@@ -661,6 +661,18 @@ class FetchTest(UpgradeCase):
         sha = self.release(schema=format_2_schema(), migrations=[TO_FORMAT_2])
         self.refused(self.routes(sha), "FAIL upgrade: cannot migrate .claude/keel.toml on main to v0.3.0: has no table [labels]; fix it by hand")
 
+    def test_a_migration_that_loses_the_owners_or_misses_the_release_format_is_refused(self):
+        lose_owners = [step({"op": "remove_key", "table": "project", "key": "owners"}, {"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"})]
+        cases = {
+            "a step that removes project.owners": (lose_owners, LABELLED),
+            "a file newer than the release": ([TO_FORMAT_2], LABELLED.replace("version = 1", "version = 3")),
+            "a version that is not an integer": ([TO_FORMAT_2], LABELLED.replace("version = 1", 'version = "1"')),
+        }
+        for name, (migrations, keel_toml) in cases.items():
+            with self.subTest(name):
+                sha = self.release(schema=format_2_schema(), migrations=migrations)
+                self.refused(self.routes(sha, keel_toml), "FAIL upgrade: the migration of v0.3.0 gave no valid keel.toml; check it by hand")
+
     def test_a_hash_keel_does_not_hold_is_refused(self):
         self.release()
         code, out, fake = self.run_upgrade(self.routes("5" * 40))
