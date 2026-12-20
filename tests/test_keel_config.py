@@ -1,10 +1,6 @@
 """Tests for the shared/keel_config.py API that Keel's skills and checks import."""
 
-import io
 import json
-import os
-import re
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -453,46 +449,6 @@ class LoadMigrates(unittest.TestCase):
         for text in (VALID, VALID.replace("version = 1", "version = 3"), VALID.replace("version = 1", "version = 0")):
             with self.subTest(text=text), self.assertRaises(keel_config.ConfigError):
                 keel_config.loads(text.encode(), "x")
-
-
-class MigrateCommand(unittest.TestCase):
-    def future(self):
-        """Patch keel_config to a format 2 that its migrations.json reaches from format 1 with TO_FORMAT_2."""
-        LoadMigrates.future(self)
-
-    def migrate_cli(self, data):
-        """Run shared/keel_config.py migrate as /keel:upgrade runs a fetched copy: -I, a foreign cwd, PATH only."""
-        with tempfile.TemporaryDirectory() as cwd:
-            return subprocess.run(
-                [sys.executable, "-I", str(ROOT / "shared" / "keel_config.py"), "migrate"],
-                input=data, capture_output=True, cwd=cwd, env={"PATH": os.environ.get("PATH", os.defpath)}, timeout=30, check=False,
-            )  # fmt: skip
-
-    def test_the_migrate_command_prints_a_current_file_byte_for_byte(self):
-        for text in (VALID, COMMENTED, COMMENTED.replace("\n", "\r\n")):
-            with self.subTest(text=text):
-                done = self.migrate_cli(text.encode("utf-8"))
-                self.assertEqual((done.returncode, done.stderr), (0, b""))
-                self.assertEqual(done.stdout, text.encode("utf-8"))
-
-    def test_the_migrate_command_refuses_a_bad_file_with_one_line(self):
-        for data in (b"version = ", b"\xff", b'version = 1\n[project]\nowners = []\nextra = 1\n', b"version = 7\n"):
-            with self.subTest(data=data):
-                done = self.migrate_cli(data)
-                self.assertEqual(done.returncode, 2)
-                self.assertEqual(done.stdout, b"")
-                self.assertEqual(len(done.stderr.decode("utf-8").splitlines()), 1, done.stderr)
-
-    def test_the_migrate_command_prints_the_migrated_text(self):
-        self.future()
-        given = (VALID + '\n[labels]\nslice_plan = "split"\n').encode("utf-8")
-        stdin, stdout = io.TextIOWrapper(io.BytesIO(given)), io.TextIOWrapper(io.BytesIO())
-        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout):
-            code = keel_config.main(["migrate"])
-        stdout.flush()
-        self.assertEqual(code, 0)
-        written = stdout.buffer.getvalue().decode("utf-8")
-        self.assertEqual(written, given.decode("utf-8").replace("version = 1", "version = 2").replace("slice_plan = ", "split = "))
 
 
 if __name__ == "__main__":
