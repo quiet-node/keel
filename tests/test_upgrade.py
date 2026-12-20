@@ -826,11 +826,43 @@ class SyncTest(UpgradeCase):
         self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), head)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
-    def test_a_settings_json_that_now_differs_from_head_is_left_as_written(self):
+    def test_every_exit_leaves_a_checkout_that_held_head_s_bytes_as_it_was(self):
+        rewrite = self.rewrite(lambda settings: {**settings, "theirs": True})
+
+        def rewrite_and_fail(args, cwd):
+            """Rewrite settings.json as marketplace add does, then fail."""
+            rewrite(args, cwd)
+            return (1, "", "boom\n")
+
+        def raises(error):
+            """Return a claude answer that raises error, as running claude can."""
+
+            def answer(args, cwd):
+                raise error
+
+            return answer
+
+        cases = {
+            "add rewrites the file, then fails": ([rewrite_and_fail], 2),
+            "update fails": ([rewrite, lambda args, cwd: (1, "", "boom\n")], 2),
+            "update times out": ([rewrite, raises(subprocess.TimeoutExpired("claude", 300))], 2),
+            "update cannot run": ([rewrite, raises(FileNotFoundError(2, "No such file or directory"))], 2),
+            "both pass": ([rewrite, lambda args, cwd: (0, "", "")], 1),
+        }
+        for name, (answers, expected) in cases.items():
+            with self.subTest(name):
+                self.claude_calls, self.claude_answers = [], answers
+                code, out, _ = self.run_yes(keel_routes(V2, V2))
+                self.assertEqual(code, expected, out)
+                self.assertEqual((self.root / ".claude" / "settings.json").read_bytes(), self.head)
+                self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_a_local_edit_stays_with_what_claude_wrote_beside_it(self):
+        write_files(self.root, {".claude/settings.json": project_files.pin_settings('{"permissions": {"allow": ["Bash(ls)"]}, "mine": true}', V2)})
         self.claude_answers = [self.rewrite(lambda settings: {**settings, "theirs": True}), lambda args, cwd: (0, "", "")]
         code, out, _ = self.run_yes(keel_routes(V2, V2))
         self.assertEqual(code, 1, out)
-        self.assertIn('"theirs": true', (self.root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual({key: value for key, value in json.loads((self.root / ".claude" / "settings.json").read_text(encoding="utf-8")).items() if key in ("mine", "theirs")}, {"mine": True, "theirs": True})
 
     def test_a_failing_or_missing_claude_stops_the_sync(self):
         self.claude_answers = [lambda args, cwd: (1, "", "Error: no such marketplace\x1b[0m\n")]
