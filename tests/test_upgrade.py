@@ -216,6 +216,14 @@ class ReadTest(UpgradeCase):
         ], out)  # fmt: skip
         self.assert_only_reads(fake)
 
+    def test_a_user_with_write_access_who_is_not_an_admin_passes_the_repo_step(self):
+        self.tree = TREES[V2]
+        routes = keel_routes(V2, V2)
+        routes[("GET", f"repos/{REPO}")] = ok(repo(admin=False))
+        code, out, fake = self.run_upgrade(routes)
+        self.assertEqual((code, out.splitlines()[0]), (0, "PASS repo: acme/notes, public"), out)
+        self.assert_only_reads(fake)
+
     def test_the_pins_line_says_which_pin_each_commit_equals(self):
         self.tree = TREES[V1]
         code, out, fake = self.run_upgrade(keel_routes(V1, V2))
