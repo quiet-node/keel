@@ -1401,6 +1401,88 @@ class Main(ReviewCase):
         self.assertIn("verdict must be proven or not_proven", err)
         self.assertFalse((self.out / "review.json").exists())
 
+    def test_plan_creates_and_records_the_scratch_root(self):
+        self.plan()
+        root = self.out.resolve() / "scratch"
+        self.assertTrue(root.is_dir())
+        self.assertEqual(json.loads((self.out / "plan.json").read_text())["scratch"], str(root))
+
+    def round_on_disk(self):
+        """Add the head worktree and a scratch build folder, as the seats leave them; return both paths."""
+        head, build = self.out / "head", self.out / "scratch" / "tmp.build" / "target"
+        self.repo.git("worktree", "add", "-q", "--detach", str(head), self.head)
+        build.mkdir(parents=True)
+        (build / "big.bin").write_bytes(b"0" * 1024)
+        return head, build
+
+    def assertCleaned(self, head):
+        """Run cleanup and assert it removed the worktree and the scratch root, and kept the round's files."""
+        code, out, err = self.run_main("cleanup", "--out", str(self.out))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"removed": [str(self.out.resolve() / "head"), str(self.out.resolve() / "scratch")]})
+        self.assertFalse(head.exists())
+        self.assertFalse((self.out / "scratch").exists())
+        self.assertTrue((self.out / "plan.json").is_file())
+        self.assertNotIn(str(head.resolve()), self.repo.git("worktree", "list"))
+
+    def test_cleanup_after_a_clean_round(self):
+        self.finish_ready([refuted("R1-C1")])
+        head, _ = self.round_on_disk()
+        self.assertEqual(self.run_main("finish", "--out", str(self.out))[0], 0)
+        self.assertCleaned(head)
+
+    def test_cleanup_after_a_not_clean_round(self):
+        self.finish_ready([proven("R1-C1")])
+        head, _ = self.round_on_disk()
+        self.assertEqual(self.run_main("finish", "--out", str(self.out))[0], 0)
+        self.assertCleaned(head)
+
+    def test_cleanup_after_a_stopped_round(self):
+        self.finish_ready([proven("R1-C1")])
+        plan = json.loads((self.out / "plan.json").read_text())
+        (self.out / "plan.json").write_text(json.dumps({**plan, "round": 5}), encoding="utf-8")
+        head, _ = self.round_on_disk()
+        code, out, _ = self.run_main("finish", "--out", str(self.out))
+        self.assertEqual((code, json.loads(out)["result"]), (0, "stopped"))
+        self.assertCleaned(head)
+
+    def test_cleanup_after_a_failed_round(self):
+        self.plan()
+        self.answer_all("Looks fine to me.")
+        head, _ = self.round_on_disk()
+        self.assertEqual(self.run_main("verify-prompt", "--out", str(self.out))[0], 1)
+        self.assertCleaned(head)
+
+    def test_cleanup_before_plan_removes_nothing(self):
+        code, out, _ = self.run_main("cleanup", "--out", str(self.out))
+        self.assertEqual((code, json.loads(out)), (0, {"removed": []}))
+        self.assertTrue(self.out.is_dir())
+
+    def test_cleanup_refuses_a_scratch_root_plan_did_not_create(self):
+        self.plan()
+        other = self.out.parent / "other"
+        other.mkdir()
+        (other / "keep.txt").write_text("keep", encoding="utf-8")
+        plan = json.loads((self.out / "plan.json").read_text())
+        (self.out / "plan.json").write_text(json.dumps({**plan, "scratch": str(other)}), encoding="utf-8")
+        code, out, err = self.run_main("cleanup", "--out", str(self.out))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("cleanup removes nothing", err)
+        self.assertTrue((other / "keep.txt").is_file())
+        self.assertTrue((self.out / "scratch").is_dir())
+
+    def test_cleanup_refuses_a_scratch_root_that_is_a_link(self):
+        self.plan()
+        other = self.out.parent / "other"
+        other.mkdir()
+        (other / "keep.txt").write_text("keep", encoding="utf-8")
+        (self.out / "scratch").rmdir()
+        os.symlink(other, self.out / "scratch")
+        code, _, err = self.run_main("cleanup", "--out", str(self.out))
+        self.assertEqual(code, 2)
+        self.assertIn("cleanup removes nothing", err)
+        self.assertTrue((other / "keep.txt").is_file())
+
     def test_help_runs_from_another_folder(self):
         done = subprocess.run([sys.executable, str(ROOT / "skills" / "review" / "review.py"), "--help"],
                               cwd=tempfile.gettempdir(), capture_output=True, text=True, check=False)
