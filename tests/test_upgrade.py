@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -731,6 +732,31 @@ class SyncTest(UpgradeCase):
         code, out, fake = self.run_upgrade(keel_routes(V2, V2))
         self.assertEqual((code, out.splitlines()[-1]), (1, f"ASK sync: install Keel {V2} on this machine"))
         self.assert_only_reads(fake)
+
+
+
+class SkillTest(unittest.TestCase):
+    def test_skill_runs_the_script_and_asks_once_before_each_yes(self):
+        text = (ROOT / "skills" / "upgrade" / "SKILL.md").read_text(encoding="utf-8")
+        match = re.match(r"---\n(.*?)\n---\n", text, re.S)
+        keys = dict(line.split(": ", 1) for line in match.group(1).splitlines())
+        self.assertEqual(keys["name"], "upgrade")
+        self.assertNotIn(": ", keys["description"])
+        for needle in ("upgrade.py", "--yes", "ASK upgrade", "ASK sync", "DIFF", "TODO", "/reload-plugins", "every line", "Never"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+        self.assertLess(text.index("ASK upgrade"), text.index("--yes"))
+        self.assertNotRegex(text, "[\u2013\u2014]")
+
+    def test_every_public_function_has_a_docstring(self):
+        import inspect
+
+        for name, function in inspect.getmembers(upgrade, inspect.isfunction):
+            if function.__module__ == "upgrade":
+                with self.subTest(function=name):
+                    self.assertTrue(inspect.getdoc(function))
+        self.assertIn("--yes", upgrade.__doc__)
+        self.assertNotRegex(Path(upgrade.__file__).read_text(encoding="utf-8"), "[\u2013\u2014]")
 
 
 if __name__ == "__main__":

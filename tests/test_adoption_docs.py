@@ -30,8 +30,8 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertIn("setup", named)
         commands = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
         self.assertEqual(named, commands)
-        self.assertIn("Keel has six commands", README)
-        self.assertIn("## The six commands", README)
+        self.assertIn("Keel has seven commands", README)
+        self.assertIn("## The seven commands", README)
         self.assertIn("run `/keel:setup`", section(README, "## Install", deepest=3))
         for name in named:
             with self.subTest(skill=name):
@@ -102,6 +102,26 @@ class AdoptionDocsTest(unittest.TestCase):
                 self.assertIn(needle, adoption)
         caller = (ROOT / "skills" / "pr-check" / "keel-pr-check.yml").read_text(encoding="utf-8")
         self.assertIn("allow pull_request_target for this file only", caller)
+
+    def test_readme_updating_keel_is_the_upgrade_flow(self):
+        updating = section(README, "## Updating Keel")
+        for needle in (
+            "`/keel:upgrade`",
+            "one chore ticket and one pull request",
+            "rules change",
+            "installs nothing",
+            "`/reload-plugins`",
+            "never moves a project or a machine to an older Keel commit",
+            "`v0.1.0`",
+            'claude plugin marketplace add "quiet-node/keel#<v0.2.0-sha>" --scope project',
+            "claude plugin update keel@keel --scope project",
+            "bumps `version` in `.claude-plugin/plugin.json`",
+            "tags `v<version>` at that commit",
+            "`keel_config.py migrate`",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, updating)
+        self.assertNotIn("change `ref` to the new full commit hash", updating)
 
     def test_readme_has_no_unsettled_markers(self):
         self.assertNotIn("CHECK", README)
