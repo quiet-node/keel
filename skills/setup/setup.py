@@ -249,8 +249,10 @@ def allows(listed, owner, ref):
 def allow_list(path):
     """Return (allowed_actions, selected-actions JSON or {}) for path, repos/<name> or orgs/<org>; raise Wait when Actions is off."""
     found = gh_json("actions", "api", f"{path}/actions/permissions")
-    if found.get("enabled") is False:  # an organization answers enabled_repositories instead
+    if found.get("enabled") is False:
         raise Wait(f"TODO actions: GitHub Actions is off in {path.split('/', 1)[1]}; turn it on, then run /keel:setup again")
+    if found.get("enabled_repositories") == "none":  # an organization answers this instead of enabled
+        raise Wait(f"TODO actions: GitHub Actions is off for the repositories of the organization {path.split('/', 1)[1]}; an organization admin must turn it on, then run /keel:setup again")
     allowed = found["allowed_actions"]
     return allowed, gh_json("actions", "api", f"{path}/actions/permissions/selected-actions") if allowed == "selected" else {}
 
