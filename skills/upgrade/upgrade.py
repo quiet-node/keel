@@ -480,12 +480,32 @@ def claude(root, *args):
         raise Stop(f"FAIL sync: claude {' '.join(args[:3])} failed: {shown(err.encode('utf-8'))}")
 
 
+def checkout_settings(root):
+    """Return the checkout's settings.json text, decoded with no newline translation, or None when it cannot be read."""
+    try:
+        return (root / SETTINGS).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def restore_settings(root, head, pristine):
+    """Give the checkout's settings.json HEAD's copy back, line ends included, when it held HEAD's bytes before claude ran or now holds HEAD's JSON.
+
+    head is HEAD's text of the file, None when HEAD has none; pristine tells whether the file held
+    HEAD's bytes before claude ran, so no change of the user's is lost. Any other change stays, and
+    the index is never touched.
+    """
+    if head is not None and (pristine or setup.same_settings(checkout_settings(root), head)):
+        git(root, "restore", "--worktree", "--source=HEAD", "--", SETTINGS, step="sync")
+
+
 def sync(root, pin, yes):
     """Install Keel at the full hash pin on this machine once the owner says yes, the approval code yes, leaving the checkout as it was.
 
-    marketplace add rewrites the checkout's settings.json, reordering its keys, so when the file
-    then holds the same JSON as HEAD's, git restores HEAD's copy, line ends included. Any other
-    change stays, and the index is never touched.
+    marketplace add rewrites the checkout's settings.json, so on every exit of the two claude
+    commands, success, failure, or timeout, restore_settings gives it HEAD's copy back when no
+    change of the user's is in it. When that restore fails after claude failed, the FAIL line says
+    to restore the file by hand.
     """
     code = approval_code("sync", pin)
     if yes is None:
@@ -493,15 +513,18 @@ def sync(root, pin, yes):
     if yes != code:
         raise Stop("FAIL sync: what /keel:upgrade would install changed since you said yes; run /keel:upgrade again")
     head = file_at(root, "HEAD", SETTINGS, "sync")
-    claude(root, "plugin", "marketplace", "add", f"{KEEL}#{pin}", "--scope", "project")
-    claude(root, "plugin", "update", "keel@keel", "--scope", "project")
-    path = root / SETTINGS
+    before = checkout_settings(root)
+    pristine = head is not None and before is not None and blob_hash(before) == git(root, "rev-parse", f"HEAD:{SETTINGS}", step="sync").strip()
     try:
-        now = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        now = None
-    if head is not None and setup.same_settings(now, head):
-        git(root, "restore", "--worktree", "--source=HEAD", "--", SETTINGS, step="sync")
+        claude(root, "plugin", "marketplace", "add", f"{KEEL}#{pin}", "--scope", "project")
+        claude(root, "plugin", "update", "keel@keel", "--scope", "project")
+    except Stop as stop:
+        try:
+            restore_settings(root, head, pristine)
+        except Stop:
+            raise Stop(f"{stop}; restore {SETTINGS} by hand") from None
+        raise
+    restore_settings(root, head, pristine)
     print(f"DONE sync: installed Keel {pin} on this machine")
     raise Wait("TODO reload: type /reload-plugins")
 
