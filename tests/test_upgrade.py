@@ -208,7 +208,7 @@ class UpgradeCase(SetupCase):
         for key in fake.keys():
             self.assertIn(key[0], ("GET", "pr"), key)
             if key[0] == "pr":
-                self.assertEqual(key[1], "list", key)
+                self.assertIn(key[1], ("list", "view"), key)
 
     def keel_calls(self, fake):
         """Return the gh api paths called under Keel's repository."""
@@ -747,14 +747,47 @@ class OpenTest(UpgradeCase):
         self.assertEqual(code, 1, out)
         self.assertIn("DONE ticket", out, "logins compare ignoring case, as GitHub's do")
 
-    def test_an_open_upgrade_pull_request_stops_the_run(self):
-        mine = {"url": PULL_URL, "headRefName": "chore/7-keel-upgrade", "isCrossRepository": False}
-        others = [{"url": "x", "headRefName": "chore/7-keel-upgrade", "isCrossRepository": True}, {"url": "y", "headRefName": "chore/keel-upgrade", "isCrossRepository": False}]
-        code, out, fake = self.run_yes(self.routes(open_pulls=[*others, mine]))
+    def open_upgrades(self, routes, *pulls):
+        """Add open upgrade pull requests of this repository to routes, each (url, base branch, [(path, changeType)], {path: text at its head})."""
+        heads = {url: str(index + 5) * 40 for index, (url, *_) in enumerate(pulls)}
+        views = {url: {"baseRefName": base, "headRefOid": heads[url], "files": [{"path": path, "changeType": change} for path, change in changes]} for url, base, changes, _ in pulls}
+        routes[("pr", "list")] = ok([{"url": url, "headRefName": "chore/7-keel-upgrade", "isCrossRepository": False} for url, *_ in pulls])
+        routes[("pr", "view")] = lambda args: ok(views[args[2]])
+        for url, _, _, texts in pulls:
+            for path, text in texts.items():
+                routes[("GET", f"repos/{REPO}/contents/{path}?ref={heads[url]}")] = ok(contents(text))
+        return routes
+
+    def upgrade_pull(self, url=PULL_URL, base="main", changes=None, **texts):
+        """Return an open upgrade pull request for open_upgrades: by default the one this release opens, with texts replacing the files at its head."""
+        files = {".claude/settings.json": project_files.pin_settings(settings_text(V1), V2), ".github/workflows/keel-pr-check.yml": caller_at(V2), **texts}
+        return (url, base, changes or [(path, "MODIFIED") for path in files], files)
+
+    def test_an_open_upgrade_pull_request_of_this_release_stops_the_run(self):
+        code, out, fake = self.run_yes(self.open_upgrades(self.routes(), self.upgrade_pull()))
         self.assertEqual((code, out.splitlines()[-1]), (1, f"TODO merge: {PULL_URL}, then run /keel:upgrade to install it"))
         self.assert_only_reads(fake)
+        others = [{"url": "x", "headRefName": "chore/7-keel-upgrade", "isCrossRepository": True}, {"url": "y", "headRefName": "chore/keel-upgrade", "isCrossRepository": False}]
         code, out, fake = self.run_yes(self.routes(open_pulls=others))
         self.assertIn(("issue", "create"), fake.keys(), "a fork's or another branch's pull request does not count")
+
+    def test_an_open_upgrade_pull_request_that_is_not_this_release_s_is_refused(self):
+        settings, caller = ".claude/settings.json", ".github/workflows/keel-pr-check.yml"
+        cases = {
+            "another base": [self.upgrade_pull(base="develop")],
+            "another pin": [self.upgrade_pull(**{settings: project_files.pin_settings(settings_text(V1), V3)})],
+            "another caller": [self.upgrade_pull(**{caller: caller_at(V2) + "# ours\n"})],
+            "one more file": [self.upgrade_pull(changes=[(settings, "MODIFIED"), (caller, "MODIFIED"), ("src/app.py", "MODIFIED")])],
+            "a file renamed onto a pin": [self.upgrade_pull(changes=[(settings, "RENAMED"), (caller, "MODIFIED")])],
+            "a file it leaves out": [self.upgrade_pull(changes=[(settings, "MODIFIED")])],
+            "a second pull request beside the right one": [self.upgrade_pull(), self.upgrade_pull(url=f"https://github.com/{REPO}/pull/9", base="develop")],
+        }
+        for name, pulls in cases.items():
+            with self.subTest(name):
+                code, out, fake = self.run_yes(self.open_upgrades(self.routes(), *pulls))
+                wrong = pulls[-1][0]
+                self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL upgrade: {wrong} is an open upgrade pull request that does not match v0.2.0; check it by hand"), out)
+                self.assert_only_reads(fake)
 
     def test_yes_acts_only_on_the_tag_release_and_files_it_showed(self):
         _, out, _ = self.run_upgrade(self.routes())
