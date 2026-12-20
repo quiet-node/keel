@@ -535,6 +535,14 @@ class ActionsTest(SetupCase):
         self.assertEqual(out.strip().splitlines()[-1], "TODO actions: GitHub Actions is off for the repositories of the organization acme; an organization admin must turn it on, then run /keel:setup again")
         self.assert_unchanged(fake)
 
+    def test_an_unreadable_organization_is_named_in_the_done_line(self):
+        routes = self.routes(owner_type="Organization")
+        routes[("GET", ORG_PERMISSIONS)] = (1, "", "gh: Must have admin rights to Organization. (HTTP 403)\n")
+        self.after_put(routes, selected([]), selected([KEEL]))
+        code, out, _, _ = self.run_setup(routes, "--allow-actions")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"DONE actions: added {KEEL} to the allowed actions of {REPO}; the limits of the organization acme were not read, which needs an organization admin", out)
+
     def test_an_unreadable_organization_is_named_in_the_all_actions_pass(self):
         routes = self.routes(owner_type="Organization")
         routes[("GET", ORG_PERMISSIONS)] = (1, "", "gh: Must have admin rights to Organization. (HTTP 403)\n")
