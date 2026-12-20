@@ -1085,6 +1085,13 @@ class AdoptionDraftTest(AdoptionCase):
         self.assertEqual(listed[listed.index("--limit") + 1], "1000")
         self.assert_every_call_names_the_repository(fake)
 
+    def test_every_rules_file_is_drafted_into_the_rules_paths(self):
+        self.make_adoption_repos(files=(("GEMINI.md", "rules\n"), ("docs/claude.md", "rules\n"), ("agents/AGENTS.md.bak", "x\n")))
+        code, out, _, _ = self.run_setup(self.routes())
+        self.assertEqual(code, 1, out)
+        config = tomllib.loads(drafts(out)[".claude/keel.toml"])
+        self.assertEqual(config["paths"]["rules"], [".claude/**", ".github/**", "**/CLAUDE.md", "**/GEMINI.md"])
+
     def test_an_organization_names_the_admin_running_setup(self):
         self.make_adoption_repos()
         code, out, _, fake = self.run_setup(self.routes(owner_type="Organization"))
