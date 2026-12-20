@@ -52,6 +52,13 @@ class AdoptionDocsTest(unittest.TestCase):
             self.assertIn(needle, adoption[second:])
         self.assertIn("reads `keel.toml` from the base", adoption)
 
+    def test_readme_says_setup_drafts_the_first_pull_request(self):
+        adoption = section(README, "### Adopting Keel in a project")
+        first = adoption[adoption.index("Pull request 1"):adoption.index("Pull request 2")]
+        for needle in ("`/keel:setup` drafts", "`project.owners`", "`paths.rules`", "`pull_requests.size`", "chore/keel-adopt", "on your word", "every other key"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, first)
+
     def test_readme_says_open_pull_requests_are_retitled(self):
         adoption = section(README, "### Adopting Keel in a project")
         self.assertIn("`branches.grandfathered` exempts the branch name only", adoption)
