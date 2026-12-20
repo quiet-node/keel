@@ -170,10 +170,10 @@ def gh_json(step, *args, payload=None, missing_ok=False):
         raise Stop(f"FAIL {step}: gh printed something that is not JSON") from None
 
 
-def git(root, *args, step="caller"):
-    """Run git in root and return its stdout; raise Stop on failure."""
+def git(root, *args, step="caller", errors="strict"):
+    """Run git in root and return its stdout, decoded as UTF-8 with errors; raise Stop on failure."""
     try:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors=errors, check=False)
     except OSError as error:
         raise Stop(f"FAIL {step}: cannot run git: {error.strerror}") from None
     if done.returncode != 0:
@@ -496,7 +496,9 @@ def open_branches(repo):
 
 def rules_globs(root, tip):
     """Return the drafted paths.rules: .claude/** and .github/**, then **/<name> for each RULES_FILES name tip holds at any depth, ignoring case."""
-    names = {Path(path).name.casefold() for path in git(root, "ls-tree", "-r", "-z", "--name-only", tip, step="config").split("\0") if path}
+    # A name that is not UTF-8 cannot equal a RULES_FILES name, so it is decoded without failing.
+    listed = git(root, "ls-tree", "-r", "-z", "--name-only", tip, step="config", errors="surrogateescape")
+    names = {Path(path).name.casefold() for path in listed.split("\0") if path}
     return [".claude/**", ".github/**", *(f"**/{name}" for name in RULES_FILES if name.casefold() in names)]
 
 
