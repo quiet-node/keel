@@ -666,8 +666,10 @@ class FetchTest(UpgradeCase):
 
     def test_a_migration_that_loses_the_owners_or_misses_the_release_format_is_refused(self):
         lose_owners = [step({"op": "remove_key", "table": "project", "key": "owners"}, {"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"})]
+        swap_owners = [step({"op": "remove_key", "table": "project", "key": "owners"}, {"op": "add_default", "table": "project", "key": "owners", "value": ["mallory"]}, {"op": "rename_key", "table": "labels", "from": "slice_plan", "to": "split"})]
         cases = {
             "a step that removes project.owners": (lose_owners, LABELLED),
+            "a step that swaps project.owners for another login": (swap_owners, LABELLED),
             "a file newer than the release": ([TO_FORMAT_2], LABELLED.replace("version = 1", "version = 3")),
             "a version that is not an integer": ([TO_FORMAT_2], LABELLED.replace("version = 1", 'version = "1"')),
         }
