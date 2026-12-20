@@ -44,8 +44,10 @@ def snapshot(root):
 
 
 def http_error(url, code):
-    """Return the HTTPError GitHub's API raises for url with code, its body empty."""
-    return urllib.error.HTTPError(url, code, "GitHub error", {}, io.BytesIO(b""))
+    """Return the HTTPError GitHub's API raises for url with code, its empty body already closed so it never warns."""
+    error = urllib.error.HTTPError(url, code, "GitHub error", {}, io.BytesIO(b""))
+    error.close()
+    return error
 
 
 class Clock:
@@ -225,6 +227,77 @@ class ReleaseTest(NoticeCase):
         out, _, network = self.run_hook()
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], "This project uses Keel 1111111. Run /keel:upgrade.")
         self.assertEqual([url for url, _, _ in network.asked], [f"{API}git/commits/{PIN}"])
+
+
+class CacheTest(NoticeCase):
+    def setUp(self):
+        super().setUp()
+        self.cache = self.data / "upgrade-notice.json"
+
+    def urls(self):
+        """Run the hook, check it names the release, and return the URLs it asked."""
+        out, err, network = self.run_hook()
+        self.assertEqual((json.loads(out)["hookSpecificOutput"]["additionalContext"], err), ("Keel v0.3.0 is out. Run /keel:upgrade.", ""))
+        return [url for url, _, _ in network.asked]
+
+    def test_a_second_run_within_a_day_asks_github_nothing(self):
+        self.assertEqual(len(self.urls()), 4)
+        self.clock.wall += 24 * 60 * 60 - 1
+        self.assertEqual(self.urls(), [])
+
+    def test_the_release_expires_after_a_day_but_a_tree_and_a_compare_never_do(self):
+        self.urls()
+        self.clock.wall += 24 * 60 * 60
+        self.assertEqual(self.urls(), [f"{API}releases/latest", f"{API}git/ref/tags/v0.3.0"])
+        self.clock.wall += 400 * 24 * 60 * 60
+        self.assertEqual(self.urls(), [f"{API}releases/latest", f"{API}git/ref/tags/v0.3.0"])
+
+    def test_a_release_cached_in_the_future_is_asked_again(self):
+        self.urls()
+        self.clock.wall -= 60
+        self.assertEqual(self.urls(), [f"{API}releases/latest", f"{API}git/ref/tags/v0.3.0"])
+
+    def test_without_claude_plugin_data_every_run_asks_and_nothing_is_written(self):
+        env = {key: value for key, value in self.env.items() if key != "CLAUDE_PLUGIN_DATA"}
+        for _ in range(2):
+            out, _, network = self.run_hook(env=env)
+            self.assertEqual((json.loads(out)["hookSpecificOutput"]["additionalContext"], len(network.asked)), ("Keel v0.3.0 is out. Run /keel:upgrade.", 4))
+        self.assertEqual(sorted(path.name for path in self.tmp.iterdir()), ["plugin", "project"])
+
+    def test_a_corrupt_cache_is_ignored_and_rewritten(self):
+        self.data.mkdir()
+        for corrupt in (b"\x00not json", b"[]", b'{"release": "x"}', b"{" + b" " * (1 << 21) + b"}"):
+            with self.subTest(corrupt=corrupt[:16]):
+                self.cache.write_bytes(corrupt)
+                self.assertEqual(len(self.urls()), 4)
+                self.assertEqual(self.urls(), [])
+
+    def test_a_cached_value_that_fails_its_check_is_asked_again(self):
+        self.urls()
+        cache = json.loads(self.cache.read_text(encoding="utf-8"))
+        bad = {key: ("../x" if isinstance(value, str) else [value[0], "../x", value[2]]) for key, value in cache.items()}
+        self.cache.write_text(json.dumps(bad), encoding="utf-8")
+        self.assertEqual(len(self.urls()), 4)
+        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8")), cache)
+
+    def test_the_cache_keeps_a_bounded_number_of_entries(self):
+        self.data.mkdir()
+        self.cache.write_text(json.dumps({f"tree {index:040x}": "a" * 40 for index in range(500)}), encoding="utf-8")
+        self.urls()
+        cache = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertLessEqual(len(cache), 32)
+        self.assertLess(self.cache.stat().st_size, 1 << 13)
+        self.assertEqual(self.urls(), [])
+
+    def test_the_cache_is_written_whole_or_not_at_all(self):
+        self.urls()
+        self.clock.wall += 24 * 60 * 60
+        before = self.cache.read_bytes()
+        with mock.patch.object(self.hook.os, "replace", side_effect=OSError("disk full")):
+            out, err, _ = self.run_hook()
+        self.assertEqual((out, err), ("", ""))
+        self.assertEqual(self.cache.read_bytes(), before)
+        self.assertEqual([path.name for path in self.data.iterdir()], [self.cache.name])
 
 
 class ScriptTest(unittest.TestCase):
