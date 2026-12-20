@@ -95,6 +95,21 @@ class SkillTest(unittest.TestCase):
         self.assertIn("never a fork and never an inherited model", text)
         self.assertIn("`model: opus`, never a fork", text)
 
+    def test_every_agent_reads_its_own_prompt_file(self):
+        text = body()
+        self.assertIn("The prompt is this one line, with `<tmp>` and `<seat>` filled in: `Read the file "
+                      "<tmp>/prompt-<seat>.md with the Read tool. Its text is your whole task: carry it out exactly.`",
+                      text)
+        self.assertIn("The prompt is this one line, with `<tmp>` filled in: `Read the file <tmp>/prompt-verifier.md "
+                      "with the Read tool. Its text is your whole task: carry it out exactly.`", text)
+        self.assertEqual(text.count("the session never pastes the file's text into a prompt"), 2)
+        self.assertNotIn("The prompt is the whole file", text)
+        for template in ("correctness", "security", "tests", "rules-weakening", "verifier"):
+            with self.subTest(template=template):
+                header = (ROOT / "skills" / "review" / f"{template}.md").read_text(encoding="utf-8").splitlines()[0]
+                self.assertIn("one fresh agent reads", header)
+                self.assertNotIn("sends the whole file", header)
+
     def test_posts_only_from_files(self):
         text = body()
         writes = re.findall(r"`(gh (?:pr comment|pr review|api --method (?:POST|PUT|PATCH|DELETE)|api graphql --input)[^`]*)`",
