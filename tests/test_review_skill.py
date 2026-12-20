@@ -177,6 +177,16 @@ class SkillTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, stopped)
 
+    def test_every_agent_prompt_makes_scratch_folders_with_mktemp_and_never_deletes(self):
+        rule = "Make every scratch folder with `mktemp -d`, a new one each time, and never delete a scratch folder or file"
+        shared = review.prompt_text("shared-rules")
+        prompts = {seat: review.prompt_text(seat) + shared for seat in (*review.REVIEWERS, review.RULES_SEAT)}
+        prompts["verifier"] = review.prompt_text("verifier")
+        for seat, text in prompts.items():
+            with self.subTest(seat=seat):
+                self.assertIn(rule, text)
+                self.assertNotRegex(text, r"\brm\b")
+
     def test_writing_rules(self):
         fields, text = split(SKILL)
         self.assertIsNone(BANNED.search(fields["description"] + text))
