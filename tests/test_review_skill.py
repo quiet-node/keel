@@ -157,6 +157,7 @@ class SkillTest(unittest.TestCase):
         self.assertIn("**Cleanup.** Once step 3 has written `<tmp>/plan.json`, every stop, for any reason and on any "
                       "result, first runs `python3 \"${CLAUDE_PLUGIN_ROOT}/skills/review/review.py\" cleanup --out <tmp>`",
                       text)
+        self.assertIn("then `<tmp>` itself", text)
         self.assertNotIn("git worktree remove", text)
         self.assertNotRegex(text, r"\brm\b")
 
