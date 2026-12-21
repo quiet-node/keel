@@ -367,8 +367,12 @@ def prompt_values(plan, out):
         "n": plan["n"], "repo": plan["repo"], "dir": Path(out) / "head", "head": plan["head"],
         "base": plan["base"], "diff_file": Path(out) / "diff.patch", "ticket": plan["ticket"],
         "scope": plan["scope"], "since": plan["since"] or "none: round 1", "round": plan["round"],
-        "scratch": plan["scratch"],
     }
+
+
+def scratch_folder(plan, seat):
+    """Make a new scratch folder for seat inside the round's scratch root, and return its path."""
+    return tempfile.mkdtemp(prefix=f"{seat}-", dir=plan["scratch"])
 
 
 def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, repo_dir):
@@ -405,7 +409,8 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
     values = prompt_values(plan, out)
     shared = prompt_text("shared-rules")
     for seat in seats:
-        text = fill(prompt_text(seat) + "\n" + shared, {**values, "seat": seat, "answer_file": Path(out) / f"answer-{seat}.md"})
+        text = fill(prompt_text(seat) + "\n" + shared, {**values, "seat": seat, "answer_file": Path(out) / f"answer-{seat}.md",
+                                                           "scratch": scratch_folder(plan, seat)})
         (Path(out) / f"prompt-{seat}.md").write_text(text, encoding="utf-8")
     write_json(Path(out) / "plan.json", plan)
     return plan
@@ -521,7 +526,8 @@ def verify_prompt(out, repo_dir):
         commits = listed.stdout.decode().split() if listed.returncode == 0 else []
     write_json(Path(out) / "claims.json", {"round": plan["round"], "claims": claims,
                                            "prior_defects": plan["prior_defects"], "commits": commits})
-    values = {**prompt_values(plan, out), "claims_file": Path(out) / "claims.json", "answer_file": Path(out) / "verdicts.json"}
+    values = {**prompt_values(plan, out), "claims_file": Path(out) / "claims.json", "answer_file": Path(out) / "verdicts.json",
+              "scratch": scratch_folder(plan, "verifier")}
     (Path(out) / "prompt-verifier.md").write_text(fill(prompt_text("verifier"), values), encoding="utf-8")
     return len(claims)
 
