@@ -1,7 +1,7 @@
 ---
 name: review
 description: Run one round of Keel review on a pull request and post it as one pull request review, with a comment on each problem's line.
-allowed-tools: Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
+allowed-tools: Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(git diff --quiet *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
 ---
 
 Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work in these steps, in order.
@@ -14,7 +14,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
 **Cleanup.** Once step 4 has added `<tmp>/head`, every stop, for any reason, first runs `git worktree remove --force <tmp>/head`. That covers an exit 1 or 2 of any later run, a failed post, and the end of step 9.
 
-1. **Preflight.** Run `mktemp -d` and note the folder as `<tmp>`. Run `gh repo view --json nameWithOwner,defaultBranchRef`: `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. Run `git fetch origin <default>`. The checkout must be on `<default>` (`git rev-parse --abbrev-ref HEAD`), equal to `origin/<default>` (`git rev-parse HEAD` and `git rev-parse origin/<default>`), and clean (`git status --porcelain` prints nothing); otherwise tell the owner and stop. Run `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`, and note `gh api user --jq .login` as `<me>`.
+1. **Preflight.** Run `mktemp -d` and note the folder as `<tmp>`. Run `gh repo view --json nameWithOwner,defaultBranchRef`: `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. Run `git fetch origin <default>`. The checkout must be clean (`git status --porcelain` prints nothing), and the files that steer this session must match `origin/<default>` (`git diff --quiet origin/<default> HEAD -- .claude .mcp.json CLAUDE.md AGENTS.md` exits 0), so a pull request cannot change the Keel pin, hooks or instructions its own round runs under; otherwise tell the owner and stop. Any branch or worktree passes these checks, including the one that holds the pull request. Run `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`, and note `gh api user --jq .login` as `<me>`.
 
 2. **Fetch the pull request.** `<owner>` and `<name>` are the two parts of `<repo>`. Run these three:
 
