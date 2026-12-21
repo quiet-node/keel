@@ -148,6 +148,14 @@ class AdoptionDocsTest(unittest.TestCase):
                 self.assertIn(needle, updating)
         self.assertNotRegex(updating, r"on any failure(?! to look up)")
 
+    def test_readme_says_a_proof_that_cannot_run_keeps_a_problem_open(self):
+        for needle in (
+            "`❌ Still open` when it did or when its proof cannot run at the head, which adds `(needs a hand check: <reason>)` to the row",
+            "when its proof cannot run, a reply that gives the reason in place of a proof and leaves the check to the owner",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, README)
+
     def test_readme_has_no_unsettled_markers(self):
         self.assertNotIn("CHECK", README)
         self.assertNotRegex(README, r"(?<!`)TODO(?!`)")
