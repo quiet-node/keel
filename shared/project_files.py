@@ -94,6 +94,25 @@ def pin_settings(text, sha):
     return json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
 
 
+def repin_settings(text, sha):
+    """Return settings.json text with only the Keel pin's ref value replaced by sha, every other byte kept.
+
+    The old ref's quoted text must occur exactly once in text, and the result must read back as
+    the old settings with only that ref changed; otherwise ValueError, and nothing is guessed.
+    O(n) in the size of text.
+    """
+    settings = read_settings(text)
+    source = settings["extraKnownMarketplaces"]["keel"]["source"]
+    old, new = json.dumps(source["ref"]), json.dumps(sha)
+    if text.count(old) != 1:
+        raise ValueError("does not hold the pin's ref exactly once, so it cannot be edited in place")
+    edited = text.replace(old, new)
+    source["ref"] = sha
+    if read_settings(edited) != settings:
+        raise ValueError("would not read back as the same settings with only the ref changed")
+    return edited
+
+
 def toml_string(text):
     """Return text as a TOML basic string: quote, backslash, every control character and line separator escaped."""
     out = []

@@ -505,7 +505,7 @@ def approval_code(*shown):
 def upgrade(root, repo, pins, installed, tag, release, yes):
     """Show, then on the owner's yes, the approval code yes, open the pull request that moves both pins to the release.
 
-    It sets the settings pin, keeping every other key, replaces the whole caller with the
+    It replaces only the settings pin's ref, keeping every other byte, replaces the whole caller with the
     release's, and rewrites keel.toml when the release's format is newer. The pull request
     must pass the required check, so its files are all rules paths or none are.
     When the branch or the pull request fails after the ticket opened, the ticket is closed as not
@@ -518,7 +518,7 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
     owners, globs = base_config(keel_text, default)
     check_old_caller(pins)
     try:
-        settings = project_files.pin_settings(pins.settings_text, release)
+        settings = project_files.repin_settings(pins.settings_text, release)
     except ValueError as error:
         raise Stop(f"FAIL upgrade: {SETTINGS} on {default} {error}; fix it by hand") from None
     caller, migrated = release_files(keel_text, owners, installed, tag, release, default)

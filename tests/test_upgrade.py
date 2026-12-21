@@ -1191,5 +1191,25 @@ class SkillTest(unittest.TestCase):
         self.assertNotRegex(Path(upgrade.__file__).read_text(encoding="utf-8"), "[\u2013\u2014]")
 
 
+class RepinSettingsTest(unittest.TestCase):
+    ONE_LINE = (
+        '{"permissions": {"allow": ["Bash(ls)", "Bash(pwd)"]}, "note": {"ref": "%s"}, "extraKnownMarketplaces": '
+        '{"keel": {"source": {"source": "github", "repo": "quiet-node/keel", "ref": "%s"}}}, "enabledPlugins": {"keel@keel": true}}\n'
+    )
+
+    def test_only_the_ref_value_changes_in_one_line_text(self):
+        text = self.ONE_LINE % (V3, V1)
+        self.assertEqual(project_files.repin_settings(text, V2), text.replace(f'"ref": "{V1}"', f'"ref": "{V2}"'))
+
+    def test_a_decoy_ref_elsewhere_stays_untouched(self):
+        edited = project_files.repin_settings(self.ONE_LINE % (V3, V1), V2)
+        self.assertEqual(json.loads(edited)["note"], {"ref": V3})
+
+    def test_refuses_instead_of_guessing(self):
+        for name, text in {"decoy holds the same hash": self.ONE_LINE % (V1, V1), "escaped hash": (self.ONE_LINE % (V3, V1)).replace(V1, "\\u0031" + V1[1:])}.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                project_files.repin_settings(text, V2)
+
+
 if __name__ == "__main__":
     unittest.main()
