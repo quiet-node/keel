@@ -51,6 +51,7 @@ MAX_FILES = 150
 MAX_COMMENT_CHARS = 60_000  # GitHub refuses a review or comment body over 65,536 characters
 MAX_INPUT_BYTES = 2_000_000
 ROUND_FOLDER = re.compile(r"tmp\.[A-Za-z0-9]+")  # the name mktemp -d gives the round's folder
+CLAIM_TEXT = ("subject", "claim", "why", "fix", "text")  # the words of a claim or prior defect a round posts
 HASH = re.compile(r"[0-9a-f]{40}")
 MARKER = re.compile(  # base is the merge base of the base branch and head; markers written before it have none
     r"<!-- keel-review round=([1-9][0-9]*) head=([0-9a-f]{40})(?: base=([0-9a-f]{40}))? result=(clean|not_clean|stopped) -->"
@@ -618,12 +619,13 @@ def finish(out):
     if not isinstance(now.get("comments"), list) or len(counted_markers(now, reviews, plan["owners"])) != plan["markers"]:
         raise ReviewError(2, "a round appeared since plan: post nothing")
     threads = {item["thread"]: item for item in threads_of(read_pages(Path(out) / "threads-now.json", 2))}
-    expected = {claim["id"]: claim for claim in claims["claims"] + plan["prior_defects"]}
+    expected = {claim["id"]: {key: unrooted(value, out) if key in CLAIM_TEXT and isinstance(value, str) else value
+                              for key, value in claim.items()} for claim in claims["claims"] + plan["prior_defects"]}
     prior_ids = {prior["id"] for prior in plan["prior_defects"]}
     items = check_verdicts(read_json(Path(out) / "verdicts.json", 1), expected, prior_ids)
     proven = [{**item, "proof": scrubbed(item["proof"], out), "owned": item["owned"] or item["id"] in prior_ids}
               for item in items if item["verdict"] == "proven"]
-    held = {item["id"]: item["reason"] for item in items if item["verdict"] == "cannot_run"}
+    held = {item["id"]: unrooted(item["reason"], out) for item in items if item["verdict"] == "cannot_run"}
     defects = [item for item in proven if item["owned"]]
     result = "clean" if not defects and not held else "stopped" if plan["round"] >= AUTO_ROUNDS else "not_clean"
     review, replies = render(plan, result, proven, expected, threads, held)
@@ -734,12 +736,25 @@ def cell(value):
     return one_line(value).replace("|", "\\|")
 
 
+def round_folders(out):
+    """Return the round folder as given and as resolved, longest first, so neither is replaced inside the other."""
+    return sorted({str(Path(out)), os.path.realpath(out)}, key=len, reverse=True)
+
+
+def unrooted(text, out):
+    """Return text with the round folder replaced in both its forms: its head checkout by ., the rest by <tmp>."""
+    for folder in round_folders(out):
+        text = text.replace(os.path.join(folder, "head"), ".").replace(folder, "<tmp>")
+    return text
+
+
 def scrubbed(proof, out):
     """Return proof without the round folder: a leading cd into the checkout goes, and any other mention is replaced."""
-    head, folder = str(Path(out) / "head"), str(Path(out))
 
     def clean(text):
-        return text.removeprefix(f"cd {head} && ").replace(head, ".").replace(folder, "<tmp>")
+        for folder in round_folders(out):
+            text = text.removeprefix(f"cd {os.path.join(folder, 'head')} && ")
+        return unrooted(text, out)
 
     return {key: value if key == "kind" else clean(value) for key, value in proof.items()}
 
