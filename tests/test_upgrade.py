@@ -1227,9 +1227,10 @@ class RepinSettingsTest(unittest.TestCase):
                 project_files.repin_settings((self.ONE_LINE % (V3, V1)).replace('{"keel@keel": true}', value), V2)
 
     def test_refuses_when_the_pin_is_missing_or_malformed(self):
-        for text in ("{}", '{"extraKnownMarketplaces": []}', '{"extraKnownMarketplaces": {"keel": {"source": {}}}}', '{"extraKnownMarketplaces": {"keel": {"source": {"ref": 1}}}}'):
+        enabled = '"enabledPlugins": {"keel@keel": true}'
+        for text in ("{%s}", '{"extraKnownMarketplaces": [], %s}', '{"extraKnownMarketplaces": {"keel": {"source": {}}}, %s}', '{"extraKnownMarketplaces": {"keel": {"source": {"ref": 1}}}, %s}'):
             with self.subTest(text), self.assertRaises(ValueError):
-                project_files.repin_settings(text, V2)
+                project_files.repin_settings(text % enabled, V2)
 
     def test_refuses_instead_of_guessing(self):
         for name, text in {"decoy holds the same hash": self.ONE_LINE % (V1, V1), "escaped hash": (self.ONE_LINE % (V3, V1)).replace(V1, "\\u0031" + V1[1:])}.items():
