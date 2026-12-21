@@ -596,6 +596,12 @@ class PlanRefusals(ReviewCase):
         with mock.patch.object(review, "MAX_DIFF_BYTES", 10):
             self.assertIn("split", self.assertStops(2, self.plan))
 
+    def test_gitattributes_in_the_pull_request_cannot_hide_its_diff(self):
+        self.head = self.repo.commit({".gitattributes": "*.py -diff\n", "src/acme.py": "a = 3\n"})
+        self.plan()
+        self.assertIn("+a = 3", (self.out / "diff.patch").read_text())
+        self.assertIn("src/acme.py", review.diff_lines(self.repo.root, self.base, self.head))
+
     def test_file_count_cap(self):
         self.head = self.repo.commit({"src/b.py": "b\n"})
         with mock.patch.object(review, "MAX_FILES", 1):

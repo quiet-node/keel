@@ -92,7 +92,7 @@ class SkillTest(unittest.TestCase):
 
     def test_preflight_pins_the_files_that_steer_the_session(self):
         text = body()
-        self.assertIn("`git diff --quiet origin/<default> HEAD -- .claude .mcp.json CLAUDE.md AGENTS.md` exits 0", text)
+        self.assertIn("`git diff --quiet origin/<default> HEAD -- ':(icase).claude' ':(icase).mcp.json' ':(icase)CLAUDE.md' ':(icase)CLAUDE.local.md' ':(icase)AGENTS.md'` exits 0", text)
         self.assertIn("The checkout must be clean (`git status --porcelain` prints nothing)", text)
         self.assertNotIn("--abbrev-ref", text)
 

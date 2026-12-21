@@ -306,7 +306,7 @@ def write_diff(repo_dir, plan, paths, out):
     else:
         listed = sorted({*paths, *diff_paths(repo_dir, plan["base"], plan["since"])})
         args = [plan["since"], plan["head"], "--", *listed]
-    data = git(repo_dir, "diff", "--no-color", "--no-ext-diff", *args).stdout
+    data = git(repo_dir, "diff", "--no-color", "--no-ext-diff", "--text", *args).stdout
     if not data:
         raise ReviewError(2, "the diff of this round's scope is empty: nothing to review")
     if len(data) > MAX_DIFF_BYTES:
@@ -321,7 +321,7 @@ def diff_lines(repo_dir, merge_base, head):
     goes only on a line it accepts: one the pull request adds, or an unchanged line in a hunk. A path git quotes is
     left out.
     """
-    raw = git(repo_dir, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-M", "-U3",
+    raw = git(repo_dir, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--text", "-M", "-U3",
               "--src-prefix=a/", "--dst-prefix=b/", merge_base, head).stdout.decode("utf-8", "surrogateescape")
     found, path, header = {}, None, False
     for line in raw.split("\n"):
