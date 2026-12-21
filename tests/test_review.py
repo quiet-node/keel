@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1285,11 +1286,10 @@ class Cleanup(ReviewCase):
         return super().plan(*args, **kwargs)
 
     def start(self, reviews=()):
-        """Plan a round, add its head worktree, and fill the scratch root as a seat does; return the plan."""
+        """Plan a round, add its head worktree, and fill a seat's scratch folder as a seat does; return the plan."""
         plan = self.plan(reviews=reviews)
         self.repo.git("worktree", "add", "-q", "--detach", str(self.out / "head"), plan["head"])
-        seat = subprocess.run(["mktemp", "-d", "-p", plan["scratch"]], capture_output=True, text=True,
-                              check=True).stdout.strip()
+        seat = self.scratch_of("correctness")
         (Path(seat) / "target").mkdir()
         (Path(seat) / "target" / "build.o").write_bytes(b"x" * 1024)
         return plan
@@ -1303,6 +1303,11 @@ class Cleanup(ReviewCase):
                             ("threads-now", thread_pages()), ("verdicts", {"claims": verdicts})):
             (self.out / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
         return review.finish(self.out)["result"]
+
+    def scratch_of(self, seat):
+        """Return the scratch folder the prompt of seat names."""
+        found = re.search(r"Your scratch folder is `([^`]+)`", (self.out / f"prompt-{seat}.md").read_text())
+        return found[1]
 
     def worktrees(self):
         """Return the resolved path of each worktree git lists for the repository."""
@@ -1342,9 +1347,29 @@ class Cleanup(ReviewCase):
         self.assertEqual(str(root), os.path.join(os.path.realpath(self.out), "scratch"))
         self.assertEqual(sorted(self.temp.iterdir()), before)
         self.assertEqual(json.loads((self.out / "plan.json").read_text())["scratch"], str(root))
+        folders = []
         for seat in review.REVIEWERS:
             with self.subTest(seat=seat):
-                self.assertIn(f"`mktemp -d -p {root}`", (self.out / f"prompt-{seat}.md").read_text())
+                folder = Path(self.scratch_of(seat))
+                self.assertTrue(folder.is_dir())
+                self.assertEqual(folder.parent, root)
+                self.assertNotIn("mktemp", (self.out / f"prompt-{seat}.md").read_text())
+                folders.append(folder)
+        self.assertEqual(len(set(folders)), len(folders))
+
+    def test_verify_prompt_makes_the_verifiers_scratch_folder_and_cleanup_removes_every_one(self):
+        plan = self.start()
+        for seat in review.REVIEWERS:
+            (self.out / f"answer-{seat}.md").write_text("No claims.", encoding="utf-8")
+        review.verify_prompt(self.out, self.repo.root)
+        folder = Path(self.scratch_of("verifier"))
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(folder.parent, Path(plan["scratch"]))
+        self.assertNotIn("mktemp", (self.out / "prompt-verifier.md").read_text())
+        folders = [Path(self.scratch_of(seat)) for seat in review.REVIEWERS] + [folder]
+        review.cleanup(self.out, self.repo.root)
+        self.assertCleaned()
+        self.assertEqual([path for path in folders if path.exists()], [])
 
     def test_a_refused_plan_makes_no_scratch_root(self):
         self.assertStops(2, self.plan, pull_request(self.head, cross=True))
