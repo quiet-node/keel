@@ -103,7 +103,8 @@ def repin_settings(text, sha):
     """
     settings = read_settings(text)
     source = settings["extraKnownMarketplaces"]["keel"]["source"]
-    if (settings.get("enabledPlugins") or {}).get(PLUGIN) is not True:
+    enabled = settings.get("enabledPlugins")
+    if not isinstance(enabled, dict) or enabled.get(PLUGIN) is not True:
         raise ValueError(f'must set enabledPlugins["{PLUGIN}"] to true')
     old, new = json.dumps(source["ref"]), json.dumps(sha)
     if text.count(old) != 1:
