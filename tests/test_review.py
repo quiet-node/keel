@@ -1708,7 +1708,7 @@ class Main(ReviewCase):
 
 
 class Recheck(ReviewCase):
-    """bagang#282 and bagang#287: a round with no new diff still gives the open problems a verdict."""
+    """A round with no new diff still gives the open problems a verdict."""
 
     def setUp(self):
         super().setUp()
@@ -1755,6 +1755,11 @@ class Recheck(ReviewCase):
     def test_recheck_at_an_unmoved_head_runs_only_the_verifier(self):
         plan = self.recheck()
         self.assertEqual((plan["round"], plan["head"], plan["seats"]), (3, self.second, [{"seat": "verifier", "model": "opus"}]))
+
+    def test_recheck_keeps_its_scratch_root_inside_the_round_folder_that_cleanup_removes(self):
+        plan = self.recheck(base=self.merge_base_in())
+        self.assertTrue(Path(plan["scratch"]).is_dir())
+        self.assertEqual(Path(plan["scratch"]).parent, Path(self.out).resolve())
 
     def test_recheck_refuses_new_commits_to_review(self):
         self.new_head("a = 4\n")
