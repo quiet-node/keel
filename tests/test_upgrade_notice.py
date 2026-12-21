@@ -330,8 +330,8 @@ class CacheTest(NoticeCase):
         self.assertEqual(self.urls(), [])
 
     def test_an_answer_over_the_cap_for_the_pins_commit_prints_nothing_and_writes_no_cache(self):
-        padding = "x" * self.hook.CAP
-        self.answers[f"{API}git/commits/{PIN}"] = json.dumps({"tree": {"sha": self.tree}, "padding": padding}).encode()
+        answer = json.dumps({"tree": {"sha": self.tree}}).encode()
+        self.answers[f"{API}git/commits/{PIN}"] = answer + b" " * (self.hook.CAP + 1 - len(answer))
         out, err, _ = self.run_hook()
         self.assertEqual((out, err), ("", ""))
         self.assertFalse(self.data.exists())
