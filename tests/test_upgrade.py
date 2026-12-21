@@ -1205,6 +1205,11 @@ class RepinSettingsTest(unittest.TestCase):
         edited = project_files.repin_settings(self.ONE_LINE % (V3, V1), V2)
         self.assertEqual(json.loads(edited)["note"], {"ref": V3})
 
+    def test_refuses_when_keel_is_not_enabled(self):
+        for text in (self.ONE_LINE % (V3, V1)).replace('"keel@keel": true', '"keel@keel": false'), '{"extraKnownMarketplaces": {"keel": {"source": {"source": "github", "repo": "quiet-node/keel", "ref": "%s"}}}}' % V1:
+            with self.assertRaises(ValueError):
+                project_files.repin_settings(text, V2)
+
     def test_refuses_instead_of_guessing(self):
         for name, text in {"decoy holds the same hash": self.ONE_LINE % (V1, V1), "escaped hash": (self.ONE_LINE % (V3, V1)).replace(V1, "\\u0031" + V1[1:])}.items():
             with self.subTest(name), self.assertRaises(ValueError):

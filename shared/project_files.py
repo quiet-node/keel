@@ -98,11 +98,13 @@ def repin_settings(text, sha):
     """Return settings.json text with only the Keel pin's ref value replaced by sha, every other byte kept.
 
     The old ref's quoted text must occur exactly once in text, and the result must read back as
-    the old settings with only that ref changed; otherwise ValueError, and nothing is guessed.
+    the old settings with only that ref changed, and enabledPlugins must already enable Keel; otherwise ValueError, and nothing is guessed.
     O(n) in the size of text.
     """
     settings = read_settings(text)
     source = settings["extraKnownMarketplaces"]["keel"]["source"]
+    if (settings.get("enabledPlugins") or {}).get(PLUGIN) is not True:
+        raise ValueError(f'must set enabledPlugins["{PLUGIN}"] to true')
     old, new = json.dumps(source["ref"]), json.dumps(sha)
     if text.count(old) != 1:
         raise ValueError("does not hold the pin's ref exactly once, so it cannot be edited in place")
