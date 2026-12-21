@@ -32,10 +32,11 @@ Run the same reproduction on the base `{base}`. A proven defect is `owned: true`
 
 ## Prior defects
 
-Give every prior defect a verdict under its old id. Run its reproduction again at the head.
+Give every prior defect a verdict under its old id. Run its proof again at the head; when its `proof` is null, reproduce it from its `text`. A proof shows the defect only when it fails at the head for the reason the defect's `text` states.
 
-- If it still fails, it is `proven` again and `owned: true`: it was posted as this pull request's.
-- If it passes, find the commit among `commits` that fixed it, and the test commit before it that holds its reproduction. Run that test on the fix commit's parent and require a test failure, not a compile failure, then at the head and require a pass. If both hold, the prior defect is `not_proven`, with the reason naming the fix and the test. If no such test exists, it is `proven` and `owned: true`, with the text "fixed without a failing test first" and a `quote` proof of the fixed line. A fix to text only is exempt and needs no test.
+- **It shows the defect:** `proven` again, and `owned: true`: it was posted as this pull request's.
+- **It no longer shows the defect:** `not_proven`, with the reason naming what you ran and what it showed. This holds however the fix reached the head: a commit of the pull request, a merge of the base, or a change that removed the code or text. A command that runs and passes no longer shows the defect. A proof that looks for a line, a text, or a symbol that is gone at the head no longer shows the defect: what it looked for was the defect, and it was removed. For example, a `grep` that fails with "search text not found", or a quoted line no longer at its place or anywhere in the file, means the defect is gone. A missing regression test never keeps a prior defect open: the tests reviewer raises that as its own claim.
+- **It cannot run:** `cannot_run`, with the reason naming what the proof needs and why it is missing. That is only when the proof stops before it reaches its check, for a cause that says nothing about the defect: a file, a command, a tool, or a fixture it needs is gone or broken, or the build fails before the check. A proof whose search text is gone ran and reached its check, so it is never `cannot_run`. Keel keeps such a defect open and posts the reason, and the owner checks it by hand. Use `cannot_run` only for a prior defect, never for a claim of this round.
 
 ## Answer
 
@@ -65,3 +66,4 @@ Write your answer with the Write tool to `{answer_file}`, a file outside the rep
 - `proven` needs `owned`, `text`, and `proof`, and `file` with `line` unless the claim is on no file. For a claim on a range of lines, `line` is the first line of the range. `file` and `line` name a line the pull request changes, the claim's own when it does: when the defect sits in unchanged code, name the changed line that causes it or reaches it, so Keel can comment on it.
 - `proof` is `{"kind": "command", "command": "..."}` for a run, `{"kind": "quote", "source": "<path:line>", "text": "<the quoted line>"}` for a quoted line, or `{"kind": "rule", "source": "<path:line>", "text": "<the quoted rule>"}` for a rule of `CLAUDE.md` or `AGENTS.md`.
 - `not_proven` needs `reason`.
+- `cannot_run`, for a prior defect only, needs `reason`: `{"id": "R2-C1", "verdict": "cannot_run", "reason": "<what the proof needs and why it is missing>"}`.

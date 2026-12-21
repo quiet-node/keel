@@ -1090,41 +1090,42 @@ class Finish(unittest.TestCase):
             ("9002", {"body": FIXED_REPLY}, {"query": RESOLVE, "variables": {"threadId": "PRRT_b"}}),
         ])
 
-    def test_a_prior_defect_fixed_without_a_failing_test_first_says_why_and_how(self):
-        cure = ("fixed without a failing test first: commit a test that fails without the fix, "
-                "then the fix, as two commits")
-        for text in ("A tag with a comma splits in two.", f"A tag with a comma splits in two. ({cure})"):
-            with self.subTest(text=text):
-                self.write(number=2, prior=[prior("R1-C1", text, "PRRT_a", "9001")], claims=(),
-                           threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a")],
-                           reviews=[review_of(1, "c" * 40, id_=101)],
-                           verdicts=[proven("R1-C1", text="Fixed without a failing test first")])
-                shown, posted_review, replies = self.finish()
-                self.assertIn(f"| 1 | A tag with a comma splits in two. ({cure}) | \u274c Still open |\n",
-                              posted_review["body"])
-                self.assertEqual(replies[0][1]["body"],
-                                 f"\u274c Still open: {cure}.\n\n**Proof:** `python3 t.py` fails at head.")
-
-    def test_only_the_verifiers_whole_test_first_text_adds_the_note(self):
-        cure = ("fixed without a failing test first: commit a test that fails without the fix, "
-                "then the fix, as two commits")
-        for text, noted in (("  fixed without a failing test first.  ", True),
-                            (f"A tag with a comma splits in two. ({cure})", False),
-                            ("The message fixed without a failing test first is misspelled.", False)):
-            with self.subTest(text=text):
-                self.write(number=2, prior=[prior("R1-C1", "Old.", "PRRT_a", "9001")], claims=(),
-                           threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a")],
-                           reviews=[review_of(1, "c" * 40, id_=101)], verdicts=[proven("R1-C1", text=text)])
-                _, posted_review, replies = self.finish()
-                self.assertEqual(cure in replies[0][1]["body"], noted)
-                self.assertEqual(cure in posted_review["body"], noted)
-
     def test_the_test_first_note_goes_once_the_defect_is_fixed(self):
         cure = ("fixed without a failing test first: commit a test that fails without the fix, "
                 "then the fix, as two commits")
         self.write(number=2, prior=[prior("R1-C1", f"A tag with a comma splits in two. ({cure})")], claims=(),
                    reviews=[review_of(1, "c" * 40, id_=101)], verdicts=[refuted("R1-C1")])
         self.assertIn("| 1 | A tag with a comma splits in two. | \u2705 Fixed |\n", self.body())
+
+    def test_a_proof_that_cannot_run_keeps_the_problem_open_with_its_reason(self):
+        self.write(number=2, prior=[prior("R1-C1", "A tag with a comma splits in two.", "PRRT_a", "9001")], claims=(),
+                   threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a", resolved=True)],
+                   reviews=[review_of(1, "c" * 40, id_=101)],
+                   verdicts=[{"id": "R1-C1", "verdict": "cannot_run", "reason": "tests/t.py is gone at head"}])
+        shown, posted_review, replies = self.finish()
+        self.assertEqual(shown["result"], "not_clean")
+        self.assertIn("| 1 | A tag with a comma splits in two. (needs a hand check: tests/t.py is gone at head) | "
+                      "\u274c Still open |", posted_review["body"])
+        self.assertEqual(replies, [("9001", {"body": "\u274c Still open: the proof cannot run at head, so the owner "
+                                                     "checks it by hand.\n\n**Why:** tests/t.py is gone at head."},
+                                    {"query": UNRESOLVE, "variables": {"threadId": "PRRT_a"}})])
+
+    def test_the_hand_check_note_is_never_doubled_and_goes_once_fixed(self):
+        text = "A tag with a comma splits in two. (needs a hand check: tests/t.py is gone at head)"
+        self.write(number=3, prior=[prior("R1-C1", text)], claims=(), reviews=[review_of(1, "c" * 40, id_=101)],
+                   verdicts=[{"id": "R1-C1", "verdict": "cannot_run", "reason": "still gone"}])
+        self.assertIn("| 1 | A tag with a comma splits in two. (needs a hand check: still gone) |", self.body())
+        self.write(number=3, prior=[prior("R1-C1", text)], claims=(), reviews=[review_of(1, "c" * 40, id_=101)],
+                   verdicts=[refuted("R1-C1")])
+        self.assertIn("| 1 | A tag with a comma splits in two. | \u2705 Fixed |", self.body())
+
+    def test_cannot_run_is_for_a_prior_defect_only(self):
+        self.write(verdicts=[{"id": "R1-C1", "verdict": "cannot_run", "reason": "no tool"}])
+        self.assertIn("R1-C1: cannot_run is for a prior defect only", str(self.assertStops(1)))
+
+    def test_cannot_run_needs_a_reason(self):
+        self.write(number=2, prior=[prior("R1-C1")], claims=(), verdicts=[{"id": "R1-C1", "verdict": "cannot_run"}])
+        self.assertIn("R1-C1: cannot_run needs a reason", str(self.assertStops(1)))
 
     def test_golden_round_3_clean(self):
         self.write(number=3, prior=[prior("R2-C1", "Header row is missing.", "PRRT_c", "9003", number=4)], claims=(),
@@ -1696,7 +1697,7 @@ class Main(ReviewCase):
         self.finish_ready([{"id": "R1-C1", "verdict": "maybe"}])
         code, out, err = self.run_main("finish", "--out", str(self.out))
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("verdict must be proven or not_proven", err)
+        self.assertIn("verdict must be proven, not_proven, or cannot_run", err)
         self.assertFalse((self.out / "review.json").exists())
 
     def test_help_runs_from_another_folder(self):
@@ -1704,6 +1705,106 @@ class Main(ReviewCase):
                               cwd=tempfile.gettempdir(), capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("verify-prompt", done.stdout)
+
+
+class Recheck(ReviewCase):
+    """bagang#282 and bagang#287: a round with no new diff still gives the open problems a verdict."""
+
+    def setUp(self):
+        super().setUp()
+        self.first, self.second = self.head, self.new_head("a = 3\n")
+        self.rounds = [review_of(1, self.first, rest=found_table(found_row(1, "R1-C1")), id_=101),
+                       review_of(2, self.second, id_=102, time="2026-12-19T11:00:00Z")]
+        self.threads = [thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a")]
+
+    def merge_base_in(self):
+        """Move main and merge it into the feature branch, its only new commit; return main's head."""
+        self.repo.git("checkout", "-q", "main")
+        base = self.repo.commit({"other.py": "b = 1\n"}, "main moves")
+        self.repo.git("checkout", "-q", "feature")
+        self.repo.git("merge", "-q", "--no-edit", "main")
+        self.head = self.repo.git("rev-parse", "HEAD")
+        return base
+
+    def recheck(self, base=None, **kwargs):
+        """Plan a recheck round on this repository."""
+        pr = kwargs.pop("pr", None) or pull_request(self.head)
+        return review.plan_round(CONFIG, pr, [kwargs.pop("reviews", self.rounds)],
+                                 thread_pages(*kwargs.pop("threads", self.threads)), "acme", base or self.base, REPO,
+                                 self.out, self.repo.root, recheck=True)
+
+    def test_a_base_merge_alone_stops_a_plain_round_and_points_to_recheck(self):
+        base = self.merge_base_in()
+        message = self.assertStops(2, self.plan, reviews=self.rounds, threads=self.threads, base=base)
+        self.assertIn("nothing to review", message)
+        self.assertIn("/keel:review 12 --recheck", message)
+
+    def test_an_unmoved_head_stops_a_plain_round_and_points_to_recheck(self):
+        message = self.assertStops(2, self.plan, reviews=self.rounds, threads=self.threads)
+        self.assertIn("no new commits since round 2", message)
+        self.assertIn("/keel:review 12 --recheck", message)
+
+    def test_recheck_after_a_base_merge_runs_only_the_verifier(self):
+        plan = self.recheck(base=self.merge_base_in())
+        self.assertEqual((plan["round"], plan["recheck"], plan["scope"], plan["since"]), (3, True, "since", self.second))
+        self.assertEqual(plan["seats"], [{"seat": "verifier", "model": "opus"}])
+        self.assertEqual([item["id"] for item in plan["prior_defects"]], ["R1-C1"])
+        self.assertEqual((self.out / "diff.patch").read_bytes(), b"")
+        self.assertEqual(sorted(path.name for path in self.out.glob("prompt-*")), [])
+
+    def test_recheck_at_an_unmoved_head_runs_only_the_verifier(self):
+        plan = self.recheck()
+        self.assertEqual((plan["round"], plan["head"], plan["seats"]), (3, self.second, [{"seat": "verifier", "model": "opus"}]))
+
+    def test_recheck_refuses_new_commits_to_review(self):
+        self.new_head("a = 4\n")
+        self.assertIn("without --recheck", self.assertStops(2, self.recheck))
+
+    def test_recheck_needs_an_open_problem(self):
+        message = self.assertStops(2, self.recheck, reviews=[review_of(1, self.first, id_=101),
+                                                             review_of(2, self.second, id_=102)], threads=())
+        self.assertIn("still open", message)
+
+    def test_recheck_refuses_a_rebased_series(self):
+        self.repo.git("checkout", "-q", "-b", "other", self.first)
+        self.head = self.repo.commit({"src/acme.py": "a = 5\n"})
+        self.assertIn("no ancestor", self.assertStops(2, self.recheck))
+
+    def test_recheck_keeps_the_fork_refusal_and_the_owner_check(self):
+        self.assertIn("fork", self.assertStops(2, self.recheck, pr=pull_request(self.head, cross=True)))
+        with self.assertRaises(review.ReviewError):
+            review.plan_round(CONFIG, pull_request(self.head), [self.rounds], thread_pages(*self.threads), "mallory",
+                              self.base, REPO, self.out, self.repo.root, recheck=True)
+
+    def test_recheck_closes_a_fixed_problem_end_to_end(self):
+        plan = self.recheck(base=self.merge_base_in())
+        self.assertEqual(review.verify_prompt(self.out, self.repo.root), 0)
+        claims = json.loads((self.out / "claims.json").read_text())
+        self.assertEqual((claims["claims"], [item["id"] for item in claims["prior_defects"]]), ([], ["R1-C1"]))
+        verdict = {"id": "R1-C1", "verdict": "not_proven",
+                   "reason": "the proof's search text is gone at head: the defect was removed"}
+        now = {"headRefOid": plan["head"], "comments": []}
+        for name, value in (("verdicts", {"claims": [verdict]}), ("pr-now", now), ("reviews-now", [self.rounds]),
+                            ("threads-now", thread_pages(*self.threads))):
+            (self.out / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
+        shown = review.finish(self.out)
+        posted_review = json.loads((self.out / "review.json").read_text())
+        self.assertEqual(shown["result"], "clean")
+        self.assertIn("| 1 | empty list returns 1, not 0. | \u2705 Fixed |", posted_review["body"])
+        self.assertTrue(posted_review["body"].startswith(f"<!-- keel-review round=3 head={plan['head']} "))
+        replies = json.loads((self.out / "replies.json").read_text())["replies"]
+        self.assertEqual(json.loads((self.out / replies[0]["thread"]).read_text())["query"], RESOLVE)
+
+    def test_cli_passes_recheck(self):
+        args = ["plan", "--config", "c", "--pr", "p", "--reviews", "r", "--threads", "t", "--login", "acme",
+                "--base", self.base, "--repo", REPO, "--out", str(self.out), "--recheck"]
+        with mock.patch.object(review.keel_config, "load_file", return_value=CONFIG), \
+                mock.patch.object(review, "read_json", return_value=pull_request(self.head)), \
+                mock.patch.object(review, "read_pages", side_effect=[[self.rounds], thread_pages(*self.threads)]), \
+                mock.patch.object(review.Path, "cwd", return_value=self.repo.root), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(review.main(args), 0)
+        self.assertTrue(json.loads(printed.getvalue())["recheck"])
 
 
 if __name__ == "__main__":

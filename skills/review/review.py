@@ -70,8 +70,9 @@ KINDS = "|".join(KIND.values())
 HOW = {"command": "by running:", "quote": "by quoting the file:", "rule": "by quoting a rule:"}
 FIXED, STILL_OPEN = "\u2705 Fixed", "\u274c Still open"
 PASSED, FAILED = "\u2705 passed", "\u274c failed"
-NO_TEST_FIRST = "fixed without a failing test first"  # the verifier's text for a fix with no failing test before it
-TEST_FIRST_CURE = f"{NO_TEST_FIRST}: commit a test that fails without the fix, then the fix, as two commits"
+TEST_FIRST_CURE = ("fixed without a failing test first: commit a test that fails without the fix, then the fix, "
+                   "as two commits")  # a note rounds before #89 appended to a problem's text
+HAND_CHECK = re.compile(r" \(needs a hand check: .*\)\Z")  # the note a cannot_run verdict appends to a problem's text
 ROUND_HEADING = re.compile(r"### (?:Earlier Issues|Round \d+ (?:Issues|problems)|Problems Found)")  # "problems", "Problems Found": rounds posted before
 STATUS_HEADERS = ("| # | Issue | Status |", "| # | Problem | Status |")
 FOUND_HEADERS = ("| # | Kind | Where | Issue |", "| # | Kind | Where | Problem |")
@@ -306,7 +307,8 @@ def write_diff(repo_dir, plan, paths, out):
     Scope "since" diffs since..head only on the paths of base...head and
     base...since, so default-branch commits merged in are left out and a fix
     that removes a file, or reverts it to base, stays in. Raise ReviewError(2) when
-    the diff is empty or over MAX_DIFF_BYTES. Space O(diff size).
+    the diff is over MAX_DIFF_BYTES, or when it is empty in a plain round and not
+    empty in a recheck, which no reviewer reads. Space O(diff size).
     """
     if plan["scope"] == "whole":
         args = [f"{plan['base']}...{plan['head']}"]
@@ -314,8 +316,12 @@ def write_diff(repo_dir, plan, paths, out):
         listed = sorted({*paths, *diff_paths(repo_dir, plan["base"], plan["since"])})
         args = [plan["since"], plan["head"], "--", *listed]
     data = git(repo_dir, "diff", "--no-color", "--no-ext-diff", "--text", *args).stdout
-    if not data:
-        raise ReviewError(2, "the diff of this round's scope is empty: nothing to review")
+    if plan["recheck"] and data:
+        raise ReviewError(2, f"--recheck runs no reviewers, and the commits since round {plan['round'] - 1} change "
+                             f"this round's scope: run /keel:review {plan['n']} without --recheck")
+    if not data and not plan["recheck"]:
+        raise ReviewError(2, f"the diff of this round's scope is empty: nothing to review; to give the open problems "
+                             f"a verdict, run /keel:review {plan['n']} --recheck")
     if len(data) > MAX_DIFF_BYTES:
         raise ReviewError(2, f"the diff is {len(data)} bytes, over {MAX_DIFF_BYTES}: split the pull request")
     (Path(out) / "diff.patch").write_bytes(data)
@@ -375,10 +381,13 @@ def scratch_folder(plan, seat):
     return tempfile.mkdtemp(prefix=f"{seat}-", dir=plan["scratch"])
 
 
-def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, repo_dir):
+def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, repo_dir, recheck=False):
     """Plan one round, write its files to out, and return the plan.
 
-    Return {"done": "clean", "head": ...} when head is already clean. Raise
+    A recheck round runs only the verifier, over the problems still open, at a
+    head whose diff since the last round's head is empty on the pull request's
+    paths: the head has not moved, or only the base was merged in. Return
+    {"done": "clean", "head": ...} when head is already clean. Raise
     ReviewError(2) for anything Keel does not review.
     """
     refuse(config, pr, login, base)
@@ -392,15 +401,27 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         return {"done": "clean", "head": head}
     number = len(series) + 1
     since = series[-1]["head"] if series else None
-    if since == head:
-        raise ReviewError(2, f"no new commits since round {number - 1}: nothing to review")
+    if since == head and not recheck:
+        raise ReviewError(2, f"no new commits since round {number - 1}: nothing to review; to give its open problems "
+                             f"a verdict at this head, run /keel:review {pr['number']} --recheck")
     paths = changed_paths(repo_dir, base, head)
-    seats = list(REVIEWERS) + ([RULES_SEAT] if keel_config.rules_paths(repo_dir, base, head, config) else [])
+    legacy = bool(series) and series[-1]["review"] is None
+    prior = open_defects(series, threads, owners)
+    if recheck:
+        if not prior:
+            raise ReviewError(2, "--recheck needs a problem still open from an earlier round, and there is none")
+        if legacy or git(repo_dir, "merge-base", "--is-ancestor", since, head, check=False).returncode:
+            raise ReviewError(2, f"round {number - 1} was an issue comment, or its head is no ancestor of this head: run /keel:review "
+                                 f"{pr['number']} without --recheck")
+        scope, seats = "since", []
+    else:
+        scope = scope_of(repo_dir, number, since, head, legacy)
+        seats = list(REVIEWERS) + ([RULES_SEAT] if keel_config.rules_paths(repo_dir, base, head, config) else [])
     plan = {
-        "round": number, "scope": scope_of(repo_dir, number, since, head, bool(series) and series[-1]["review"] is None), "since": since, "head": head,
+        "round": number, "recheck": recheck, "scope": scope, "since": since, "head": head,
         "base": base, "merge_base": merge_base, "n": pr["number"], "repo": repo, "ticket": ticket, "owners": owners,
         "seats": [{"seat": seat, "model": MODELS[seat]} for seat in [*seats, "verifier"]],
-        "prior_defects": open_defects(series, threads, owners), "markers": len(markers),
+        "prior_defects": prior, "markers": len(markers),
         "next_number": last_number(markers) + 1, "anchors": diff_lines(repo_dir, merge_base, head),
     }
     write_diff(repo_dir, plan, paths, out)
@@ -537,12 +558,14 @@ def text_ok(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def verdict_problem(item, claim):
-    """Return why one verdict is invalid, or None when it is valid."""
-    if item.get("verdict") == "not_proven":
-        return None if text_ok(item.get("reason")) else "not_proven needs a reason"
+def verdict_problem(item, claim, prior):
+    """Return why one verdict is invalid, or None when it is valid; prior tells whether claim is a prior defect."""
+    if item.get("verdict") == "cannot_run" and not prior:
+        return "cannot_run is for a prior defect only"
+    if item.get("verdict") in ("not_proven", "cannot_run"):
+        return None if text_ok(item.get("reason")) else f"{item['verdict']} needs a reason"
     if item.get("verdict") != "proven":
-        return "verdict must be proven or not_proven"
+        return "verdict must be proven, not_proven, or cannot_run"
     proof = item.get("proof")
     kind = proof.get("kind") if isinstance(proof, dict) else None
     fields = {"command": ("command",), "quote": ("source", "text"), "rule": ("source", "text")}.get(kind) \
@@ -558,7 +581,7 @@ def verdict_problem(item, claim):
     return None
 
 
-def check_verdicts(verdicts, expected):
+def check_verdicts(verdicts, expected, prior_ids):
     """Return the verdicts when every expected id has exactly one valid verdict; else ReviewError(1)."""
     items = verdicts.get("claims")
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
@@ -571,7 +594,7 @@ def check_verdicts(verdicts, expected):
         listed = " and ".join(part for part in (", ".join(named), unnamed) if part)
         raise ReviewError(1, f"verdicts.json: ids missing, extra, or repeated: {listed}")
     for item in items:
-        problem = verdict_problem(item, expected[item["id"]])
+        problem = verdict_problem(item, expected[item["id"]], item["id"] in prior_ids)
         if problem:
             raise ReviewError(1, f"verdicts.json: {item['id']}: {problem}")
     return items
@@ -583,7 +606,8 @@ def finish(out):
     That is the result, and each proven defect that predates the pull request: it is never posted, so the owner
     can open a ticket for it. A stopped result adds "stopped", the line that tells the owner the next round is
     theirs to decide. A prior defect proven again counts as owned whatever its verdict says: it was posted
-    as this pull request's, and stays open until a round marks it fixed.
+    as this pull request's, and stays open until a round marks it fixed. A prior defect whose proof cannot run
+    stays open too, for the owner to check by hand.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     claims = read_json(Path(out) / "claims.json", 2)
@@ -595,13 +619,14 @@ def finish(out):
         raise ReviewError(2, "a round appeared since plan: post nothing")
     threads = {item["thread"]: item for item in threads_of(read_pages(Path(out) / "threads-now.json", 2))}
     expected = {claim["id"]: claim for claim in claims["claims"] + plan["prior_defects"]}
-    items = check_verdicts(read_json(Path(out) / "verdicts.json", 1), expected)
     prior_ids = {prior["id"] for prior in plan["prior_defects"]}
+    items = check_verdicts(read_json(Path(out) / "verdicts.json", 1), expected, prior_ids)
     proven = [{**item, "proof": scrubbed(item["proof"], out), "owned": item["owned"] or item["id"] in prior_ids}
               for item in items if item["verdict"] == "proven"]
+    held = {item["id"]: item["reason"] for item in items if item["verdict"] == "cannot_run"}
     defects = [item for item in proven if item["owned"]]
-    result = "clean" if not defects else "stopped" if plan["round"] >= AUTO_ROUNDS else "not_clean"
-    review, replies = render(plan, result, proven, expected, threads)
+    result = "clean" if not defects and not held else "stopped" if plan["round"] >= AUTO_ROUNDS else "not_clean"
+    review, replies = render(plan, result, proven, expected, threads, held)
     for text in [review["body"], *(item["body"] for item in review["comments"]), *(reply for reply, _, _ in replies)]:
         if len(text) > MAX_COMMENT_CHARS:
             kind = "review body" if text is review["body"] else "line comment or reply"
@@ -785,29 +810,20 @@ def found_row(number, item, claim, spot):
     return f"| {number} | {KIND[claim['seat']]} | {where} | {cell(text)} <!-- keel-defect id={item['id']} --> |"
 
 
-def no_test_first(item):
-    """Return whether a proven prior defect stays open only because its fix had no failing test first.
+def status_text(prior, reason):
+    """Return a prior defect's Earlier Issues text, with the hand check note when reason, why its proof cannot run.
 
-    That is when the verifier's whole text is NO_TEST_FIRST, ignoring case, outer space, and a final period, so a
-    text that only mentions the phrase never adds the note.
+    A note an earlier round appended is taken off first, so it is never doubled and goes once the defect is fixed.
     """
-    return item["text"].strip().removesuffix(".").casefold() == NO_TEST_FIRST
+    text = HAND_CHECK.sub("", prior["text"].removesuffix(f" ({TEST_FIRST_CURE})"))
+    return f"{text} ({cell(f'needs a hand check: {inline(reason)}')})" if reason else text
 
 
-def status_text(prior, item):
-    """Return a prior defect's Earlier Issues text: the cure appended when item, its verdict now, has no test first.
-
-    The cure an earlier round appended is taken off first, so it is never doubled and goes once the defect is fixed.
-    """
-    text = prior["text"].removesuffix(f" ({TEST_FIRST_CURE})")
-    return f"{text} ({TEST_FIRST_CURE})" if item and no_test_first(item) else text
-
-
-def render(plan, result, proven, expected, threads):
+def render(plan, result, proven, expected, threads, held):
     """Return review.json and the (reply, thread, action) of each prior problem whose thread is still there.
 
-    A prior problem is still open when the verifier proved it again, otherwise fixed; the summary lists each with
-    its status. A new owned problem is a numbered row of the summary, numbers going on from plan's next_number, and
+    A prior problem is still open when the verifier proved it again, or when held maps its id to why its proof
+    cannot run; otherwise it is fixed. The summary lists each with its status. A new owned problem is a numbered row of the summary, numbers going on from plan's next_number, and
     a line comment too when its line is in a hunk of the pull request's diff. A defect that predates the pull request is not
     posted. expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
     """
@@ -818,9 +834,10 @@ def render(plan, result, proven, expected, threads):
         thread = threads.get(prior["thread"])
         if thread is None:
             continue
-        if prior["id"] in open_now:
-            why = f": {TEST_FIRST_CURE}" if no_test_first(open_now[prior["id"]]) else ""
-            text = f"{STILL_OPEN}{why}.\n\n**Proof:** {proof_text(open_now[prior['id']]['proof'])}"
+        if prior["id"] in open_now or prior["id"] in held:
+            text = (f"{STILL_OPEN}.\n\n**Proof:** {proof_text(open_now[prior['id']]['proof'])}" if prior["id"] in open_now
+                    else f"{STILL_OPEN}: the proof cannot run at head, so the owner checks it by hand.\n\n"
+                         f"**Why:** {inline(sentence(held[prior['id']]))}")
             replies.append((text, thread, "unresolveReviewThread" if thread["resolved"] else None))
         else:
             replies.append((f"{FIXED} in `{plan['head'][:7]}`.", thread, None if thread["resolved"] else "resolveReviewThread"))
@@ -832,8 +849,9 @@ def render(plan, result, proven, expected, threads):
         if spot:
             comments.append(line_comment(item, claim, spot, plan["seats"]))
         found.append(found_row(number, item, claim, spot))
-    status = [f"| {prior['number']} | {status_text(prior, open_now.get(prior['id']))} | "
-              f"{STILL_OPEN if prior['id'] in open_now else FIXED} |" for prior in plan["prior_defects"]]
+    status = [f"| {prior['number']} | {status_text(prior, held.get(prior['id']))} | "
+              f"{STILL_OPEN if prior['id'] in open_now or prior['id'] in held else FIXED} |"
+              for prior in plan["prior_defects"]]
     body = "\n".join([
         f"<!-- keel-review round={plan['round']} head={plan['head']} base={plan['merge_base']} result={result} -->",
         f"## Keel review - round {plan['round']}: {PASSED if result == 'clean' else FAILED}",
@@ -965,6 +983,8 @@ def main(argv=None):
                        ("--login", "the lead's GitHub login"), ("--base", "full hash of origin/<baseRefName>"),
                        ("--repo", "owner/name of the repository"), ("--out", "the round's folder")):
         plan.add_argument(flag, required=True, help=text)
+    plan.add_argument("--recheck", action="store_true",
+                      help="run only the verifier over the problems still open, when the scope diff is empty")
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
                        ("link", "link each problem of the posted review to its line comment"),
@@ -978,8 +998,9 @@ def main(argv=None):
             mark_round(args.out)
             config = keel_config.load_file(args.config)
             planned = plan_round(config, read_json(args.pr, 2), read_pages(args.reviews, 2),
-                                 read_pages(args.threads, 2), args.login, args.base, args.repo, args.out, Path.cwd())
-            shown = {key: planned[key] for key in ("done", "round", "scope", "head", "seats") if key in planned}
+                                 read_pages(args.threads, 2), args.login, args.base, args.repo, args.out, Path.cwd(),
+                                 args.recheck)
+            shown = {key: planned[key] for key in ("done", "round", "recheck", "scope", "head", "seats") if key in planned}
         elif args.command == "verify-prompt":
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
         elif args.command == "finish":
