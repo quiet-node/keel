@@ -34,15 +34,16 @@ claude -p "/keel:review <n>" \
   --plugin-dir <PR worktree> \
   --no-session-persistence \
   --settings '{"enabledPlugins":{"keel@keel":false},"remoteControlAtStartup":false}' \
-  --allowedTools "Bash(mktemp -d)" "Bash(git status --porcelain)" "Bash(git rev-parse *)" "Bash(git diff *)" "Bash(git fetch *)" "Bash(git show *)" "Bash(git log *)" "Bash(git worktree add *)" "Bash(git worktree remove *)" "Bash(git merge-base *)" "Bash(git archive *)" "Bash(gh repo view *)" "Bash(gh pr view *)" "Bash(gh api *)" "Bash(gh issue view *)" "Bash(python3 *skills/review/review.py *)" "Bash(python3 -c *)" "Bash(python3 -m unittest *)" "Read" "Agent"
+  --allowedTools "Bash(mktemp)" "Bash(mktemp -d)" "Bash(git status --porcelain)" "Bash(git rev-parse *)" "Bash(git diff *)" "Bash(git fetch origin *)" "Bash(git show *)" "Bash(git log *)" "Bash(git archive *)" "Bash(git worktree add *)" "Bash(git worktree remove *)" "Bash(gh repo view *)" "Bash(gh pr view *)" "Bash(gh issue view *)" "Bash(gh api user --jq .login)" "Bash(gh api --paginate --slurp repos/*/pulls/*/reviews)" "Bash(gh api graphql *)" "Bash(gh api --method POST repos/*/pulls/*/reviews --input *)" "Bash(gh api --method PUT repos/*/pulls/*/reviews/* --input *)" "Bash(gh api --method POST repos/*/pulls/*/comments/*/replies --input *)" "Bash(gh api --paginate --slurp repos/*/pulls/*/reviews/*/comments)" "Bash(python3 \"<PR worktree>/skills/review/review.py\" *)" "Bash(python3 -c 'import json, sys; pr = json.load(open(sys.argv[1])); print(pr[\"baseRefName\"], pr[\"headRefOid\"])' *)" "Bash(python3 -m unittest *)" "Write(//private/var/folders/**)" "Read" "Agent" \
+  --disallowedTools "Bash(git * --output*)"
 ```
 
-The list is fixed and holds only what a round runs. It comes from these two files; change it only when they change:
+The list is fixed and holds only what a round runs. Each rule comes from these files, and it changes only when they change:
 
-- [skills/review/SKILL.md](skills/review/SKILL.md): `mktemp`, `git status`, `git fetch`, `git diff`, `git rev-parse`, `git worktree add` and `remove`, `gh repo view`, `gh pr view`, `gh api` (including `graphql`, reviews and comments), the `review.py` subcommands, `python3 -c`, `Read`, and the `Agent` tool.
-- [skills/review/review.py](skills/review/review.py), [verifier.md](skills/review/verifier.md) and [shared-rules.md](skills/review/shared-rules.md): the `git` calls the scripts and agents make (`merge-base`, `diff`, `rev-list`, `show`, `log`, `archive`), `gh issue view`, and `python3 -m unittest` run in the head checkout.
+- [skills/review/SKILL.md](skills/review/SKILL.md): `mktemp` and `mktemp -d`, `git status`, `git fetch`, `git diff`, `git rev-parse`, `git worktree add` and `remove`, `gh repo view`, `gh pr view`, the listed `gh api` calls (reviews, review comments, replies, the `graphql` threads and resolve calls), the quoted `review.py` call, the one `python3 -c` call, `Read` and the `Agent` tool.
+- [skills/review/verifier.md](skills/review/verifier.md), [shared-rules.md](skills/review/shared-rules.md), and the seat prompts: the `git show`, `git log` and `git archive` calls and `gh issue view` that the agents run, `python3 -m unittest` in the head checkout, and `Write` for each agent's own answer file in its scratch folder. `review.py` runs its own `merge-base` and `rev-list` inside the script, so they need no rule.
 
-Never pass `--dangerously-skip-permissions`. If a round refuses a command, add only that one command to the list, here and in the call.
+The deny rule keeps `--output` from turning a `git diff`, `git log` or `git show` into a file write. Never pass `--dangerously-skip-permissions`. If a round refuses a command, add only that one command to the list, here and in the call.
 
 ## Writing rules
 
