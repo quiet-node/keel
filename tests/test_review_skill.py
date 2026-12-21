@@ -82,12 +82,19 @@ class SkillTest(unittest.TestCase):
                 "Bash(mktemp -d)",
                 "Bash(git status --porcelain)",
                 "Bash(git rev-parse *)",
+                "Bash(git diff --quiet *)",
                 "Bash(gh repo view --json nameWithOwner,defaultBranchRef)",
                 "Bash(gh api user --jq .login)",
                 "Read",
                 "Agent",
             ],
         )
+
+    def test_preflight_pins_the_files_that_steer_the_session(self):
+        text = body()
+        self.assertIn("`git diff --quiet origin/<default> HEAD -- ':(icase).claude' ':(icase).mcp.json' ':(icase)CLAUDE.md' ':(icase)CLAUDE.local.md' ':(icase)AGENTS.md'` exits 0", text)
+        self.assertIn("The checkout must be clean (`git status --porcelain` prints nothing)", text)
+        self.assertNotIn("--abbrev-ref", text)
 
     def test_every_agent_gets_an_explicit_model(self):
         text = body()

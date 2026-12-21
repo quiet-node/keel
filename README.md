@@ -244,7 +244,7 @@ CI reads the title, body, and branch from the event file, never from a shell, an
 
 ## Review rules
 
-`/keel:review <n>` runs one round on pull request `n`. Run it from a clean checkout of the default branch that equals `origin/<default>`, as a login listed in `project.owners`. Keel refuses a pull request that comes from a fork (the verifier runs the head code on your machine), that does not name exactly one ticket of this repository, that changes nothing or more than 150 files, or whose base and head do not have exactly one merge base, or whose diff is over 300000 bytes. When nothing new was pushed since the last round, it runs no round.
+`/keel:review <n>` runs one round on pull request `n`. Run it from a clean checkout whose `.claude/`, `.mcp.json`, `CLAUDE.md` and `AGENTS.md` match `origin/<default>` in any letter case, as a login listed in `project.owners`. Any branch or worktree passes, including the one that holds the pull request, so the session that wrote it can run the round. Keel refuses a pull request that comes from a fork (the verifier runs the head code on your machine), that does not name exactly one ticket of this repository, that changes nothing or more than 150 files, or whose base and head do not have exactly one merge base, or whose diff is over 300000 bytes. When nothing new was pushed since the last round, it runs no round.
 
 **Reviewers.** Every round runs three reviewers:
 
