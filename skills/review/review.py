@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan, check, and record one round of Keel review.
 
-The review skill runs four commands, in order:
+The review skill runs five commands, in order:
 
 - plan: refuse what Keel does not review, count the owner's round markers,
   pick the round, its scope, and its seats, gather the problems still open,
@@ -14,6 +14,8 @@ The review skill runs four commands, in order:
   thread; print the result and each defect that predates the pull request.
 - link: once the review is posted, write review-body.json, its body with each
   problem's place linked to its line comment.
+- cleanup: on every outcome, remove the round's head worktree with git and
+  the scratch root that plan made and recorded, and nothing else.
 
 Everything that decides a round lives here, so the lead never computes a
 result and never reads the diff or the pull request body.
@@ -24,9 +26,12 @@ Exit 0 when done, 1 when an agent answer is invalid and that agent runs again,
 
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -44,6 +49,7 @@ MAX_DIFF_BYTES = 300_000
 MAX_FILES = 150
 MAX_COMMENT_CHARS = 60_000  # GitHub refuses a review or comment body over 65,536 characters
 MAX_INPUT_BYTES = 2_000_000
+SCRATCH_PREFIX = "keel-review-"  # the round's scratch root is a folder of the system temp folder with this prefix
 HASH = re.compile(r"[0-9a-f]{40}")
 MARKER = re.compile(  # base is the merge base of the base branch and head; markers written before it have none
     r"<!-- keel-review round=([1-9][0-9]*) head=([0-9a-f]{40})(?: base=([0-9a-f]{40}))? result=(clean|not_clean|stopped) -->"
@@ -360,6 +366,7 @@ def prompt_values(plan, out):
         "n": plan["n"], "repo": plan["repo"], "dir": Path(out) / "head", "head": plan["head"],
         "base": plan["base"], "diff_file": Path(out) / "diff.patch", "ticket": plan["ticket"],
         "scope": plan["scope"], "since": plan["since"] or "none: round 1", "round": plan["round"],
+        "scratch": plan["scratch"],
     }
 
 
@@ -392,6 +399,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         "next_number": last_number(markers) + 1, "anchors": diff_lines(repo_dir, merge_base, head),
     }
     write_diff(repo_dir, plan, paths, out)
+    plan["scratch"] = os.path.realpath(tempfile.mkdtemp(prefix=SCRATCH_PREFIX))
     values = prompt_values(plan, out)
     shared = prompt_text("shared-rules")
     for seat in seats:
@@ -399,6 +407,51 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         (Path(out) / f"prompt-{seat}.md").write_text(text, encoding="utf-8")
     write_json(Path(out) / "plan.json", plan)
     return plan
+
+
+def remove_worktree(repo_dir, path):
+    """Remove the git worktree at path with git, then prune; return "removed", or "missing" when git lists none there."""
+    target = os.path.realpath(path)
+    listed = git(repo_dir, "worktree", "list", "--porcelain").stdout.decode(errors="replace").split("\n")
+    found = any(line.startswith("worktree ") and os.path.realpath(line[len("worktree "):]) == target for line in listed)
+    if found:
+        git(repo_dir, "worktree", "remove", "--force", target)
+    git(repo_dir, "worktree", "prune")
+    return "removed" if found else "missing"
+
+
+def remove_scratch(plan_file):
+    """Remove the scratch root that plan recorded in plan_file, and return what happened.
+
+    The recorded path must be its own resolved path, with no symlink in it, and
+    a SCRATCH_PREFIX folder right inside the system temp folder; any other path
+    raises ReviewError(2) and nothing is removed. shutil.rmtree removes a
+    symlink inside the root without following it, and refuses a root that is
+    a symlink; a platform where it cannot do so safely is refused too.
+    """
+    if not Path(plan_file).is_file():
+        return "missing: no plan.json records a scratch root"
+    plan = read_json(plan_file, 2)
+    if "scratch" not in plan:
+        return "missing: plan.json records no scratch root"
+    recorded, parent = plan["scratch"], os.path.realpath(tempfile.gettempdir())
+    if not (isinstance(recorded, str) and os.path.isabs(recorded) and os.path.realpath(recorded) == recorded
+            and os.path.dirname(recorded) == parent and os.path.basename(recorded).startswith(SCRATCH_PREFIX)):
+        raise ReviewError(2, f"refusing to remove {escaped(repr(recorded))}: not a {SCRATCH_PREFIX} folder of {parent}")
+    if not shutil.rmtree.avoids_symlink_attacks:
+        raise ReviewError(2, "refusing to remove the scratch root: shutil.rmtree may follow a symlink on this platform")
+    if not os.path.lexists(recorded):
+        return f"missing: nothing to remove at {recorded}"
+    try:
+        shutil.rmtree(recorded)
+    except OSError as error:
+        raise ReviewError(2, f"{recorded}: cannot remove: {error}") from error
+    return "removed"
+
+
+def cleanup(out, repo_dir):
+    """Remove the round's head worktree and its scratch root, on any outcome, and return what each step did."""
+    return {"worktree": remove_worktree(repo_dir, Path(out) / "head"), "scratch": remove_scratch(Path(out) / "plan.json")}
 
 
 def parse_answer(seat, text):
@@ -871,7 +924,8 @@ def main(argv=None):
         plan.add_argument(flag, required=True, help=text)
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
-                       ("link", "link each problem of the posted review to its line comment")):
+                       ("link", "link each problem of the posted review to its line comment"),
+                       ("cleanup", "remove the round's worktree and scratch root, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
     commands.choices["link"].add_argument("--comments", required=True,
                                           help="gh api --paginate --slurp output of the posted review's comments")
@@ -886,6 +940,8 @@ def main(argv=None):
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
         elif args.command == "finish":
             shown = finish(args.out)
+        elif args.command == "cleanup":
+            shown = cleanup(args.out, Path.cwd())
         else:
             shown = {"links": link(args.out, args.comments)}
     except (keel_config.ConfigError, keel_config.ChangeError, ReviewError) as error:

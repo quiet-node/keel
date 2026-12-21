@@ -37,7 +37,7 @@ STEPS_IN_ORDER = (
     "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
     "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
     "gh api graphql --input <tmp>/<thread>",
-    "git worktree remove --force <tmp>/head",
+    "review.py\" cleanup --out <tmp>",
     "`pre_existing`",
 )
 
