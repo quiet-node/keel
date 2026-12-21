@@ -37,7 +37,7 @@ STEPS_IN_ORDER = (
     "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
     "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
     "gh api graphql --input <tmp>/<thread>",
-    "git worktree remove --force <tmp>/head",
+    "review.py\" cleanup --out <tmp>",
     "`pre_existing`",
 )
 
@@ -62,6 +62,9 @@ def command_blocks(text, script):
     return [block for block in re.findall(r"```[^\n]*\n(.*?)```", text, re.S) if script in block]
 
 
+CLEANUP_TOOL = 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out *)'
+
+
 class SkillTest(unittest.TestCase):
     def test_steps_present_in_order(self):
         fields, text = split(SKILL)
@@ -74,11 +77,12 @@ class SkillTest(unittest.TestCase):
                 self.assertGreater(position, last, f"{needle!r} missing or out of order")
                 last = position
 
-    def test_allowed_tools_only_read(self):
+    def test_allowed_tools_only_read_and_clean_up(self):
         fields, _ = split(SKILL)
         self.assertEqual(
             fields["allowed-tools"].split(", "),
             [
+                CLEANUP_TOOL,
                 "Bash(mktemp -d)",
                 "Bash(git status --porcelain)",
                 "Bash(git rev-parse *)",
@@ -89,6 +93,13 @@ class SkillTest(unittest.TestCase):
                 "Agent",
             ],
         )
+
+    def test_cleanup_runs_without_a_prompt(self):
+        text = body()
+        self.assertIn("The skill pre-approves only commands that read, and the cleanup step", text)
+        command = 'python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out <tmp>'
+        self.assertEqual(CLEANUP_TOOL, f"Bash({command.removesuffix('<tmp>')}*)")
+        self.assertGreaterEqual(text.count(f"`{command}`"), 2)
 
     def test_preflight_pins_the_files_that_steer_the_session(self):
         text = body()
@@ -143,8 +154,13 @@ class SkillTest(unittest.TestCase):
 
     def test_every_stop_after_the_worktree_removes_it(self):
         text = body()
-        self.assertIn("**Cleanup.** Once step 4 has added `<tmp>/head`, every stop, for any reason, first runs "
-                      "`git worktree remove --force <tmp>/head`.", text)
+        self.assertIn("**Cleanup.** Once step 3 has run `plan`, every stop, for any reason and on any "
+                      "result, first runs `python3 \"${CLAUDE_PLUGIN_ROOT}/skills/review/review.py\" cleanup --out <tmp>`",
+                      text)
+        self.assertIn("then `<tmp>` itself", text)
+        self.assertIn("an exit 2 or `\"done\": \"clean\"` from `plan`", text)
+        self.assertNotIn("git worktree remove", text)
+        self.assertNotRegex(text, r"\brm\b")
 
     def test_lead_never_decides(self):
         text = body()
@@ -160,7 +176,7 @@ class SkillTest(unittest.TestCase):
     def test_commands_exist(self):
         commands = set(re.search(r"\{([a-z,-]+)\}", help_text(["--help"])).group(1).split(","))
         used = set(re.findall(r'review\.py" ([a-z-]+)', body()))
-        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link"})
+        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link", "cleanup"})
         self.assertLessEqual(used, commands)
 
     def test_plugin_paths_exist(self):
@@ -184,8 +200,10 @@ class SkillTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, stopped)
 
-    def test_every_agent_prompt_makes_scratch_folders_with_mktemp_and_never_deletes(self):
-        rule = "Make every scratch folder with `mktemp -d`, a new one each time, and never delete a scratch folder or file"
+    def test_every_agent_prompt_makes_scratch_folders_in_the_round_root_and_never_deletes(self):
+        rule = ("Your scratch folder is `{scratch}`, made for you inside the round's scratch root: keep every scratch file, "
+                "folder and build output inside it, write files there with the Write tool, and never "
+                "delete a scratch folder or file: the round removes it when it ends.")
         shared = review.prompt_text("shared-rules")
         prompts = {seat: review.prompt_text(seat) + shared for seat in (*review.REVIEWERS, review.RULES_SEAT)}
         prompts["verifier"] = review.prompt_text("verifier")
@@ -193,6 +211,7 @@ class SkillTest(unittest.TestCase):
             with self.subTest(seat=seat):
                 self.assertIn(rule, text)
                 self.assertNotRegex(text, r"\brm\b")
+                self.assertNotIn("mktemp", text)
 
     def test_writing_rules(self):
         fields, text = split(SKILL)

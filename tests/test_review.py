@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -149,6 +151,9 @@ class ReviewCase(unittest.TestCase):
         env = mock.patch.dict(os.environ, GIT_ENV)
         env.start()
         self.addCleanup(env.stop)
+        scratch_parent = mock.patch.object(tempfile, "tempdir", temp.name)
+        scratch_parent.start()
+        self.addCleanup(scratch_parent.stop)
 
     def plan(self, pr=None, login="acme", base=None, config=CONFIG, reviews=(), threads=()):
         """Run plan_round on this repository, with the reviews and threads GitHub lists."""
@@ -1261,6 +1266,293 @@ class Rounds(ReviewCase):
         self.assertEqual(result, "clean")
         self.assertEqual(replies, [("1011", f"\u2705 Fixed in `{self.head[:7]}`.", "resolveReviewThread")])
         self.assertTrue(three["body"].startswith(f"<!-- keel-review round=3 head={self.head} "))
+
+
+class Cleanup(ReviewCase):
+    """The cleanup step removes the round's worktree and folder, scratch root included, on every outcome, and nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        self.temp = Path(tempfile.gettempdir())
+        self.out = self.temp / "tmp.Round1"
+        self.out.mkdir()
+        self.outside = self.temp / "outside"
+        self.outside.mkdir()
+        (self.outside / "keep.txt").write_text("keep", encoding="utf-8")
+
+    def plan(self, *args, **kwargs):
+        """Mark the round folder as main does, then plan the round."""
+        review.mark_round(self.out)
+        return super().plan(*args, **kwargs)
+
+    def start(self, reviews=()):
+        """Plan a round, add its head worktree, and fill a seat's scratch folder as a seat does; return the plan."""
+        plan = self.plan(reviews=reviews)
+        self.repo.git("worktree", "add", "-q", "--detach", str(self.out / "head"), plan["head"])
+        seat = self.scratch_of("correctness")
+        (Path(seat) / "target").mkdir()
+        (Path(seat) / "target" / "build.o").write_bytes(b"x" * 1024)
+        return plan
+
+    def end(self, answers, verdicts, reviews=()):
+        """Run verify-prompt and finish on the planned round, and return the result."""
+        for seat in review.REVIEWERS:
+            (self.out / f"answer-{seat}.md").write_text(answers.get(seat, "No claims."), encoding="utf-8")
+        review.verify_prompt(self.out, self.repo.root)
+        for name, value in (("pr-now", pull_request(self.head)), ("reviews-now", [list(reviews)]),
+                            ("threads-now", thread_pages()), ("verdicts", {"claims": verdicts})):
+            (self.out / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
+        return review.finish(self.out)["result"]
+
+    def scratch_of(self, seat):
+        """Return the scratch folder the prompt of seat names."""
+        found = re.search(r"Your scratch folder is `([^`]+)`", (self.out / f"prompt-{seat}.md").read_text())
+        return found[1]
+
+    def worktrees(self):
+        """Return the resolved path of each worktree git lists for the repository."""
+        listed = self.repo.git("worktree", "list", "--porcelain").split("\n")
+        return [os.path.realpath(line[len("worktree "):]) for line in listed if line.startswith("worktree ")]
+
+    def assertCleaned(self):
+        """Assert that the round's worktree and folder are gone, and the outside folder is whole."""
+        self.assertNotIn(os.path.realpath(self.out / "head"), self.worktrees())
+        self.assertFalse(self.out.exists())
+        self.assertEqual((self.outside / "keep.txt").read_text(), "keep")
+
+    def assertKept(self):
+        """Assert that the round's worktree and folder are still there, scratch root aside."""
+        self.assertIn(os.path.realpath(self.out / "head"), self.worktrees())
+        self.assertTrue((self.out / "plan.json").is_file())
+
+    def plan_by_main(self, pr):
+        """Run plan through main with pr as the pull request, and return its exit code."""
+        config = self.temp / "keel.toml"
+        config.write_text('version = 1\n\n[project]\nowners = ["acme"]\n', encoding="utf-8")
+        (self.out / "pr.json").write_text(pr, encoding="utf-8")
+        (self.out / "reviews.json").write_text(json.dumps([[]]), encoding="utf-8")
+        (self.out / "threads.json").write_text(json.dumps(thread_pages()), encoding="utf-8")
+        argv = ["plan", "--config", str(config), "--pr", str(self.out / "pr.json"), "--reviews",
+                str(self.out / "reviews.json"), "--threads", str(self.out / "threads.json"), "--login", "acme",
+                "--base", self.base, "--repo", REPO, "--out", str(self.out)]
+        with contextlib.chdir(self.repo.root), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return review.main(argv)
+
+    def test_plan_makes_the_scratch_root_inside_the_round_folder(self):
+        before = sorted(self.temp.iterdir())
+        plan = self.plan()
+        root = Path(plan["scratch"])
+        self.assertTrue(root.is_dir())
+        self.assertEqual(str(root), os.path.join(os.path.realpath(self.out), "scratch"))
+        self.assertEqual(sorted(self.temp.iterdir()), before)
+        self.assertEqual(json.loads((self.out / "plan.json").read_text())["scratch"], str(root))
+        folders = []
+        for seat in review.REVIEWERS:
+            with self.subTest(seat=seat):
+                folder = Path(self.scratch_of(seat))
+                self.assertTrue(folder.is_dir())
+                self.assertEqual(folder.parent, root)
+                self.assertNotIn("mktemp", (self.out / f"prompt-{seat}.md").read_text())
+                folders.append(folder)
+        self.assertEqual(len(set(folders)), len(folders))
+
+    def test_verify_prompt_makes_the_verifiers_scratch_folder_and_cleanup_removes_every_one(self):
+        plan = self.start()
+        for seat in review.REVIEWERS:
+            (self.out / f"answer-{seat}.md").write_text("No claims.", encoding="utf-8")
+        review.verify_prompt(self.out, self.repo.root)
+        folder = Path(self.scratch_of("verifier"))
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(folder.parent, Path(plan["scratch"]))
+        self.assertNotIn("mktemp", (self.out / "prompt-verifier.md").read_text())
+        folders = [Path(self.scratch_of(seat)) for seat in review.REVIEWERS] + [folder]
+        review.cleanup(self.out, self.repo.root)
+        self.assertCleaned()
+        self.assertEqual([path for path in folders if path.exists()], [])
+
+    def test_a_refused_plan_makes_no_scratch_root(self):
+        self.assertStops(2, self.plan, pull_request(self.head, cross=True))
+        self.assertFalse((self.out / "scratch").exists())
+
+    def test_main_marks_the_round_folder_before_it_reads_anything(self):
+        self.assertEqual(self.plan_by_main("not json"), 2)
+        self.assertEqual(json.loads((self.out / "round.json").read_text()), {"round_dir": os.path.realpath(self.out)})
+
+    def test_a_plan_that_stops_is_cleaned_up(self):
+        for name, pr in (("refused", json.dumps(pull_request(self.head, cross=True))), ("unreadable", "not json")):
+            with self.subTest(name=name):
+                self.out.mkdir(exist_ok=True)
+                self.assertEqual(self.plan_by_main(pr), 2)
+                self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "missing", "folder": "removed"})
+                self.assertCleaned()
+
+    def test_clean_round(self):
+        self.start()
+        self.assertEqual(self.end({}, []), "clean")
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+        self.assertCleaned()
+
+    def test_not_clean_round(self):
+        self.start()
+        self.assertEqual(self.end({"correctness": claim_block("correctness")}, [proven("R1-C1")]), "not_clean")
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+        self.assertCleaned()
+
+    def test_stopped_round(self):
+        reviews = [review_of(number, self.base, id_=number, time=f"2026-12-19T10:{number:02d}:00Z")
+                   for number in range(1, 6)]
+        plan = self.start(reviews)
+        self.assertEqual(plan["round"], 6)
+        result = self.end({"correctness": claim_block("correctness", where="`src/acme.py:1`")},
+                          [proven("R6-C1", line=1)], reviews)
+        self.assertEqual(result, "stopped")
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+        self.assertCleaned()
+
+    def test_failed_round(self):
+        self.start()
+        (self.out / "answer-correctness.md").write_text("I think naming is poor.", encoding="utf-8")
+        self.assertStops(1, review.verify_prompt, self.out, self.repo.root)
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+        self.assertCleaned()
+
+    def test_a_link_inside_the_folder_is_removed_not_followed(self):
+        plan = self.start()
+        root = Path(plan["scratch"])
+        (root / "dir-link").symlink_to(self.outside, target_is_directory=True)
+        (root / "sub").mkdir()
+        (root / "sub" / "file-link").symlink_to(self.outside / "keep.txt")
+        (self.out / "out-link").symlink_to(self.outside, target_is_directory=True)
+        review.cleanup(self.out, self.repo.root)
+        self.assertCleaned()
+        self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ["keep.txt"])
+
+    def test_a_folder_plan_did_not_mark_is_refused(self):
+        self.start()
+        other = {"round_dir": str(self.temp / "tmp.Other")}
+        for name, marker in (("no marker", None), ("another folder", json.dumps(other)), ("not json", "{"),
+                             ("extra key", json.dumps({"round_dir": os.path.realpath(self.out), "x": 1})),
+                             ("a list", "[]")):
+            with self.subTest(name=name):
+                if marker is None:
+                    (self.out / "round.json").unlink(missing_ok=True)
+                else:
+                    (self.out / "round.json").write_text(marker, encoding="utf-8")
+                self.assertIn("refusing", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+                self.assertKept()
+                self.assertTrue((self.out / "scratch").is_dir())
+
+    def test_a_folder_outside_the_temp_folder_is_refused(self):
+        plan = self.plan()
+        for out in (self.outside / "tmp.Round1", self.temp / "round", self.temp / "tmp.Round1" / "tmp.x", self.temp,
+                    Path("tmp.Round1")):
+            with self.subTest(out=out):
+                if out.is_absolute() and out != self.temp:
+                    out.mkdir(parents=True, exist_ok=True)
+                    review.mark_round(out)
+                    head = out / "head"
+                    if not head.exists():
+                        self.repo.git("worktree", "add", "-q", "--detach", str(head), plan["head"])
+                        (head / "unsaved.txt").write_text("unsaved", encoding="utf-8")
+                self.assertIn("refusing", self.assertStops(2, review.cleanup, out, self.repo.root))
+                if out.is_absolute() and out != self.temp:
+                    self.assertEqual((out / "head" / "unsaved.txt").read_text(), "unsaved")
+        self.assertTrue(Path(plan["scratch"]).is_dir())
+
+    def test_a_folder_in_the_users_temp_folder_is_accepted(self):
+        self.start()
+        elsewhere = self.temp / "elsewhere"
+        elsewhere.mkdir()
+        with mock.patch.object(tempfile, "tempdir", str(elsewhere)), \
+                mock.patch.object(review, "user_temp_folder", return_value=str(self.temp)):
+            self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+        self.assertCleaned()
+
+    @unittest.skipUnless(sys.platform == "darwin", "mktemp uses the per-user temp folder only on macOS")
+    def test_user_temp_folder_is_where_mktemp_goes_without_tmpdir(self):
+        env = {key: value for key, value in os.environ.items() if key != "TMPDIR"}
+        made = subprocess.run(["mktemp", "-d", "-u"], env=env, capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(os.path.realpath(review.user_temp_folder()), os.path.realpath(os.path.dirname(made)))
+
+    def test_a_missing_folder_is_a_no_op(self):
+        self.start()
+        review.cleanup(self.out, self.repo.root)
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "missing", "folder": "missing"})
+        self.assertCleaned()
+
+    def test_a_platform_without_safe_rmtree_is_refused(self):
+        plan = self.start()
+        with mock.patch.object(shutil.rmtree, "avoids_symlink_attacks", False):
+            self.assertIn("symlink", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+        self.assertKept()
+        self.assertTrue(Path(plan["scratch"]).is_dir())
+
+    def test_a_symlinked_head_is_refused(self):
+        plan = self.start()
+        victim = self.temp / "victim"
+        self.repo.git("worktree", "add", "-q", "--detach", str(victim), plan["head"])
+        (victim / "unsaved.txt").write_text("unsaved", encoding="utf-8")
+        self.repo.git("worktree", "remove", "--force", str(self.out / "head"))
+        (self.out / "head").symlink_to(victim, target_is_directory=True)
+        self.assertIn("refusing", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+        self.assertIn(os.path.realpath(victim), self.worktrees())
+        self.assertEqual((victim / "unsaved.txt").read_text(), "unsaved")
+
+    def test_a_worktree_not_at_the_planned_head_is_kept(self):
+        for name, move in (("other commit", ("checkout", "-q", "--detach", "HEAD~1")),
+                           ("on a branch", ("checkout", "-q", "-b", "work"))):
+            with self.subTest(name=name):
+                plan = self.start()
+                head = self.out / "head"
+                subprocess.run(["git", *move], cwd=head, env={**os.environ, **GIT_ENV}, capture_output=True, check=True)
+                (head / "unsaved.txt").write_text("unsaved", encoding="utf-8")
+                self.assertIn("refusing", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+                self.assertEqual((head / "unsaved.txt").read_text(), "unsaved")
+                self.assertKept()
+                self.assertFalse(Path(plan["scratch"]).exists())
+                self.repo.git("worktree", "remove", "--force", str(head))
+                self.repo.git("branch", "-q", "-D", "work") if name == "on a branch" else None
+
+    def test_a_worktree_without_a_plan_is_kept(self):
+        self.start()
+        (self.out / "plan.json").unlink()
+        self.assertIn("refusing", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+        self.assertIn(os.path.realpath(self.out / "head"), self.worktrees())
+
+    def test_other_worktrees_stay_listed(self):
+        plan = self.start()
+        other = self.temp / "other-worktree"
+        self.repo.git("worktree", "add", "-q", "--detach", str(other), plan["head"])
+        shutil.rmtree(other)
+        review.cleanup(self.out, self.repo.root)
+        self.assertIn(os.path.realpath(other), self.worktrees())
+        self.assertCleaned()
+
+    def test_a_git_failure_still_removes_the_scratch_root(self):
+        plan = self.start()
+        elsewhere = self.temp / "not-a-repo"
+        elsewhere.mkdir()
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.temp)}):
+            self.assertStops(2, review.cleanup, self.out, elsewhere)
+        self.assertFalse(Path(plan["scratch"]).exists())
+        self.assertKept()
+
+    def test_a_head_folder_git_does_not_list_keeps_the_folder(self):
+        plan = self.start()
+        other = Repo(self.temp / "other-repo")
+        other.commit({"a.txt": "a"})
+        self.assertIn("kept", self.assertStops(2, review.cleanup, self.out, other.root))
+        self.assertFalse(Path(plan["scratch"]).exists())
+        self.assertTrue((self.out / "head").is_dir())
+
+    def test_main_runs_cleanup(self):
+        self.start()
+        out = io.StringIO()
+        with contextlib.chdir(self.repo.root), contextlib.redirect_stdout(out):
+            self.assertEqual(review.main(["cleanup", "--out", str(self.out)]), 0)
+        self.assertEqual(json.loads(out.getvalue()), {"worktree": "removed", "folder": "removed"})
+        self.assertCleaned()
 
 
 class Main(ReviewCase):

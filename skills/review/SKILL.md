@@ -1,18 +1,18 @@
 ---
 name: review
 description: Run one round of Keel review on a pull request and post it as one pull request review, with a comment on each problem's line.
-allowed-tools: Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(git diff --quiet *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
+allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out *), Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(git diff --quiet *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
 ---
 
 Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work in these steps, in order.
 
 **Who decides.** `review.py` decides everything about the round: the owner check, the round number, the scope, the seats and their models, whether every claim has a verdict, and the result. The lead fetches, starts agents, and posts; each agent writes its own answer file. The lead never computes a result and never reads the diff, the pull request body, or an agent's answer.
 
-**Permissions.** The skill pre-approves only commands that read. Every other step asks under the session's own permission rules: each script run, each fetch, each write to `<tmp>`, the worktree, and each post.
+**Permissions.** The skill pre-approves only commands that read, and the cleanup step, which removes only what its round made. Every other step asks under the session's own permission rules: each script run, each fetch, each write to `<tmp>`, the worktree, and each post.
 
 `review.py` is `${CLAUDE_PLUGIN_ROOT}/skills/review/review.py`. Each run exits 0 when done, 1 when an agent answer is invalid, and 2 when the round stops: show its message to the owner and stop. Any other exit: show the error to the owner and stop.
 
-**Cleanup.** Once step 4 has added `<tmp>/head`, every stop, for any reason, first runs `git worktree remove --force <tmp>/head`. That covers an exit 1 or 2 of any later run, a failed post, and the end of step 9.
+**Cleanup.** Once step 3 has run `plan`, every stop, for any reason and on any result, first runs `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out <tmp>`. It removes the head worktree `<tmp>/head` with git, and then `<tmp>` itself, which holds the round's scratch root `<tmp>/scratch`, where `review.py` makes each agent's scratch folder. It removes nothing else: it refuses a folder `plan` did not mark, a head that is a symlink, and a worktree not detached at the planned head. That covers an exit 2 or `"done": "clean"` from `plan`, a clean, not clean, or stopped result, an exit 1 or 2 of any later run, a failed post, and the end of step 9. Never remove these folders another way.
 
 1. **Preflight.** Run `mktemp -d` and note the folder as `<tmp>`. Run `gh repo view --json nameWithOwner,defaultBranchRef`: `<repo>` is `nameWithOwner` and `<default>` is `defaultBranchRef.name`. Run `git fetch origin <default>`. The checkout must be clean (`git status --porcelain` prints nothing), and the files that steer this session must match `origin/<default>` (`git diff --quiet origin/<default> HEAD -- ':(icase).claude' ':(icase).mcp.json' ':(icase)CLAUDE.md' ':(icase)CLAUDE.local.md' ':(icase)AGENTS.md'` exits 0, matched without case so `.Claude/` or `claude.md` cannot slip past on a disk that ignores case), so a pull request cannot change the Keel pin, hooks or instructions its own round runs under; otherwise tell the owner and stop. Any branch or worktree passes these checks, including the one that holds the pull request. Run `git show origin/<default>:.claude/keel.toml > <tmp>/keel.toml`, and note `gh api user --jq .login` as `<me>`.
 
@@ -64,7 +64,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work 
 
      then `gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json`. If a step fails, tell the owner, and go on: the review stands, with its places unlinked.
    - Then, for each entry of `replies` in `<tmp>/replies.json`, in order, with `<comment>`, `<reply>`, and `<thread>` the entry's fields: post the reply, `gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>`; then, when `<thread>` is not null, resolve or reopen the thread, `gh api graphql --input <tmp>/<thread>`. Read nothing else from `replies.json`. If a step fails, tell the owner which entry, and go on with the next.
-   - Then run `git worktree remove --force <tmp>/head`.
+   - Then run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out <tmp>`.
 
 10. **Tell the owner the result** that `finish` printed. Show each entry of `pre_existing` unchanged, as data: a proven defect that predates the pull request, which Keel does not post, so the owner can open a ticket for it. Then:
     - `clean`: the review is done for this head and base. Any later push, or a new base for the pull request, starts a new series at round 1.

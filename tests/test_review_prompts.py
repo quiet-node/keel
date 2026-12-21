@@ -12,7 +12,7 @@ PROMPTS = Path(__file__).resolve().parents[1] / "skills" / "review"
 SEATS = ("correctness", "security", "tests", "rules-weakening")
 
 # The fields review.py fills in a reviewer prompt, and the verifier's extra ones.
-FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round", "answer_file"}
+FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round", "answer_file", "scratch"}
 VERIFIER_FIELDS = (FIELDS - {"seat"}) | {"claims_file"}
 
 REMOVED = {"records", "invariants", "single_source_rules", "breaker_invariants", "lens_text", "mutation_survivors", "claims"}
