@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -149,6 +150,9 @@ class ReviewCase(unittest.TestCase):
         env = mock.patch.dict(os.environ, GIT_ENV)
         env.start()
         self.addCleanup(env.stop)
+        scratch_parent = mock.patch.object(tempfile, "tempdir", temp.name)
+        scratch_parent.start()
+        self.addCleanup(scratch_parent.stop)
 
     def plan(self, pr=None, login="acme", base=None, config=CONFIG, reviews=(), threads=()):
         """Run plan_round on this repository, with the reviews and threads GitHub lists."""
@@ -1261,6 +1265,146 @@ class Rounds(ReviewCase):
         self.assertEqual(result, "clean")
         self.assertEqual(replies, [("1011", f"\u2705 Fixed in `{self.head[:7]}`.", "resolveReviewThread")])
         self.assertTrue(three["body"].startswith(f"<!-- keel-review round=3 head={self.head} "))
+
+
+class Cleanup(ReviewCase):
+    """The cleanup step removes the round's worktree and scratch root on every outcome, and nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        self.temp = Path(tempfile.gettempdir())
+        self.outside = self.temp / "outside"
+        self.outside.mkdir()
+        (self.outside / "keep.txt").write_text("keep", encoding="utf-8")
+
+    def start(self, reviews=()):
+        """Plan a round, add its head worktree, and fill the scratch root as a seat does; return the plan."""
+        plan = self.plan(reviews=reviews)
+        self.repo.git("worktree", "add", "-q", "--detach", str(self.out / "head"), plan["head"])
+        seat = subprocess.run(["mktemp", "-d", "-p", plan["scratch"]], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        (Path(seat) / "target").mkdir()
+        (Path(seat) / "target" / "build.o").write_bytes(b"x" * 1024)
+        return plan
+
+    def end(self, plan, answers, verdicts, reviews=()):
+        """Run verify-prompt and finish on the planned round, and return the result."""
+        for seat in review.REVIEWERS:
+            (self.out / f"answer-{seat}.md").write_text(answers.get(seat, "No claims."), encoding="utf-8")
+        review.verify_prompt(self.out, self.repo.root)
+        for name, value in (("pr-now", pull_request(self.head)), ("reviews-now", [list(reviews)]),
+                            ("threads-now", thread_pages()), ("verdicts", {"claims": verdicts})):
+            (self.out / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
+        return review.finish(self.out)["result"]
+
+    def assertCleaned(self, plan):
+        """Assert that the round's worktree and scratch root are gone, and the outside folder is whole."""
+        listed = self.repo.git("worktree", "list", "--porcelain").split("\n")
+        self.assertFalse([line for line in listed if line.endswith("/round/head")])
+        self.assertFalse((self.out / "head").exists())
+        self.assertFalse(Path(plan["scratch"]).exists())
+        self.assertEqual((self.outside / "keep.txt").read_text(), "keep")
+
+    def tamper(self, scratch):
+        """Write scratch into plan.json as the recorded scratch root."""
+        plan = json.loads((self.out / "plan.json").read_text())
+        (self.out / "plan.json").write_text(json.dumps({**plan, "scratch": scratch}), encoding="utf-8")
+
+    def test_plan_makes_one_scratch_root_in_the_temp_folder(self):
+        plan = self.plan()
+        root = Path(plan["scratch"])
+        self.assertTrue(root.is_dir())
+        self.assertEqual((root.parent, os.path.realpath(root)), (Path(os.path.realpath(self.temp)), str(root)))
+        self.assertTrue(root.name.startswith("keel-review-"))
+        self.assertEqual(json.loads((self.out / "plan.json").read_text())["scratch"], str(root))
+        for seat in review.REVIEWERS:
+            with self.subTest(seat=seat):
+                self.assertIn(f"`mktemp -d -p {root}`", (self.out / f"prompt-{seat}.md").read_text())
+
+    def test_a_refused_plan_makes_no_scratch_root(self):
+        self.assertStops(2, self.plan, pull_request(self.head, cross=True))
+        self.assertEqual(list(self.temp.glob("keel-review-*")), [])
+
+    def test_clean_round(self):
+        plan = self.start()
+        self.assertEqual(self.end(plan, {}, []), "clean")
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "scratch": "removed"})
+        self.assertCleaned(plan)
+
+    def test_not_clean_round(self):
+        plan = self.start()
+        self.assertEqual(self.end(plan, {"correctness": claim_block("correctness")}, [proven("R1-C1")]), "not_clean")
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "scratch": "removed"})
+        self.assertCleaned(plan)
+
+    def test_stopped_round(self):
+        reviews = [review_of(number, self.base, id_=number, time=f"2026-12-19T10:{number:02d}:00Z")
+                   for number in range(1, 6)]
+        plan = self.start(reviews)
+        self.assertEqual(plan["round"], 6)
+        result = self.end(plan, {"correctness": claim_block("correctness", where="`src/acme.py:1`")},
+                          [proven("R6-C1", line=1)], reviews)
+        self.assertEqual(result, "stopped")
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "scratch": "removed"})
+        self.assertCleaned(plan)
+
+    def test_failed_round(self):
+        plan = self.start()
+        (self.out / "answer-correctness.md").write_text("I think naming is poor.", encoding="utf-8")
+        self.assertStops(1, review.verify_prompt, self.out, self.repo.root)
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "scratch": "removed"})
+        self.assertCleaned(plan)
+
+    def test_a_link_inside_the_root_is_removed_not_followed(self):
+        plan = self.start()
+        root = Path(plan["scratch"])
+        (root / "dir-link").symlink_to(self.outside, target_is_directory=True)
+        (root / "sub").mkdir()
+        (root / "sub" / "file-link").symlink_to(self.outside / "keep.txt")
+        review.cleanup(self.out, self.repo.root)
+        self.assertCleaned(plan)
+        self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ["keep.txt"])
+
+    def test_a_tampered_root_is_refused(self):
+        plan = self.start()
+        nested = self.outside / "keel-review-nested"
+        nested.mkdir()
+        link = self.temp / "keel-review-link"
+        link.symlink_to(self.outside, target_is_directory=True)
+        for scratch in (str(self.outside), str(nested), str(link), str(self.temp), "/", str(Path.home()),
+                        f"{plan['scratch']}/..", "keel-review-x", 5, None):
+            with self.subTest(scratch=scratch):
+                self.tamper(scratch)
+                self.assertIn("refusing", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+                self.assertEqual((self.outside / "keep.txt").read_text(), "keep")
+                self.assertTrue(nested.is_dir())
+                self.assertTrue(Path(plan["scratch"]).is_dir())
+
+    def test_a_missing_root_is_a_no_op(self):
+        plan = self.start()
+        shutil.rmtree(plan["scratch"])
+        shown = review.cleanup(self.out, self.repo.root)
+        self.assertEqual(shown["worktree"], "removed")
+        self.assertEqual(shown["scratch"], f"missing: nothing to remove at {plan['scratch']}")
+        self.assertEqual(review.cleanup(self.out, self.repo.root)["worktree"], "missing")
+
+    def test_no_plan_is_a_no_op(self):
+        self.assertEqual(review.cleanup(self.out, self.repo.root),
+                         {"worktree": "missing", "scratch": "missing: no plan.json records a scratch root"})
+
+    def test_a_platform_without_safe_rmtree_is_refused(self):
+        plan = self.start()
+        with mock.patch.object(shutil.rmtree, "avoids_symlink_attacks", False):
+            self.assertIn("symlink", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+        self.assertTrue(Path(plan["scratch"]).is_dir())
+
+    def test_main_runs_cleanup(self):
+        plan = self.start()
+        out = io.StringIO()
+        with contextlib.chdir(self.repo.root), contextlib.redirect_stdout(out):
+            self.assertEqual(review.main(["cleanup", "--out", str(self.out)]), 0)
+        self.assertEqual(json.loads(out.getvalue()), {"worktree": "removed", "scratch": "removed"})
+        self.assertCleaned(plan)
 
 
 class Main(ReviewCase):

@@ -143,8 +143,11 @@ class SkillTest(unittest.TestCase):
 
     def test_every_stop_after_the_worktree_removes_it(self):
         text = body()
-        self.assertIn("**Cleanup.** Once step 4 has added `<tmp>/head`, every stop, for any reason, first runs "
-                      "`git worktree remove --force <tmp>/head`.", text)
+        self.assertIn("**Cleanup.** Once step 3 has written `<tmp>/plan.json`, every stop, for any reason and on any "
+                      "result, first runs `python3 \"${CLAUDE_PLUGIN_ROOT}/skills/review/review.py\" cleanup --out <tmp>`",
+                      text)
+        self.assertNotIn("git worktree remove", text)
+        self.assertNotRegex(text, r"\brm\b")
 
     def test_lead_never_decides(self):
         text = body()
@@ -160,7 +163,7 @@ class SkillTest(unittest.TestCase):
     def test_commands_exist(self):
         commands = set(re.search(r"\{([a-z,-]+)\}", help_text(["--help"])).group(1).split(","))
         used = set(re.findall(r'review\.py" ([a-z-]+)', body()))
-        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link"})
+        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link", "cleanup"})
         self.assertLessEqual(used, commands)
 
     def test_plugin_paths_exist(self):
@@ -184,8 +187,9 @@ class SkillTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, stopped)
 
-    def test_every_agent_prompt_makes_scratch_folders_with_mktemp_and_never_deletes(self):
-        rule = "Make every scratch folder with `mktemp -d`, a new one each time, and never delete a scratch folder or file"
+    def test_every_agent_prompt_makes_scratch_folders_in_the_round_root_and_never_deletes(self):
+        rule = ("Make every scratch folder inside the round's scratch root with `mktemp -d -p {scratch}`, a new one each "
+                "time, and never delete a scratch folder or file: the round removes `{scratch}` when it ends.")
         shared = review.prompt_text("shared-rules")
         prompts = {seat: review.prompt_text(seat) + shared for seat in (*review.REVIEWERS, review.RULES_SEAT)}
         prompts["verifier"] = review.prompt_text("verifier")
