@@ -154,10 +154,11 @@ class SkillTest(unittest.TestCase):
 
     def test_every_stop_after_the_worktree_removes_it(self):
         text = body()
-        self.assertIn("**Cleanup.** Once step 3 has written `<tmp>/plan.json`, every stop, for any reason and on any "
+        self.assertIn("**Cleanup.** Once step 3 has run `plan`, every stop, for any reason and on any "
                       "result, first runs `python3 \"${CLAUDE_PLUGIN_ROOT}/skills/review/review.py\" cleanup --out <tmp>`",
                       text)
         self.assertIn("then `<tmp>` itself", text)
+        self.assertIn("an exit 2 or `\"done\": \"clean\"` from `plan`", text)
         self.assertNotIn("git worktree remove", text)
         self.assertNotRegex(text, r"\brm\b")
 
