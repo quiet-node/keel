@@ -1,6 +1,6 @@
 """Text of the project files /keel:setup writes: the Keel pin in .claude/settings.json and .claude/keel.toml.
 
-Both functions are pure, text in and text out, and raise ValueError for input they cannot write
+These functions are pure, text in and text out, and raise ValueError for input they cannot write
 back whole. Python 3 standard library only.
 """
 
@@ -102,11 +102,17 @@ def repin_settings(text, sha):
     O(n) in the size of text.
     """
     settings = read_settings(text)
-    source = settings["extraKnownMarketplaces"]["keel"]["source"]
+    try:
+        source = settings["extraKnownMarketplaces"]["keel"]["source"]
+        old = json.dumps(source["ref"]) if isinstance(source["ref"], str) else None
+    except (KeyError, TypeError):
+        old = None
+    if old is None:
+        raise ValueError("does not pin Keel at a ref (extraKnownMarketplaces.keel.source.ref)")
     enabled = settings.get("enabledPlugins")
     if not isinstance(enabled, dict) or enabled.get(PLUGIN) is not True:
         raise ValueError(f'must set enabledPlugins["{PLUGIN}"] to true')
-    old, new = json.dumps(source["ref"]), json.dumps(sha)
+    new = json.dumps(sha)
     if text.count(old) != 1:
         raise ValueError("does not hold the pin's ref exactly once, so it cannot be edited in place")
     edited = text.replace(old, new)
