@@ -778,6 +778,17 @@ class OpenTest(UpgradeCase):
     def origin_git(self, *args):
         return subprocess.run(["git", "--git-dir", str(self.origin), *args], capture_output=True, text=True, check=True).stdout
 
+    def test_the_pull_request_changes_only_the_ref_of_a_one_line_settings_file(self):
+        one_line = '{"permissions": {"allow": ["Bash(ls)"]}, "extraKnownMarketplaces": {"keel": {"source": {"source": "github", "repo": "quiet-node/keel", "ref": "%s"}}}, "enabledPlugins": {"keel@keel": true}}\n' % V1
+        write_files(self.root, {".claude/settings.json": one_line})
+        self.git("commit", "-q", "-am", "chore: write settings on one line")
+        self.git("push", "-q", "origin", "main")
+        routes = self.routes()
+        routes[("GET", SETTINGS_PATH)] = ok(contents(one_line))
+        code, out, fake = self.run_yes(routes)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.origin_git("show", "refs/heads/chore/7-keel-upgrade:.claude/settings.json"), one_line.replace(V1, V2))
+
     def test_yes_opens_one_chore_ticket_and_one_pull_request(self):
         head = self.git("rev-parse", "HEAD")
         code, out, fake = self.run_yes(self.routes())
@@ -1189,6 +1200,42 @@ class SkillTest(unittest.TestCase):
                     self.assertTrue(inspect.getdoc(function))
         self.assertIn("--yes", upgrade.__doc__)
         self.assertNotRegex(Path(upgrade.__file__).read_text(encoding="utf-8"), "[\u2013\u2014]")
+
+
+class RepinSettingsTest(unittest.TestCase):
+    ONE_LINE = (
+        '{"permissions": {"allow": ["Bash(ls)", "Bash(pwd)"]}, "note": {"ref": "%s"}, "extraKnownMarketplaces": '
+        '{"keel": {"source": {"source": "github", "repo": "quiet-node/keel", "ref": "%s"}}}, "enabledPlugins": {"keel@keel": true}}\n'
+    )
+
+    def test_only_the_ref_value_changes_in_one_line_text(self):
+        text = self.ONE_LINE % (V3, V1)
+        self.assertEqual(project_files.repin_settings(text, V2), text.replace(f'"ref": "{V1}"', f'"ref": "{V2}"'))
+
+    def test_a_decoy_ref_elsewhere_stays_untouched(self):
+        edited = project_files.repin_settings(self.ONE_LINE % (V3, V1), V2)
+        self.assertEqual(json.loads(edited)["note"], {"ref": V3})
+
+    def test_refuses_when_keel_is_not_enabled(self):
+        for text in (self.ONE_LINE % (V3, V1)).replace('"keel@keel": true', '"keel@keel": false'), '{"extraKnownMarketplaces": {"keel": {"source": {"source": "github", "repo": "quiet-node/keel", "ref": "%s"}}}}' % V1:
+            with self.assertRaises(ValueError):
+                project_files.repin_settings(text, V2)
+
+    def test_refuses_when_enabled_plugins_is_not_an_object(self):
+        for value in ('["keel@keel"]', '"keel@keel"', "null", "1"):
+            with self.subTest(value), self.assertRaises(ValueError):
+                project_files.repin_settings((self.ONE_LINE % (V3, V1)).replace('{"keel@keel": true}', value), V2)
+
+    def test_refuses_when_the_pin_is_missing_or_malformed(self):
+        enabled = '"enabledPlugins": {"keel@keel": true}'
+        for text in ("{%s}", '{"extraKnownMarketplaces": [], %s}', '{"extraKnownMarketplaces": {"keel": {"source": {}}}, %s}', '{"extraKnownMarketplaces": {"keel": {"source": {"ref": 1}}}, %s}'):
+            with self.subTest(text), self.assertRaises(ValueError):
+                project_files.repin_settings(text % enabled, V2)
+
+    def test_refuses_instead_of_guessing(self):
+        for name, text in {"decoy holds the same hash": self.ONE_LINE % (V1, V1), "escaped hash": (self.ONE_LINE % (V3, V1)).replace(V1, "\\u0031" + V1[1:])}.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                project_files.repin_settings(text, V2)
 
 
 if __name__ == "__main__":

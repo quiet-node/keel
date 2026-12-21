@@ -1,6 +1,6 @@
 """Text of the project files /keel:setup writes: the Keel pin in .claude/settings.json and .claude/keel.toml.
 
-Both functions are pure, text in and text out, and raise ValueError for input they cannot write
+These functions are pure, text in and text out, and raise ValueError for input they cannot write
 back whole. Python 3 standard library only.
 """
 
@@ -92,6 +92,34 @@ def pin_settings(text, sha):
     source.update({**KEEL_SOURCE, "ref": sha})
     object_at(settings, "enabledPlugins", "enabledPlugins")[PLUGIN] = True
     return json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
+
+
+def repin_settings(text, sha):
+    """Return settings.json text with only the Keel pin's ref value replaced by sha, every other byte kept.
+
+    The old ref's quoted text must occur exactly once in text, and the result must read back as
+    the old settings with only that ref changed, and enabledPlugins must already enable Keel; otherwise ValueError, and nothing is guessed.
+    O(n) in the size of text.
+    """
+    settings = read_settings(text)
+    try:
+        source = settings["extraKnownMarketplaces"]["keel"]["source"]
+        old = json.dumps(source["ref"]) if isinstance(source["ref"], str) else None
+    except (KeyError, TypeError):
+        old = None
+    if old is None:
+        raise ValueError("does not pin Keel at a ref (extraKnownMarketplaces.keel.source.ref)")
+    enabled = settings.get("enabledPlugins")
+    if not isinstance(enabled, dict) or enabled.get(PLUGIN) is not True:
+        raise ValueError(f'must set enabledPlugins["{PLUGIN}"] to true')
+    new = json.dumps(sha)
+    if text.count(old) != 1:
+        raise ValueError("does not hold the pin's ref exactly once, so it cannot be edited in place")
+    edited = text.replace(old, new)
+    source["ref"] = sha
+    if read_settings(edited) != settings:
+        raise ValueError("would not read back as the same settings with only the ref changed")
+    return edited
 
 
 def toml_string(text):
