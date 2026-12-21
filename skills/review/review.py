@@ -15,7 +15,8 @@ The review skill runs five commands, in order:
 - link: once the review is posted, write review-body.json, its body with each
   problem's place linked to its line comment.
 - cleanup: on every outcome, remove the round's head worktree with git and
-  the scratch root that plan made and recorded, and nothing else.
+  then the round folder that plan marked, scratch root included, and nothing
+  else.
 
 Everything that decides a round lives here, so the lead never computes a
 result and never reads the diff or the pull request body.
@@ -49,7 +50,6 @@ MAX_DIFF_BYTES = 300_000
 MAX_FILES = 150
 MAX_COMMENT_CHARS = 60_000  # GitHub refuses a review or comment body over 65,536 characters
 MAX_INPUT_BYTES = 2_000_000
-SCRATCH_PREFIX = "keel-review-"  # the round's scratch root is a folder of the system temp folder with this prefix
 ROUND_FOLDER = re.compile(r"tmp\.[A-Za-z0-9]+")  # the name mktemp -d gives the round's folder
 HASH = re.compile(r"[0-9a-f]{40}")
 MARKER = re.compile(  # base is the merge base of the base branch and head; markers written before it have none
@@ -400,107 +400,95 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         "next_number": last_number(markers) + 1, "anchors": diff_lines(repo_dir, merge_base, head),
     }
     write_diff(repo_dir, plan, paths, out)
-    plan_file = Path(out) / "plan.json"
-    if plan_file.is_file() and "scratch" in (earlier := read_json(plan_file, 2)):
-        remove_scratch(earlier["scratch"])
-    plan["round_dir"] = os.path.realpath(out)
-    plan["scratch"] = os.path.realpath(tempfile.mkdtemp(prefix=SCRATCH_PREFIX))
-    try:
-        values = prompt_values(plan, out)
-        shared = prompt_text("shared-rules")
-        for seat in seats:
-            text = fill(prompt_text(seat) + "\n" + shared, {**values, "seat": seat, "answer_file": Path(out) / f"answer-{seat}.md"})
-            (Path(out) / f"prompt-{seat}.md").write_text(text, encoding="utf-8")
-        write_json(plan_file, plan)
-    except BaseException:
-        os.rmdir(plan["scratch"])
-        raise
+    plan["scratch"] = os.path.join(os.path.realpath(out), "scratch")
+    Path(plan["scratch"]).mkdir(exist_ok=True)
+    values = prompt_values(plan, out)
+    shared = prompt_text("shared-rules")
+    for seat in seats:
+        text = fill(prompt_text(seat) + "\n" + shared, {**values, "seat": seat, "answer_file": Path(out) / f"answer-{seat}.md"})
+        (Path(out) / f"prompt-{seat}.md").write_text(text, encoding="utf-8")
+    write_json(Path(out) / "plan.json", plan)
     return plan
+
+
+def mark_round(out):
+    """Write out/round.json, which records out as a round folder that cleanup may remove."""
+    write_json(Path(out) / "round.json", {"round_dir": os.path.realpath(out)})
+
+
+def user_temp_folder():
+    """Return the per-user temp folder that mktemp uses on macOS when TMPDIR is unset, or None elsewhere."""
+    if sys.platform != "darwin":
+        return None
+    done = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
 
 
 def remove_worktree(repo_dir, path, head):
     """Remove the git worktree at path with git; return "removed", or "missing" when git lists none there.
 
-    A worktree there that is not detached at head is not the round's own, so it
-    raises ReviewError(2) and nothing is removed. Other worktrees are left as
-    they are, with no prune.
+    A worktree there that is not detached at head, or any worktree there when
+    head is None, is not the round's own: it raises ReviewError(2) and nothing
+    is removed. Other worktrees are left as they are, with no prune.
     """
-    target = os.path.realpath(path)
     listed = git(repo_dir, "worktree", "list", "--porcelain").stdout.decode(errors="replace")
     for block in listed.split("\n\n"):
         lines = block.strip("\n").split("\n")
-        if lines[0].startswith("worktree ") and os.path.realpath(lines[0][len("worktree "):]) == target:
-            if f"HEAD {head}" not in lines or "detached" not in lines:
-                raise ReviewError(2, f"refusing to remove {target}: it is not detached at the planned head {head}")
-            git(repo_dir, "worktree", "remove", "--force", target)
+        if lines[0].startswith("worktree ") and os.path.realpath(lines[0][len("worktree "):]) == path:
+            if head is None or f"HEAD {head}" not in lines or "detached" not in lines:
+                raise ReviewError(2, f"refusing to remove {path}: it is not detached at the planned head")
+            git(repo_dir, "worktree", "remove", "--force", path)
             return "removed"
     return "missing"
 
 
-def scratch_root(recorded):
-    """Return recorded when it is a scratch root that plan made; raise ReviewError(2) otherwise.
-
-    The recorded path must be its own resolved path, with no symlink in it, and
-    a SCRATCH_PREFIX folder right inside the system temp folder. shutil.rmtree
-    removes a symlink inside the root without following it, and refuses a root
-    that is a symlink; a platform where it cannot do so safely is refused too.
-    """
-    parent = os.path.realpath(tempfile.gettempdir())
-    if not (isinstance(recorded, str) and os.path.isabs(recorded) and os.path.realpath(recorded) == recorded
-            and os.path.dirname(recorded) == parent and os.path.basename(recorded).startswith(SCRATCH_PREFIX)):
-        raise ReviewError(2, f"refusing to remove {escaped(repr(recorded))}: not a {SCRATCH_PREFIX} folder of {parent}")
-    if not shutil.rmtree.avoids_symlink_attacks:
-        raise ReviewError(2, "refusing to remove the scratch root: shutil.rmtree may follow a symlink on this platform")
-    return recorded
-
-
 def remove_tree(path):
-    """Remove the folder path with shutil.rmtree; raise ReviewError(2) when it cannot."""
+    """Remove the folder path with shutil.rmtree, which never follows a symlink; raise ReviewError(2) when it cannot."""
     try:
         shutil.rmtree(path)
     except OSError as error:
         raise ReviewError(2, f"{path}: cannot remove: {error}") from error
 
 
-def remove_scratch(recorded):
-    """Remove the scratch root recorded, after scratch_root accepts it, and return what happened."""
-    root = scratch_root(recorded)
-    if not os.path.lexists(root):
-        return f"missing: nothing to remove at {root}"
-    remove_tree(root)
-    return "removed"
-
-
 def cleanup(out, repo_dir):
-    """Remove the round's head worktree, its scratch root and its folder, on any outcome; return what each step did.
+    """Remove the round's head worktree and then its folder, on any outcome; return what each step did.
 
-    The folder must be a ROUND_FOLDER right inside the system temp folder, and
-    its plan.json must record that folder as round_dir and a scratch root;
-    otherwise this raises ReviewError(2) and removes nothing. The scratch root
-    is removed even when the worktree step fails, and the folder only once
-    nothing is left at its head path.
+    The folder must be a ROUND_FOLDER right inside a system temp folder, and
+    hold the round.json that mark_round wrote for it; otherwise this raises
+    ReviewError(2) and removes nothing. A head that is a symlink is refused,
+    and a worktree there must be detached at the head plan.json records. When
+    the worktree cannot go, only the scratch root inside the folder is removed.
     """
-    folder, parent = os.path.realpath(out), os.path.realpath(tempfile.gettempdir())
-    if os.path.dirname(folder) != parent or not ROUND_FOLDER.fullmatch(os.path.basename(folder)):
-        raise ReviewError(2, f"refusing to clean up {escaped(folder)}: not a mktemp -d folder of {parent}")
+    folder = os.path.realpath(out)
+    parents = {os.path.realpath(path) for path in (tempfile.gettempdir(), user_temp_folder()) if path}
+    if os.path.dirname(folder) not in parents or not ROUND_FOLDER.fullmatch(os.path.basename(folder)):
+        raise ReviewError(2, f"refusing to clean up {escaped(folder)}: not a mktemp -d folder of a temp folder")
     if not os.path.lexists(folder):
-        return {"worktree": "missing", "scratch": "missing", "folder": "missing"}
-    plan_file = Path(folder) / "plan.json"
-    plan = read_json(plan_file, 2) if plan_file.is_file() else {}
-    if plan.get("round_dir") != folder or "scratch" not in plan or not isinstance(plan.get("head"), str):
-        raise ReviewError(2, f"refusing to clean up {escaped(folder)}: its plan.json does not record this round")
-    scratch_root(plan["scratch"])
-    head = Path(folder) / "head"
+        return {"worktree": "missing", "folder": "missing"}
+    marker = Path(folder) / "round.json"
     try:
-        worktree = remove_worktree(repo_dir, head, plan["head"])
+        marked = json.loads(marker.read_text(encoding="utf-8")) == {"round_dir": folder}
+    except (OSError, ValueError):
+        marked = False
+    if not marked:
+        raise ReviewError(2, f"refusing to clean up {escaped(folder)}: plan did not mark it as a round folder")
+    if not shutil.rmtree.avoids_symlink_attacks:
+        raise ReviewError(2, "refusing to clean up: shutil.rmtree may follow a symlink on this platform")
+    head, scratch = os.path.join(folder, "head"), os.path.join(folder, "scratch")
+    if os.path.islink(head):
+        raise ReviewError(2, f"refusing to clean up {escaped(folder)}: {head} is a symlink")
+    plan_file = Path(folder) / "plan.json"
+    planned = read_json(plan_file, 2).get("head") if plan_file.is_file() else None
+    try:
+        worktree = remove_worktree(repo_dir, head, planned)
+        if os.path.lexists(head):
+            raise ReviewError(2, f"kept {folder}: {head} is not a worktree that git lists here")
     except ReviewError:
-        remove_scratch(plan["scratch"])
+        if os.path.isdir(scratch) and not os.path.islink(scratch):
+            remove_tree(scratch)
         raise
-    shown = {"worktree": worktree, "scratch": remove_scratch(plan["scratch"])}
-    if os.path.lexists(head):
-        raise ReviewError(2, f"kept {folder}: {head} is not a worktree that git lists here")
     remove_tree(folder)
-    return {**shown, "folder": "removed"}
+    return {"worktree": worktree, "folder": "removed"}
 
 
 def parse_answer(seat, text):
@@ -974,13 +962,14 @@ def main(argv=None):
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
                        ("link", "link each problem of the posted review to its line comment"),
-                       ("cleanup", "remove the round's worktree and scratch root, on any outcome")):
+                       ("cleanup", "remove the round's worktree and folder, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
     commands.choices["link"].add_argument("--comments", required=True,
                                           help="gh api --paginate --slurp output of the posted review's comments")
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
+            mark_round(args.out)
             config = keel_config.load_file(args.config)
             planned = plan_round(config, read_json(args.pr, 2), read_pages(args.reviews, 2),
                                  read_pages(args.threads, 2), args.login, args.base, args.repo, args.out, Path.cwd())
