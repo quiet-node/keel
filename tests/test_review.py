@@ -953,6 +953,48 @@ class Finish(unittest.TestCase):
         (item,) = self.finish()[1]["comments"]
         self.assertIn("\n\n```\npython3 t.py ./x.py <tmp>/y\n```\n</details>", item["body"])
 
+    def linked_out(self):
+        """Point self.out at a link to the round folder, and return the folder's given and resolved paths."""
+        real = self.out / "real"
+        real.mkdir()
+        self.out = self.out / "link"
+        self.out.symlink_to(real)
+        return str(self.out), os.path.realpath(self.out)
+
+    def assertNoRoundFolder(self, texts, *folders):
+        for text in texts:
+            for folder in folders:
+                self.assertNotIn(folder, text)
+
+    def test_the_proof_never_shows_the_resolved_round_folder(self):
+        given, resolved = self.linked_out()
+        command = f"cd {resolved}/head && python3 {resolved}/scratch/verifier-x/t.py {given}/y"
+        self.write(verdicts=[proven("R1-C1", proof={"kind": "command", "command": command})])
+        (item,) = self.finish()[1]["comments"]
+        self.assertIn("\n\n```\npython3 <tmp>/scratch/verifier-x/t.py <tmp>/y\n```\n</details>", item["body"])
+
+    def test_a_reason_a_proof_cannot_run_never_shows_the_round_folder(self):
+        given, resolved = self.linked_out()
+        self.write(number=2, prior=[prior("R1-C1", "A tag with a comma splits in two.", "PRRT_a", "9001")], claims=(),
+                   threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a")],
+                   reviews=[review_of(1, "c" * 40, id_=101)],
+                   verdicts=[{"id": "R1-C1", "verdict": "cannot_run",
+                              "reason": f"{given}/head/tests/t.py and {resolved}/scratch/verifier-x/log are gone"}])
+        _, posted_review, replies = self.finish()
+        self.assertNoRoundFolder([posted_review["body"], *(reply["body"] for _, reply, _ in replies)], given, resolved)
+        self.assertIn("needs a hand check: ./tests/t.py and \\<tmp\\>/scratch/verifier-x/log are gone",
+                      posted_review["body"])
+
+    def test_a_claims_own_text_never_shows_the_round_folder(self):
+        given, resolved = self.linked_out()
+        text = {"subject": f"{given}/head/src/acme.py breaks", "why": f"See {resolved}/scratch/correctness-x/out.",
+                "fix": f"Change {resolved}/head/src/acme.py."}
+        self.write(verdicts=[proven("R1-C1")], texts={"R1-C1": text})
+        _, posted_review, _ = self.finish()
+        posted = [posted_review["body"], *(item["body"] for item in posted_review["comments"])]
+        self.assertNoRoundFolder(posted, given, resolved)
+        self.assertIn("src/acme.py breaks", posted[1])
+
     def test_a_line_outside_the_diff_is_in_the_summary(self):
         for extra in ({"line": 4}, {"file": "src/other.py"}, {"file": "a|b.py"}):
             with self.subTest(extra=extra):
@@ -1760,6 +1802,11 @@ class Recheck(ReviewCase):
         plan = self.recheck(base=self.merge_base_in())
         self.assertTrue(Path(plan["scratch"]).is_dir())
         self.assertEqual(Path(plan["scratch"]).parent, Path(self.out).resolve())
+
+    def test_recheck_refuses_a_last_round_that_was_an_issue_comment(self):
+        legacy = {**marker(2, self.second), "createdAt": "2026-12-19T11:00:00Z"}
+        message = self.assertStops(2, self.recheck, pr=pull_request(self.head, [legacy]), reviews=self.rounds[:1])
+        self.assertIn("round 2 was an issue comment", message)
 
     def test_recheck_refuses_new_commits_to_review(self):
         self.new_head("a = 4\n")
