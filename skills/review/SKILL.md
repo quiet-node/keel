@@ -1,14 +1,14 @@
 ---
 name: review
 description: Run one round of Keel review on a pull request and post it as one pull request review, with a comment on each problem's line.
-allowed-tools: Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(git diff --quiet *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
+allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out *), Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(git diff --quiet *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
 ---
 
 Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`. Work in these steps, in order.
 
 **Who decides.** `review.py` decides everything about the round: the owner check, the round number, the scope, the seats and their models, whether every claim has a verdict, and the result. The lead fetches, starts agents, and posts; each agent writes its own answer file. The lead never computes a result and never reads the diff, the pull request body, or an agent's answer.
 
-**Permissions.** The skill pre-approves only commands that read. Every other step asks under the session's own permission rules: each script run, each fetch, each write to `<tmp>`, the worktree, and each post.
+**Permissions.** The skill pre-approves only commands that read, and the cleanup step, which removes only what its round made. Every other step asks under the session's own permission rules: each script run, each fetch, each write to `<tmp>`, the worktree, and each post.
 
 `review.py` is `${CLAUDE_PLUGIN_ROOT}/skills/review/review.py`. Each run exits 0 when done, 1 when an agent answer is invalid, and 2 when the round stops: show its message to the owner and stop. Any other exit: show the error to the owner and stop.
 

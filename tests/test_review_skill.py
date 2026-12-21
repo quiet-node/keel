@@ -62,6 +62,9 @@ def command_blocks(text, script):
     return [block for block in re.findall(r"```[^\n]*\n(.*?)```", text, re.S) if script in block]
 
 
+CLEANUP_TOOL = 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out *)'
+
+
 class SkillTest(unittest.TestCase):
     def test_steps_present_in_order(self):
         fields, text = split(SKILL)
@@ -74,11 +77,12 @@ class SkillTest(unittest.TestCase):
                 self.assertGreater(position, last, f"{needle!r} missing or out of order")
                 last = position
 
-    def test_allowed_tools_only_read(self):
+    def test_allowed_tools_only_read_and_clean_up(self):
         fields, _ = split(SKILL)
         self.assertEqual(
             fields["allowed-tools"].split(", "),
             [
+                CLEANUP_TOOL,
                 "Bash(mktemp -d)",
                 "Bash(git status --porcelain)",
                 "Bash(git rev-parse *)",
@@ -89,6 +93,13 @@ class SkillTest(unittest.TestCase):
                 "Agent",
             ],
         )
+
+    def test_cleanup_runs_without_a_prompt(self):
+        text = body()
+        self.assertIn("The skill pre-approves only commands that read, and the cleanup step", text)
+        command = 'python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out <tmp>'
+        self.assertEqual(CLEANUP_TOOL, f"Bash({command.removesuffix('<tmp>')}*)")
+        self.assertGreaterEqual(text.count(f"`{command}`"), 2)
 
     def test_preflight_pins_the_files_that_steer_the_session(self):
         text = body()
