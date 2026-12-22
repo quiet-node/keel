@@ -80,8 +80,18 @@ class SkillTest(unittest.TestCase):
         _, body = split(SKILL)
         step5 = re.search(r"^5\. .*", body, re.S | re.M).group(0)
         self.assertIn("That approval covers the title shown: ask no second question", step5)
-        self.assertIn("asks for a different title, rewrite TITLE and show it again", step5)
+        self.assertIn("asks for a different title, rewrite TITLE", step5)
         self.assertNotIn("in the owner's words", step5)
+
+    def test_title_is_safe_in_the_shell_command(self):
+        _, body = split(SKILL)
+        step4 = re.search(r"^4\. .*?(?=^5\. )", body, re.S | re.M).group(0)
+        step5 = re.search(r"^5\. .*", body, re.S | re.M).group(0)
+        self.assertIn(
+            "TITLE is one line and holds only letters, digits, spaces, and the characters `. , : ( ) / _ -`", step4
+        )
+        self.assertIn('gh issue create --title "TITLE" --body-file BODY', step5)
+        self.assertIn("rewrite TITLE by the same rules of step 4 and show it again", step5)
 
     def test_readme_example_proposes_a_plain_title(self):
         readme = (SKILL.parents[2] / "README.md").read_text(encoding="utf-8")
