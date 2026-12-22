@@ -38,7 +38,7 @@ STEPS_IN_ORDER = (
     'review.py" link',
     "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
     "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
-    'review.py" set-thread --out <tmp> --thread <thread>',
+    'review.py" set-thread <repo> <n> --out <tmp> --thread <thread>',
     "review.py\" cleanup --out <tmp>",
     "`pre_existing`",
 )
@@ -100,10 +100,20 @@ class HeadlessRecipeTest(unittest.TestCase):
                 self.assertFalse(self.allowed(command))
 
     def test_the_two_thread_calls_of_a_round_run(self):
-        self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" set-thread --out /tmp/tmp.A '
-                                     "--thread thread-1.json"))
+        self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" set-thread <repo> <n> '
+                                     "--out /tmp/tmp.A --thread thread-1.json"))
         self.assertTrue(self.allowed("gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> "
                                      "-F query=@<PR worktree>/skills/review/threads.graphql"))
+
+    def test_the_script_runs_only_its_commands_and_changes_threads_of_one_pull_request(self):
+        script = 'python3 "<PR worktree>/skills/review/review.py" '
+        for name in ("plan", "verify-prompt", "finish", "link", "cleanup"):
+            with self.subTest(name):
+                self.assertTrue(self.allowed(f"{script}{name} --out /tmp/tmp.A"))
+        for arguments in ("set-thread --out /tmp/tmp.A --thread t.json", "set-thread o/other <n> --out /tmp/tmp.A",
+                          "set-thread <repo> 8 --out /tmp/tmp.A", "set-thread --out /tmp/tmp.A <repo> <n>"):
+            with self.subTest(arguments):
+                self.assertFalse(self.allowed(script + arguments))
 
     def test_every_other_graphql_call_is_refused(self):
         query = "gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@"
@@ -115,6 +125,11 @@ class HeadlessRecipeTest(unittest.TestCase):
 
 
 class SkillTest(unittest.TestCase):
+    def test_a_failure_after_the_review_is_posted_cleans_up_only_at_the_end(self):
+        _, text = split(SKILL)
+        self.assertIn("an exit 1 or 2 of a run before the review is posted, a failed post of the review, and the end of "
+                      "step 9. Once the review is posted, only the end of step 9 cleans up", text)
+
     def test_steps_present_in_order(self):
         fields, text = split(SKILL)
         self.assertEqual(fields["name"], "review")
