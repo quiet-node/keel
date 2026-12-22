@@ -1,10 +1,13 @@
-"""Tests for the project's check in skills/review/review.py: one run per reviewed commit, its log shared by every seat."""
+"""Tests for the project's check in skills/review/review.py: one run per round, its log shared by every seat."""
 
 import contextlib
+import errno
 import io
 import json
 import os
 import shlex
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -201,6 +204,33 @@ class RunCheck(CheckCase):
                 review.read_bounded(stream, kept, self.out)
                 self.assertEqual(bytes(kept["head"]), b"in . now")
 
+    def test_a_resolved_folder_at_the_end_of_a_read_is_taken_out_whole(self):
+        folders = ["/private/var/folders/zz/tmp.RoundC", "/var/folders/zz/tmp.RoundC"]
+        for path in (f"{folder}/head" for folder in folders):
+            for cut in range(len(path) + 1):
+                with self.subTest(path=path, cut=cut):
+                    stream, kept = mock.Mock(), {"head": bytearray(), "tail": bytearray(), "left_out": 0}
+                    stream.read1.side_effect = [f"in {path[:cut]}".encode(), f"{path[cut:]} now".encode(), b""]
+                    with mock.patch.object(review, "round_folders", return_value=folders):
+                        review.read_bounded(stream, kept, self.out)
+                    self.assertEqual(bytes(kept["head"]), b"in . now")
+
+    def test_a_process_that_left_the_group_and_holds_the_output_open_does_not_hold_the_round(self):
+        pid_file = self.out / "scratch" / "left.pid"
+        self.start(python("import subprocess, sys; child = subprocess.Popen(['sleep', '120'], start_new_session=True); "
+                          "open(sys.argv[1], 'w').write(str(child.pid))", str(pid_file)))
+        began = time.monotonic()
+        self.assertEqual(review.run_check(self.out), {"check": "passed"})
+        took = time.monotonic() - began
+        os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+        self.assertLess(took, 60)
+
+    def test_the_log_names_a_timeout_of_one_minute_in_the_singular(self):
+        plan = self.start("true", 1)
+        for minutes, words in ((1, "1 minute"), (2, "2 minutes")):
+            review.write_check(self.out, plan, "timed_out", minutes=minutes)
+            self.assertEqual(self.log().split("\n")[0], f"check: timed out after {words}")
+
     def test_a_command_that_cannot_start_is_recorded_without_a_local_path(self):
         self.start("keel-no-such-command --flag")
         self.assertEqual(review.run_check(self.out), {"check": "not_started"})
@@ -255,14 +285,56 @@ class Check(CheckCase):
         self.assertTrue(gone(pid))
         self.assertFalse(self.out.exists())
 
-    def test_a_check_whose_run_ended_with_no_result_is_reported_at_once_and_never_waited_for_again(self):
+    def test_a_check_whose_run_ended_with_no_result_stops_the_round_at_once_and_is_never_waited_for(self):
         self.start("true")
         (self.out / "check.started").touch()
         began = time.monotonic()
-        self.assertEqual(review.check(self.out), {"check": "no_result"})
+        self.assertIn("ended without a result", self.assertStops(2, review.check, self.out))
+        self.assertIn("ended without a result", self.assertStops(2, review.check, self.out))
         self.assertLess(time.monotonic() - began, 5)
-        self.assertEqual(self.log().split("\n")[0], "check: no result (its run ended without one)")
-        self.assertEqual(review.check(self.out), {"check": "no_result"})
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+
+    def test_a_check_that_kills_its_own_run_stops_the_round(self):
+        self.start(python("import os, signal; os.kill(os.getppid(), signal.SIGKILL)"))
+        self.assertIn("ended without a result", self.assertStops(2, review.check, self.out))
+
+    def test_the_head_checkout_is_back_at_the_planned_head_after_a_check_that_moved_it(self):
+        branch = ["git", "checkout", "-q", "-b", "left-by-the-check"]
+        for name, command in (("commit", ["git", "checkout", "-q", "--detach", self.base]), ("branch", branch)):
+            with self.subTest(name=name):
+                plan = self.start(python("import subprocess, sys; subprocess.run(sys.argv[1:], check=True)", *command))
+                self.assertEqual(review.check(self.out), {"check": "passed"})
+                head = self.out / "head"
+                self.assertEqual(review.git(head, "rev-parse", "HEAD").stdout.decode().strip(), plan["head"])
+                self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+                self.out.mkdir()
+
+    def test_a_tracked_file_the_check_changed_is_restored_and_its_new_files_stay(self):
+        code = ("import subprocess; name = subprocess.check_output(['git', 'ls-files'], text=True).split('\\n')[0]; "
+                "open(name, 'w').write('changed'); open('built', 'w').close()")
+        self.start(python(code))
+        self.assertEqual(review.check(self.out), {"check": "passed"})
+        self.assertEqual(review.git(self.out / "head", "status", "--porcelain").stdout.decode(), "?? built\n")
+
+    def test_a_check_that_points_the_head_checkout_at_another_repository_stops_the_round_and_changes_nothing_there(self):
+        before = review.git(self.repo.root, "rev-parse", "--symbolic-full-name", "HEAD").stdout
+        self.start(python("import sys; open('.git', 'w').write('gitdir: ' + sys.argv[1])", str(Path(self.repo.root) / ".git")))
+        self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+        self.assertEqual(review.git(self.repo.root, "rev-parse", "--symbolic-full-name", "HEAD").stdout, before)
+
+    def test_a_head_checkout_that_cannot_be_restored_stops_the_round(self):
+        self.start(python("import subprocess; from pathlib import Path; "
+                          "Path(subprocess.check_output(['git', 'rev-parse', '--git-path', 'index.lock'], text=True).strip()).touch()"))
+        self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+
+    def test_a_file_the_check_adds_or_resizes_is_never_read(self):
+        for name in ("big", "prompt-security.md"):
+            with self.subTest(name=name):
+                self.start(python("import sys; open(sys.argv[1], 'a').truncate(2 ** 40)", str(self.out / name)))
+                with mock.patch.object(review, "CHECK_POLL_SECONDS", 20):
+                    self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+                review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
 
     def test_a_result_the_check_wrote_itself_is_not_believed_while_it_runs(self):
         forged = json.dumps({"check": "passed"})
@@ -282,9 +354,14 @@ class Check(CheckCase):
                 self.out.mkdir()
 
     def test_a_named_pipe_the_check_leaves_in_the_round_folder_stops_the_round_and_never_hangs_it(self):
-        self.start(python("import os, sys; os.mkfifo(sys.argv[1])", str(self.out / "pipe")))
-        with mock.patch.object(review, "CHECK_POLL_SECONDS", 30):
-            self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+        code = "import os, sys; os.path.exists(sys.argv[1]) and os.unlink(sys.argv[1]); os.mkfifo(sys.argv[1])"
+        for name in ("pipe", "check.started"):  # the start marker is empty, so a pipe there has its size
+            with self.subTest(name=name):
+                self.start(python(code, str(self.out / name)))
+                with mock.patch.object(review, "CHECK_POLL_SECONDS", 30):
+                    self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+                review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
 
     def test_a_check_that_replaces_its_start_marker_is_still_waited_for_and_its_result_is_not_believed(self):
         code = ("import os, sys, time; os.chdir(sys.argv[1]); open('prompt-security.md', 'w').write('changed'); "
@@ -307,10 +384,10 @@ class Check(CheckCase):
         self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
         self.assertEqual(ran.read_text(encoding="utf-8"), "run\n")
 
-    def test_a_named_pipe_or_link_at_the_log_or_the_result_is_replaced_and_never_opened(self):
+    def test_a_pipe_a_link_or_a_folder_at_the_log_or_the_result_is_replaced_and_never_opened(self):
         outside = self.out.parent / "outside"
         for name in ("check.log", "check.json"):
-            for make in ("os.mkfifo(sys.argv[1])", "os.symlink(sys.argv[2], sys.argv[1])"):
+            for make in ("os.mkfifo(sys.argv[1])", "os.symlink(sys.argv[2], sys.argv[1])", "os.mkdir(sys.argv[1])"):
                 with self.subTest(name=name, make=make):
                     outside.write_text("kept", encoding="utf-8")
                     self.start(python(f"import os, sys; {make}", str(self.out / name), str(outside)))
@@ -321,16 +398,52 @@ class Check(CheckCase):
                     review.cleanup(self.out, self.repo.root)
                     self.out.mkdir()
 
-    def test_a_folder_at_the_log_or_the_result_stops_the_round(self):
-        for name in ("check.log", "check.json"):
+    def test_a_result_the_check_wrote_is_not_believed_when_the_run_cannot_write_its_log(self):
+        self.start(python("import sys; open(sys.argv[1], 'w').write(sys.argv[2])", str(self.out / "check.json"),
+                          json.dumps({"check": "passed"})))
+        with mock.patch.object(review, "put_file", side_effect=review.ReviewError(2, "disk full")):
+            self.assertStops(2, review.run_check, self.out)
+        (self.out / "check.started").touch()
+        self.assertIn("ended without a result", self.assertStops(2, review.check, self.out))
+
+    def test_a_check_that_puts_a_folder_at_the_plan_or_the_mark_stops_the_round_and_cleanup_removes_it(self):
+        for name in ("plan.json", "round.json"):
             with self.subTest(name=name):
-                self.start(python("import os, sys; os.mkdir(sys.argv[1])", str(self.out / name)))
-                self.assertIn("cannot write", self.assertStops(2, review.check, self.out))
-                review.cleanup(self.out, self.repo.root)
+                self.start(python("import os, sys; os.unlink(sys.argv[1]); os.mkdir(sys.argv[1])", str(self.out / name)))
+                self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+                self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
                 self.out.mkdir()
 
-    def test_an_unreadable_file_the_check_leaves_in_the_round_folder_stops_the_round(self):
-        self.start(python("import os, sys; open(sys.argv[1], 'w').close(); os.chmod(sys.argv[1], 0)", str(self.out / "shut")))
+    def test_a_check_that_shuts_the_round_folder_stops_the_round_and_cleanup_removes_it(self):
+        self.start(python("import os, sys; os.chmod(sys.argv[1], 0o555)", str(self.out)))
+        self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+
+    def test_a_check_that_deletes_the_round_folder_stops_the_round(self):
+        self.start(python("import shutil, sys; shutil.rmtree(sys.argv[1])", str(self.out)))
+        self.assertIn("round folder", self.assertStops(2, review.check, self.out))
+
+    def test_a_round_file_that_cannot_be_written_stops_the_round(self):
+        for name in ("mkstemp", "fdopen"):
+            with self.subTest(name=name), mock.patch.object(tempfile if name == "mkstemp" else os, name,
+                                                            side_effect=OSError(errno.ENOSPC, "No space left on device")):
+                self.assertIn("cannot write", self.assertStops(2, review.put_file, self.out, "check.log", "text"))
+
+    def test_the_run_outlives_the_process_group_of_the_call_that_started_it(self):
+        started, go = self.out / "scratch" / "started", self.out / "scratch" / "go"
+        self.start(python("import os, sys, time; open(sys.argv[1], 'w').close()\n"
+                          "while not os.path.exists(sys.argv[2]): time.sleep(0.1)", str(started), str(go)))
+        call = subprocess.Popen([sys.executable, review.__file__, "check", "--out", str(self.out)],
+                                stdout=subprocess.DEVNULL, start_new_session=True)
+        while not started.exists() and call.poll() is None:
+            time.sleep(0.1)
+        os.killpg(call.pid, signal.SIGKILL)
+        call.wait()
+        go.touch()
+        self.assertEqual(review.check(self.out), {"check": "passed"})
+
+    def test_a_file_of_the_round_the_check_made_unreadable_stops_the_round(self):
+        self.start(python("import os, sys; os.chmod(sys.argv[1], 0)", str(self.out / "prompt-security.md")))
         self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
 
     def test_cleanup_still_removes_the_round_after_a_check_that_broke_its_plan_and_its_mark(self):
