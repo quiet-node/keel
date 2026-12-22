@@ -713,7 +713,11 @@ def set_thread(repo, number, out, name):
                        for action in THREAD_ACTIONS for thread in threads]:
         raise ReviewError(2, f"{name}: not a request to resolve or reopen a thread of this round")
     thread = request["variables"]["threadId"]
-    node = json.loads(gh_graphql({"query": THREAD_PLACE, "variables": {"threadId": thread}}))["data"]["node"]
+    answer = gh_graphql({"query": THREAD_PLACE, "variables": {"threadId": thread}})
+    try:
+        node = json.loads(answer)["data"]["node"]
+    except (ValueError, LookupError, TypeError) as error:
+        raise ReviewError(2, f"{thread}: cannot read the answer of gh about its pull request") from error
     if node != {"pullRequest": {"number": number, "repository": {"nameWithOwner": repo}}}:
         raise ReviewError(2, f"{thread}: not a thread of {repo} {number}")
     gh_graphql(request)
