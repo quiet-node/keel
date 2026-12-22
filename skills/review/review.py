@@ -53,6 +53,7 @@ import ticket_sections  # noqa: E402
 
 REVIEWERS = ("correctness", "security", "tests")
 RULES_SEAT = "rules_weakening"
+# The model Keel asks for in each Agent call. Session settings can run another, so a comment never shows this one.
 MODELS = {"correctness": "sonnet", "security": "opus", "tests": "sonnet", RULES_SEAT: "sonnet", "verifier": "opus"}
 AUTO_ROUNDS = 5  # rounds that run on their own; a later round not clean stops for the owner
 MAX_DIFF_BYTES = 300_000
@@ -71,6 +72,11 @@ CLAIM = re.compile(
     r"- Claim: (?P<claim>[^\n]+)\n- Why: (?P<why>[^\n]+)\n- Fix: (?P<fix>[^\n]+)\n- Reproduce: (?P<reproduce>[^\n]+)"
 )
 RANGE = re.compile(r"(.+):(\d+)-(\d+)")
+MODEL_LINE = re.compile(r"Model:([^\n]*)(?:\n|\Z)")  # the first line of a reviewer's answer
+MODEL_FAMILIES = ("Fable", "Haiku", "Opus", "Sonnet")  # a fixed list, so no other word can pass as a model
+MODEL_NAME = re.compile(  # a display name, such as Opus 5.6, or a model id, such as claude-opus-5-6, and nothing else
+    rf"(?:Claude )?(?:{'|'.join(MODEL_FAMILIES)}) [0-9]{{1,2}}(?:\.[0-9]{{1,2}})?"
+    rf"|claude-(?:{'|'.join(MODEL_FAMILIES).lower()})(?:-[0-9]{{1,2}}){{1,2}}(?:-[0-9]{{8}})?")
 CLAIM_ID = re.compile(r"R\d+-C\d+")
 TAG = rf"<!-- keel-defect id=({CLAIM_ID.pattern}) -->"
 TAG_AT_END = re.compile(TAG + r"\Z")
@@ -96,11 +102,11 @@ FOUND_HEADER = [FOUND_HEADERS[0], "|---|---|---|---|---|"]
 NOTE_HEADER = ["| Severity | Kind | Where | Issue |", "|---|---|---|---|"]
 FULL_TEXT = re.compile(  # a problem with no line comment, folded or, before the fold, as one run of text
     r"(.*?) (?:<details><summary>Details</summary>)?\*\*Why:\*\* .*? \*\*Fix:\*\* .*? \*\*Proof:\*\* (.*?)(?:</details>)?")
-LINE_COMMENT = re.compile(  # a line comment posted before Keel named the severity or the kind has none
+LINE_COMMENT = re.compile(  # one posted before Keel named the severity or the kind has none; one with no reported model names none
     rf"\*\*issue \(blocking(?:, {BLOCKING})?\): "
     r"[^\n]*\*\*\n\n[^\n]*\n\n\*\*Fix:\*\* [^\n]*\n\n"
     rf"(?:\*\*Kind:\*\* (?:{KINDS})\n\n)?"
-    r"<details><summary>Details</summary>\n\n\*\*Found by:\*\* [^\n]* reviewer \([^\n]*\)\n\n\*\*Proven by:\*\* [^\n]*\n\n"
+    r"<details><summary>Details</summary>\n\n\*\*Found by:\*\* [^\n]* reviewer(?: \([^\n]*\))?\n\n\*\*Proven by:\*\* [^\n]*\n\n"
     rf"((?s:.*))\n</details>\n\n{TAG}"
 )
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -632,20 +638,30 @@ def cleanup(out, repo_dir):
     return {"worktree": worktree, "folder": "removed"}
 
 
+def model_name(value):
+    """Return value when it is a plain model name, else None: an agent that read hostile text wrote it."""
+    return value if isinstance(value, str) and MODEL_NAME.fullmatch(value) else None
+
+
 def parse_answer(seat, text):
     """Return the claims of one reviewer's answer; raise ReviewError(1) naming the seat when malformed.
 
-    A valid answer is exactly "No claims." or one or more claim blocks. The
+    A valid answer is a line with the model the reviewer runs on, then exactly
+    "No claims." or one or more claim blocks. An answer with no model line, or
+    with no plain model name on it, is valid too: its claims have no model. The
     seat comes from the answer's file, never from its Seat line.
     """
     text = text.strip()
+    line = MODEL_LINE.match(text)
+    model = model_name(line[1].strip(" ")) if line else None
+    text = text[line.end():].strip() if line else text
     if text == "No claims.":
         return []
     blocks = re.split(r"\n\s*(?=### C)", text)
     found = [CLAIM.fullmatch(block.strip()) for block in blocks]
     if not text or not all(found):
         raise ReviewError(1, f"answer-{seat}.md: malformed answer: run the {seat} seat again")
-    return [{"seat": seat, **{key: claim[key] for key in ("where", "subject", "claim", "why", "fix", "reproduce")}}
+    return [{"seat": seat, "model": model, **{key: claim[key] for key in ("where", "subject", "claim", "why", "fix", "reproduce")}}
             for claim in found]
 
 
@@ -755,13 +771,14 @@ def finish(out):
     expected = {claim["id"]: {key: unrooted(value, out) if key in CLAIM_TEXT and isinstance(value, str) else value
                               for key, value in claim.items()} for claim in claims["claims"] + plan["prior_defects"]}
     prior_ids = {prior["id"] for prior in plan["prior_defects"]}
-    items = check_verdicts(read_json(Path(out) / "verdicts.json", 1), expected, prior_ids)
+    verdicts = read_json(Path(out) / "verdicts.json", 1)
+    items = check_verdicts(verdicts, expected, prior_ids)
     proven = [{**item, "proof": scrubbed(item["proof"], out), "owned": item["owned"] or item["id"] in prior_ids}
               for item in items if item["verdict"] == "proven"]
     held = {item["id"]: unrooted(item["reason"], out) for item in items if item["verdict"] == "cannot_run"}
     blocking = [item for item in proven if item["owned"] and (item["id"] in prior_ids or blocks(item))]
     result = "clean" if not blocking and not held else "stopped" if plan["round"] >= AUTO_ROUNDS else "not_clean"
-    review, replies = render(plan, result, proven, expected, threads, held)
+    review, replies = render(plan, result, proven, expected, threads, held, verdicts.get("model"))
     for text in [review["body"], *(item["body"] for item in review["comments"]), *(reply for reply, _, _ in replies)]:
         if len(text) > MAX_COMMENT_CHARS:
             kind = "review body" if text is review["body"] else "line comment or reply"
@@ -978,19 +995,25 @@ def place(item, claim, anchors):
     return None
 
 
-def line_comment(item, claim, spot, seats):
+def with_model(agent, value):
+    """Return agent with the model it reported in parentheses, or alone when value is no plain model name."""
+    name = model_name(value)
+    return f"{agent} ({inline(name)})" if name else agent
+
+
+def line_comment(item, claim, spot, checker_model):
     """Return the line comment of one new problem on spot, its first and last line.
 
     It holds the severity, the subject, why it matters, the fix, the kind of the reviewer that raised it, who found
-    and who proved it with the models of the plan's seats, the proof, and the hidden tag, in the order ticket #43 lists them.
+    and who proved it with the model each one reported, the proof, and the hidden tag, in the order ticket #43 lists them.
     Ticket #83 added the severity.
     """
-    models = {entry["seat"]: entry["model"].capitalize() for entry in seats}
     seat, (first, last) = claim["seat"], spot
     body = (f"**issue (blocking, {item['severity']}): {inline(claim['subject'])}**\n\n{inline(sentence(claim['why']))}\n\n"
             f"**Fix:** {inline(sentence(claim['fix']))}\n\n**Kind:** {KIND[seat]}\n\n"
-            f"<details><summary>Details</summary>\n\n**Found by:** {seat.replace('_', '-')} reviewer ({models[seat]})\n\n"
-            f"**Proven by:** checker ({models['verifier']}), {HOW[item['proof']['kind']]}\n\n"
+            f"<details><summary>Details</summary>\n\n**Found by:** "
+            f"{with_model(seat.replace('_', '-') + ' reviewer', claim.get('model'))}\n\n"
+            f"**Proven by:** {with_model('checker', checker_model)}, {HOW[item['proof']['kind']]}\n\n"
             f"{proof_block(item['proof'])}\n</details>\n\n"
             f"<!-- keel-defect id={item['id']} -->")
     comment = {"path": item["file"], "line": last, "side": "RIGHT", "body": body}
@@ -1035,7 +1058,7 @@ def status_text(prior, reason):
     return f"{text} ({cell(f'needs a hand check: {inline(reason)}')})" if reason else text
 
 
-def render(plan, result, proven, expected, threads, held):
+def render(plan, result, proven, expected, threads, held, checker_model):
     """Return review.json and the (reply, thread, action) of each prior problem whose thread is still there.
 
     A prior problem is still open when the verifier proved it again, or when held maps its id to why its proof
@@ -1045,6 +1068,7 @@ def render(plan, result, proven, expected, threads, held):
     tag, or line comment, so it opens no thread and no later round reads it; that table is the first of note_sections()
     that leaves the body short enough to post with the links that link() adds. A defect that predates the pull request is
     not posted. expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
+    checker_model is the model the verifier reported.
     """
     open_now = {item["id"]: item for item in proven}
     prior_ids = {prior["id"] for prior in plan["prior_defects"]}
@@ -1066,7 +1090,7 @@ def render(plan, result, proven, expected, threads, held):
         claim = expected[item["id"]]
         spot = place(item, claim, plan["anchors"])
         if spot:
-            comments.append(line_comment(item, claim, spot, plan["seats"]))
+            comments.append(line_comment(item, claim, spot, checker_model))
         found.append(f"| {number} | {issue_cells(item, claim, not spot)} <!-- keel-defect id={item['id']} --> |")
     status = [f"| {prior['number']} | {status_text(prior, held.get(prior['id']))} | "
               f"{STILL_OPEN if prior['id'] in open_now or prior['id'] in held else FIXED} |"

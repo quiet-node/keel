@@ -180,6 +180,15 @@ class PromptTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIn(line, text)
 
+    def test_each_answer_names_the_model_its_agent_runs_on(self):
+        for name, place in (("shared-rules", "```\nModel: <the model you run on>\n\n### C<number>"),
+                            ("verifier", '{\n  "model": "<the model you run on>",\n  "claims": [')):
+            with self.subTest(prompt=name):
+                text = read(name)
+                self.assertIn(place, text)
+                self.assertIn("as Claude Code states it to you in your system prompt", text)
+                self.assertIn("never guess", text)
+
     def test_no_old_protocol_or_project_value(self):
         for name in SEATS + ("shared-rules", "verifier"):
             with self.subTest(prompt=name):
