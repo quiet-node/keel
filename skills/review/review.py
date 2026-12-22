@@ -110,6 +110,7 @@ SANDBOX_PROFILE = """\
 (version 1)
 (deny default)
 (allow process-exec* process-fork)
+(deny process-exec* (literal "/bin/launchctl"))
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow file-read*)
