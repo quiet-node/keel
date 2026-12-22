@@ -119,8 +119,10 @@ SANDBOX_PROFILE = """\
 (allow file-read* (subpath (param "GIT_DIR")))
 (allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.bsd.dirhelper"))"""
-UNITTEST = (  # python3 -m unittest under -I, which drops the current folder: the folders go last, behind the standard library
-    "import sys, unittest; sys.path += sys.argv[1:3]; unittest.main(module=None, argv=['python3 -m unittest', *sys.argv[3:]])")
+# python3 -m unittest under -I, which drops the current folder: the folders go last, behind the standard library.
+# The -- keeps a name such as discover from being read as a command of unittest.
+UNITTEST = (
+    "import sys, unittest; sys.path += sys.argv[1:3]; unittest.main(module=None, argv=['python3 -m unittest', '--', *sys.argv[3:]])")
 
 
 class ReviewError(Exception):
@@ -521,9 +523,9 @@ def git_folder(head):
     return: outside the temp folders, only git writes that.
     """
     link = os.path.join(head, ".git")
-    entry = os.path.realpath(read_text(link, 2).removeprefix("gitdir: ").strip())
+    entry = os.path.realpath(os.path.join(head, read_text(link, 2).removeprefix("gitdir: ").strip()))
     if (os.path.basename(os.path.dirname(entry)) != "worktrees"
-            or os.path.realpath(read_text(os.path.join(entry, "gitdir"), 2).strip()) != link):
+            or os.path.realpath(os.path.join(entry, read_text(os.path.join(entry, "gitdir"), 2).strip())) != link):
         raise ReviewError(2, f"refusing to run tests in {escaped(head)}: no repository lists this head as its worktree")
     return os.path.dirname(os.path.dirname(entry))
 
@@ -534,7 +536,8 @@ def run_tests(out, scratch, names):
     The tests run inside SANDBOX_PROFILE with a new environment, and import
     modules of the checkout and of scratch, a folder inside the round's scratch
     root. Raise ReviewError(2), with no test run, when the sandbox or a folder
-    is not what it must be.
+    is not what it must be, and ReviewError(1) when unittest ends in another
+    way: a test can choose that exit code, so it never means that none ran.
     """
     if sys.platform != "darwin":
         raise ReviewError(2, "refusing to run tests: their sandbox exists only on macOS")
@@ -554,11 +557,14 @@ def run_tests(out, scratch, names):
     # git's own folder goes first: /usr/bin/git is a launcher that cannot write its cache in the sandbox, so each call is slow
     path = git(head, "--exec-path").stdout.decode().strip() + os.pathsep + os.environ.get("PATH", os.defpath)
     env = {"PATH": path, "HOME": scratch, "TMPDIR": scratch, "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run([SANDBOX_EXEC, "-p", SANDBOX_PROFILE, *parameters,
-                           sys.executable, "-I", "-c", UNITTEST, head, scratch, *names],
-                          cwd=head, env=env, stdin=subprocess.DEVNULL, check=False)
+    python = [SANDBOX_EXEC, "-p", SANDBOX_PROFILE, *parameters, sys.executable, "-I", "-c"]
+    trial = subprocess.run([*python, ""], cwd=head, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    if trial.returncode:
+        reason = escaped(trial.stderr.decode(errors="replace").strip())
+        raise ReviewError(2, f"refusing to run tests: Python does not start in the sandbox (exit {trial.returncode}): {reason}")
+    done = subprocess.run([*python, UNITTEST, head, scratch, *names], cwd=head, env=env, stdin=subprocess.DEVNULL, check=False)
     if done.returncode not in (0, 1):
-        raise ReviewError(2, f"the sandbox did not start or unittest ran no test (exit {done.returncode})")
+        raise ReviewError(1, f"unittest found no test, or a test ended the run early (exit {done.returncode})")
     return done.returncode
 
 
