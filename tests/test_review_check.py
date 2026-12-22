@@ -271,6 +271,11 @@ class Check(CheckCase):
                 review.cleanup(self.out, self.repo.root)
                 self.out.mkdir()
 
+    def test_a_named_pipe_the_check_leaves_in_the_round_folder_stops_the_round_and_never_hangs_it(self):
+        self.start(python("import os, sys; os.mkfifo(sys.argv[1])", str(self.out / "pipe")))
+        with mock.patch.object(review, "CHECK_POLL_SECONDS", 30):
+            self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+
     def test_the_log_of_a_started_check_holds_neither_form_of_the_round_folder(self):
         self.start(python("import os, sys; print(sys.argv[1], os.path.realpath(sys.argv[1]))", str(self.out / "scratch")))
         self.assertEqual(review.check(self.out), {"check": "passed"})
