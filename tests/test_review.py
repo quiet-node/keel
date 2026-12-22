@@ -1730,10 +1730,14 @@ class RunTestsCase(ReviewCase):
 class RunTests(RunTestsCase):
     """run-tests runs unittest on the round's head checkout inside a sandbox, or runs nothing."""
 
-    def call(self, *names, scratch=None, exits=0, platform="darwin", sandbox=sys.executable):
-        """Run run_tests with the sandbox stubbed to exit with exits; return its result, and keep the stub in self.run_stub."""
+    def call(self, *names, scratch=None, start=0, exits=0, platform="darwin", sandbox=sys.executable):
+        """Run run_tests with the sandbox stubbed to exit with start on its trial and with exits on the tests.
+
+        Return the result, and keep the stub in self.run_stub.
+        """
+        ends = [subprocess.CompletedProcess([], code, stderr=b"no\n") for code in (start, exits)]
         with mock.patch.object(sys, "platform", platform), mock.patch.object(review, "SANDBOX_EXEC", sandbox), \
-                mock.patch.object(review.subprocess, "run", return_value=subprocess.CompletedProcess([], exits)) as self.run_stub, \
+                mock.patch.object(review.subprocess, "run", side_effect=ends) as self.run_stub, \
                 mock.patch.object(review, "git", return_value=subprocess.CompletedProcess([], 0, b"/git-core\n")), \
                 mock.patch.object(review, "user_temp_folder", return_value=None):
             return review.run_tests(self.out, scratch or self.scratch, list(names))
@@ -1762,7 +1766,7 @@ class RunTests(RunTestsCase):
     def test_the_command_is_fixed_and_the_environment_is_an_allow_list(self):
         with mock.patch.dict(os.environ, {"GH_TOKEN": "x", "SSH_AUTH_SOCK": "x", "PYTHONPATH": "x", "PATH": "/bin"}):
             self.assertEqual(self.call("tests.test_head", "test_scratch.Probe.test_it"), 0)
-        self.run_stub.assert_called_once_with(
+        self.run_stub.assert_called_with(
             [sys.executable, "-p", review.SANDBOX_PROFILE,
              "-D", f"HOME={os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)}",
              "-D", f"GIT_DIR={os.path.realpath(self.repo.root)}/.git", "-D", f"SCRATCH={self.scratch}",
@@ -1784,11 +1788,26 @@ class RunTests(RunTestsCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("Ran 2 tests", done.stderr)
 
-    def test_a_failed_test_exits_1_and_any_other_exit_is_a_refusal(self):
+    def test_a_name_never_starts_discovery(self):
+        self.call("discover", "tests.test_head")
+        (argv,), options = self.run_stub.call_args
+        done = subprocess.run(argv[argv.index("SCRATCH=" + str(self.scratch)) + 1:], **options, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("No module named 'discover'", done.stderr)
+
+    def test_a_run_that_fails_or_ends_early_exits_1(self):
+        """Only a refusal before the tests exits 2, so the code of a pull request never claims that no test ran."""
         self.assertEqual(self.call(exits=1), 1)
         for code in (2, 5, 65, 71, -9):
             with self.subTest(code):
-                self.assertIn(f"exit {code}", self.assertStops(2, self.call, exits=code))
+                self.assertIn(f"exit {code}", self.assertStops(1, self.call, exits=code))
+
+    def test_a_sandbox_that_does_not_start_is_refused_with_no_test_run(self):
+        for code in (1, 65, 71, -9):
+            with self.subTest(code):
+                self.assertIn(f"exit {code}): no", self.assertStops(2, self.call, start=code))
+                self.run_stub.assert_called_once()
+                self.assertNotIn(review.UNITTEST, self.run_stub.call_args.args[0])
 
     def test_a_platform_without_the_sandbox_is_refused(self):
         self.assertRefused("macOS", platform="linux")
@@ -1820,6 +1839,14 @@ class RunTests(RunTestsCase):
         self.scratch.parent.rename(outside)
         self.scratch.parent.symlink_to(outside, target_is_directory=True)
         self.assertRefused("scratch")
+
+    def test_a_worktree_with_relative_paths_is_accepted(self):
+        """git writes them when worktree.useRelativePaths is true."""
+        head = self.out / "head"
+        admin = Path((head / ".git").read_text().removeprefix("gitdir: ").strip())
+        (head / ".git").write_text(f"gitdir: {os.path.relpath(admin, head)}\n", encoding="utf-8")
+        (admin / "gitdir").write_text(f"{os.path.relpath(head / '.git', admin)}\n", encoding="utf-8")
+        self.assertEqual(self.call(), 0)
 
     def test_a_head_that_is_no_worktree_of_a_repository_is_refused(self):
         head, moved = self.out / "head", self.temp / "moved"
@@ -1899,6 +1926,10 @@ class RunTestsLive(RunTestsCase):
 
     def test_a_failing_test_exits_1(self):
         (self.scratch / "test_probe.py").write_text(self.case("self.fail('no')"), encoding="utf-8")
+        self.assertEqual(self.command("test_probe").returncode, 1)
+
+    def test_a_test_that_ends_the_run_early_exits_1(self):
+        (self.scratch / "test_probe.py").write_text(self.case("import os", "os._exit(2)"), encoding="utf-8")
         self.assertEqual(self.command("test_probe").returncode, 1)
 
     def test_a_profile_that_does_not_load_runs_nothing(self):
