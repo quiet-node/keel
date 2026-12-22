@@ -945,7 +945,7 @@ class Finish(unittest.TestCase):
                 self.assertEqual((shown["result"], len(posted_review["comments"])), ("not_clean", 2))
                 self.assertLessEqual(len(body) + links, review.MAX_COMMENT_CHARS)
                 left = re.search(r"^Left out, to keep the review short enough to post: (\d+) more\.$", body, re.M)
-                if room <= 150:  # too little for the heading and one row
+                if room <= 150:  # too little for the heading, one row, and the count
                     self.assertEqual(body, shortest)
                 else:
                     self.assertEqual(body.count("| N1 |") + (int(left[1]) if left else 0), 20)

@@ -20,7 +20,7 @@ Example: for ticket #12 on `acme/notes`, the branch is `feat/12-export-csv`, the
 
 ### `/keel:review`
 
-Runs one round of review on a pull request and posts it as one GitHub pull request review, with a comment on the line of each blocking problem it proves. Independent reviewers read the change, a verifier proves or refutes every claim by running it or quoting the line it is about, and a script computes the result. A round never changes the branch. The rules are in "Review rules" below.
+Runs one round of review on a pull request and posts it as one GitHub pull request review, with a comment on the line of each new blocking problem whose line is in the diff. Independent reviewers read the change, a verifier proves or refutes every claim by running it or quoting the line it is about, and a script computes the result. A round never changes the branch. The rules are in "Review rules" below.
 
 Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change. If the review says `❌ failed` and has one comment on `src/export.rs` line 31, you commit a failing test, then the fix, and run `/keel:review 31` again for round 2.
 
@@ -295,7 +295,7 @@ A new push after a clean round starts a new series at round 1.
 
 **Pre-existing defects.** A proven defect whose reproduction also fails on the base, in code the pull request does not touch and does not make newly reachable, is not posted and does not block a clean result. `finish` prints it for the owner, who can open a ticket for it. A problem an earlier round posted is never one of these: proven again, it blocks.
 
-**The round review.** Each round is one GitHub pull request review on the head commit, of type "Comment" (GitHub refuses an approval from the pull request's author). Each new blocking problem is a comment on its lines of the file, on the head side of the diff. A reviewer names a line the pull request changes, one line, `path:N`, or a range, `path:N-M`. GitHub accepts a line comment on any line of the diff, an added line or an unchanged line shown around a change; a range that one part of the diff shows whole gets one comment on the range, and otherwise the comment goes on line `N` alone. The comment follows Conventional Comments:
+**The round review.** Each round is one GitHub pull request review on the head commit, of type "Comment" (GitHub refuses an approval from the pull request's author). Each new blocking problem whose line is in the diff is a comment on its lines of the file, on the head side. A reviewer names a line the pull request changes, one line, `path:N`, or a range, `path:N-M`. GitHub accepts a line comment on any line of the diff, an added line or an unchanged line shown around a change; a range that one part of the diff shows whole gets one comment on the range, and otherwise the comment goes on line `N` alone. The comment follows Conventional Comments:
 
 ````
 **issue (blocking, B1): A tag with a comma splits in two**

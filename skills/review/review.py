@@ -12,8 +12,8 @@ The review skill runs five commands, in order:
   review.json, the round as one pull request review, and replies.json, a
   reply and a thread action for each problem of the round before that has a
   thread; print the result and each defect that predates the pull request.
-- link: once the review is posted, write review-body.json, its body with each
-  blocking problem's place linked to its line comment.
+- link: once the review is posted, write review-body.json, its body with the
+  place of each problem that has a line comment linked to it.
 - cleanup: on every outcome, remove the round's head worktree with git and
   then the round folder that plan marked, scratch root included, and nothing
   else.
@@ -681,7 +681,7 @@ def comment_url(plan, comment_id):
 
 
 def link(out, comments_file):
-    """Write review-body.json, the body of review.json with each blocking problem's Where linked to its line comment.
+    """Write review-body.json, the body of review.json with the Where of each problem that has a line comment linked to it.
 
     comments_file holds the posted review's comments, as gh api --paginate --slurp lists them. A comment counts by
     the tag Keel ends it with, and its link is built from the plan and the comment's id, never read from GitHub.
@@ -856,7 +856,7 @@ def issue_cells(item, claim, details):
 
 
 def note_sections(notes, expected):
-    """Yield the Non-blocking section for notes, the longest first, down to the empty text.
+    """Yield the Non-blocking section for notes, the most complete first, down to the empty text.
 
     First every row has its details, then none has, then rows go from the end, with a line that counts them.
     """
@@ -884,7 +884,7 @@ def render(plan, result, proven, expected, threads, held):
     cannot run; otherwise it is fixed. The summary lists each with its status. A new owned problem that blocks is a
     numbered row of the summary, numbers going on from plan's next_number, and a line comment too when its line is in a
     hunk of the pull request's diff. One that does not block is a row of the Non-blocking table only, with no number,
-    tag, or line comment, so it opens no thread and no later round reads it; that table is the longest of note_sections()
+    tag, or line comment, so it opens no thread and no later round reads it; that table is the first of note_sections()
     that leaves the body short enough to post with the links that link() adds. A defect that predates the pull request is
     not posted. expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
     """
@@ -1055,7 +1055,7 @@ def main(argv=None):
                       help="run only the verifier over the problems still open, when the scope diff is empty")
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
-                       ("link", "link each blocking problem of the posted review to its line comment"),
+                       ("link", "link each problem of the posted review that has a line comment to it"),
                        ("cleanup", "remove the round's worktree and folder, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
     commands.choices["link"].add_argument("--comments", required=True,

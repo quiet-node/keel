@@ -1,6 +1,6 @@
 ---
 name: review
-description: Run one round of Keel review on a pull request and post it as one pull request review, with a comment on each blocking problem's line.
+description: Run one round of Keel review on a pull request and post it as one pull request review, with a comment on the line of each new blocking problem whose line is in the diff.
 allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out *), Bash(mktemp -d), Bash(git status --porcelain), Bash(git rev-parse *), Bash(git diff --quiet *), Bash(gh repo view --json nameWithOwner,defaultBranchRef), Bash(gh api user --jq .login), Read, Agent
 ---
 
@@ -57,7 +57,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`, or as
 
 9. **Post.** Every post sends a file `finish` wrote, with `--input`; never pass a body as inline text or build JSON in the shell.
    - Post the review: `gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id`, and note the id it prints as `<review>`. If it fails, post nothing more, and tell the owner.
-   - Link each blocking problem of the summary to its line comment. Run these two, in order:
+   - Link each new blocking problem of the summary that has a line comment to it. Run these two, in order:
 
      ```
      gh api --paginate --slurp repos/<repo>/pulls/<n>/reviews/<review>/comments > <tmp>/review-comments.json
