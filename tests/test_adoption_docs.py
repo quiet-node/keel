@@ -176,7 +176,12 @@ class AdoptionDocsTest(unittest.TestCase):
             "Security",
             "Tests",
             "Rules-weakening",
-            "The verifier and Security run on Opus. The other reviewers run on Sonnet.",
+            "Keel asks for Opus for the verifier and Security, and for Sonnet for the other reviewers.",
+            "Session settings can change which model runs",
+            "a line comment shows the model that each agent reported",
+            "A non-blocking one that the pull request causes is listed in the summary only",
+            "A defect that predates the pull request, blocking or not, is not posted: "
+            "it is shown only in the session that ran the round.",
             "Only a provably wrong finding counts",
             "Rounds 1 and 2 review the whole pull request.",
             "Rounds 3, 4, and 5 review only the fixes since the previous round.",
