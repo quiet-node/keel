@@ -426,6 +426,18 @@ def check_of(config):
     return {"command": command, "timeout_minutes": table.get("timeout_minutes", CHECK_TIMEOUT_MINUTES)}
 
 
+def default_check(repo_dir):
+    """Return check_of the keel.toml on origin's default branch, as last fetched in repo_dir.
+
+    origin itself names the branch, and no file of the round folder is read. Raise ReviewError(2) when it names none.
+    """
+    named = re.match(rb"ref: refs/heads/(.+)\tHEAD\n", git(repo_dir, "ls-remote", "--symref", "origin", "HEAD").stdout)
+    if not named:
+        raise ReviewError(2, "origin names no default branch, so no check can be read from it")
+    source = f"refs/remotes/origin/{os.fsdecode(named[1])}:.claude/keel.toml"
+    return check_of(keel_config.loads(git(repo_dir, "show", source).stdout, source))
+
+
 def check_rules(plan, out):
     """Return the prompt section that points a seat at the check's log, or no text when the plan has no check."""
     if not plan["check"]:
@@ -591,6 +603,19 @@ def round_files(folder, before=None):
     return held
 
 
+def own_worktree(repo_dir, head):
+    """Tell whether the .git file of the head checkout names the entry that the repository at repo_dir keeps for it.
+
+    An agent can write that file. One that names another repository would make git run the commands of its config, and
+    one that names another worktree would move that worktree.
+    """
+    entry = os.path.realpath(os.fsdecode(git(head, "rev-parse", "--absolute-git-dir").stdout).rstrip("\n"))
+    common = git(repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout
+    if os.path.dirname(entry) != os.path.join(os.path.realpath(os.fsdecode(common).rstrip("\n")), "worktrees"):
+        return False
+    return os.path.realpath(read_text(Path(entry, "gitdir"), 2).rstrip("\n")) == os.path.realpath(Path(head, ".git"))
+
+
 def restore_head(folder, head):
     """Put the head checkout back at the commit head, detached, with its tracked files as committed; tell whether it did.
 
@@ -603,8 +628,8 @@ def restore_head(folder, head):
     return all(git(os.path.join(folder, "head"), *safe, *step, check=False).returncode == 0 for step in steps)
 
 
-def run_check(out):
-    """Run the planned check in the head checkout, write check.log and check.json, and return {"check": state}.
+def run_check(out, check):
+    """Run check, which default_check gave, in the head checkout, write check.log and check.json, and return {"check": state}.
 
     The check runs with no shell and no input, as the leader of a process group of its own. That group is killed when
     the check passes its timeout, or when cleanup asks by writing check.stop, and once the check ends too, so no
@@ -616,8 +641,7 @@ def run_check(out):
     review; a run that cannot do that ends as "tampered" too. A result the check wrote is removed first, so the result is
     the run's own even when the run then fails.
     """
-    plan = read_json(Path(out) / "plan.json", 2)
-    check, folder = plan["check"], os.path.realpath(out)
+    plan, folder = {**read_json(Path(out) / "plan.json", 2), "check": check}, os.path.realpath(out)
     before, mode = round_files(folder), os.stat(folder).st_mode
     deadline = time.monotonic() + check["timeout_minutes"] * 60
     try:
@@ -674,8 +698,8 @@ def check_runs(folder):
     return False
 
 
-def start_check(folder):
-    """Start the check's run as a process of its own that holds a lock on the round folder for as long as it lives.
+def start_check(folder, check):
+    """Start the run of check as a process of its own that holds a lock on the round folder for as long as it lives.
 
     The lock is on the folder and not on a file in it, so a check that replaces or deletes a file cannot release it. It
     is taken before check.started is made, and the run inherits it. When another call holds it, or made the file first,
@@ -685,7 +709,8 @@ def start_check(folder):
     try:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
         (folder / "check.started").touch(exist_ok=False)
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run-check", "--out", str(folder)],
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run-check", "--out", str(folder),
+                          "--check", json.dumps(check)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True, pass_fds=[held])
     except (BlockingIOError, FileExistsError):
@@ -694,29 +719,36 @@ def start_check(folder):
         os.close(held)
 
 
-def check(out):
-    """Start the planned check once, wait up to CHECK_POLL_SECONDS for its run to end, and return {"check": state}.
+def check(out, repo_dir):
+    """Start the project's check once, wait up to CHECK_POLL_SECONDS for its run to end, and return {"check": state}.
 
     The state is "none" when the plan has no check, "running" when the wait ended first, so the lead calls again, and
     otherwise how the check ended. The run is a process of its own, so it outlives this call and the time limit of the
     shell call that made it. Before the first start, the head checkout must be a real folder at the planned head;
-    otherwise this raises ReviewError(2) and nothing runs. A result is read only once the run has ended, so one the
+    otherwise this raises ReviewError(2) and nothing runs. The command and its timeout come from the default branch of
+    the repository at repo_dir, never from the round folder, where an agent can write: a plan that holds another check
+    raises too, and so does a head checkout whose .git file names anything but its own worktree. A result is read only once the run has ended, so one the
     check wrote itself is replaced by the run's own. Raise ReviewError(2) when the check changed the files of the round,
     when its run was told to stop, which only the check itself or a cleanup does, or when its run ended with no result,
     since nothing then compared those files. This is no sandbox: the check runs as the same user, so one that kills its
     own run, or leaves a process outside its group, can still write these files.
     """
     plan = read_json(Path(out) / "plan.json", 2)
-    if not plan.get("check"):
-        return {"check": "none"}
     folder = Path(os.path.abspath(out))
     result, head = folder / "check.json", folder / "head"
     if not any(os.path.lexists(folder / name) for name in ("check.started", "check.json")):
+        current = default_check(repo_dir)
+        if plan.get("check") != current:
+            raise ReviewError(2, "the plan's check is not the one keel.toml names on the default branch: the round stops")
+        if not current:
+            return {"check": "none"}
         if head.is_symlink() or not head.is_dir():
             raise ReviewError(2, "the head checkout is missing: add it before the check runs")
+        if not own_worktree(repo_dir, head):
+            raise ReviewError(2, "the head checkout is not this repository's own worktree: the round stops")
         if git(head, "rev-parse", "HEAD").stdout.decode().strip() != plan["head"]:
             raise ReviewError(2, "the head checkout is not at the planned head, so its check would judge another commit")
-        start_check(folder)
+        start_check(folder, current)
     waited = time.monotonic() + CHECK_POLL_SECONDS
     while check_runs(folder):
         if time.monotonic() >= waited:
@@ -1358,6 +1390,7 @@ def main(argv=None):
                        ("set-thread", "resolve or reopen the thread of one problem of the round before"),
                        ("cleanup", "remove the round's worktree and folder, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
+    commands.choices["run-check"].add_argument("--check", required=True, help="the check to run, as JSON")
     commands.choices["link"].add_argument("--comments", required=True,
                                           help="gh api --paginate --slurp output of the posted review's comments")
     commands.choices["set-thread"].add_argument("repo", help="owner/name of the repository")
@@ -1374,9 +1407,9 @@ def main(argv=None):
                                  args.recheck)
             shown = {key: planned[key] for key in ("done", "round", "recheck", "scope", "head", "seats") if key in planned}
         elif args.command == "check":
-            shown = check(args.out)
+            shown = check(args.out, Path.cwd())
         elif args.command == "run-check":
-            shown = run_check(args.out)
+            shown = run_check(args.out, json.loads(args.check))
         elif args.command == "verify-prompt":
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
         elif args.command == "finish":
