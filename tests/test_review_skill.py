@@ -108,11 +108,12 @@ class HeadlessRecipeTest(unittest.TestCase):
 
     def test_the_script_runs_only_its_commands_and_changes_threads_of_one_pull_request(self):
         script = 'python3 "<PR worktree>/skills/review/review.py" '
-        for name in ("plan", "verify-prompt", "finish", "link", "cleanup"):
+        for name in ("plan", "check", "verify-prompt", "finish", "link", "cleanup"):
             with self.subTest(name):
                 self.assertTrue(self.allowed(f"{script}{name} --out /tmp/tmp.A"))
         for arguments in ("set-thread --out /tmp/tmp.A --thread t.json", "set-thread o/other <n> --out /tmp/tmp.A",
-                          "set-thread <repo> 8 --out /tmp/tmp.A", "set-thread --out /tmp/tmp.A <repo> <n>"):
+                          "set-thread <repo> 8 --out /tmp/tmp.A", "set-thread --out /tmp/tmp.A <repo> <n>",
+                          "run-check --out /tmp/tmp.A --check {}"):
             with self.subTest(arguments):
                 self.assertFalse(self.allowed(script + arguments))
 
