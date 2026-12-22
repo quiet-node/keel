@@ -68,6 +68,25 @@ class SkillTest(unittest.TestCase):
             with self.subTest(cause=cause):
                 self.assertIn(cause, step2)
 
+    def test_title_is_proposed_with_the_body(self):
+        _, body = split(SKILL)
+        step4 = re.search(r"^4\. .*?(?=^5\. )", body, re.S | re.M).group(0)
+        self.assertIn("a short title in plain words from the draft's Goal", step4)
+        self.assertIn("no Conventional type prefix (`fix:`, `feat:`) and no scope", step4)
+        self.assertIn("Show the title and the body together", step4)
+        self.assertIn("Never ask the owner to write a title", step4)
+
+    def test_filing_approval_covers_the_shown_title(self):
+        _, body = split(SKILL)
+        step5 = re.search(r"^5\. .*", body, re.S | re.M).group(0)
+        self.assertIn("That approval covers the title shown: ask no second question", step5)
+        self.assertIn("asks for a different title, rewrite TITLE and show it again", step5)
+        self.assertNotIn("in the owner's words", step5)
+
+    def test_readme_example_proposes_a_plain_title(self):
+        readme = (SKILL.parents[2] / "README.md").read_text(encoding="utf-8")
+        self.assertIn('proposes the plain title "Export notes to CSV"', readme)
+
     def test_filing_waits_for_the_owner(self):
         _, body = split(SKILL)
         self.assertRegex(body, r"(?i)only when the owner asks")

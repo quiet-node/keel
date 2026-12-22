@@ -10,7 +10,7 @@ The examples use a project called `acme/notes` and its ticket #12, "export notes
 
 Writes one ticket from Keel's template, checks it, and files it only when the owner asks. A script checks that every required section is present. A fresh checker agent (Sonnet, read-only) then checks that every section is really filled in, not "TBD", and that the ticket asks for one thing. The checker answers `PASS` or `REWRITE` with one line per finding, and Keel allows three checker passes per ticket.
 
-Example: ask for "a ticket to export notes to CSV". Keel drafts a `feat` ticket titled "Export notes to CSV", fills the six sections plus "Who uses it" and "Usage example", and shows the checker's `PASS`. When the owner says to file it, Keel runs `gh issue create` and prints the URL, for example issue #12.
+Example: ask for "a ticket to export notes to CSV". Keel drafts a `feat` ticket, proposes the plain title "Export notes to CSV", fills the six sections plus "Who uses it" and "Usage example", and shows the title and the body with the checker's `PASS`. When the owner says to file it, Keel runs `gh issue create` and prints the URL, for example issue #12.
 
 ### `/keel:pr-check`
 
