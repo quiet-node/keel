@@ -912,6 +912,26 @@ class Finish(unittest.TestCase):
         self.assertLessEqual(len(posted_review["body"]), review.MAX_COMMENT_CHARS)
         self.assertEqual(posted_review["body"].count(f"| N1 | Correctness | `src/acme.py:2` | {SUBJECT} |\n"), 40)
 
+    def test_non_blocking_details_leave_room_for_every_link(self):
+        notes = [f"R1-C{number}" for number in range(3, 43)]
+        claims, note = ("R1-C1", "R1-C2", *notes), {"severity": "N1"}
+
+        def finish(size):
+            """Finish a round of two blocking problems and 40 notes whose proofs add size characters; return the review."""
+            self.write(claims=claims, verdicts=[proven("R1-C1"), proven("R1-C2"), *(
+                proven(id_, proof={"kind": "command", "command": "x" * (size // 40 + (k < size % 40))}, **note)
+                for k, id_ in enumerate(notes))])
+            return self.finish()[1]
+
+        spare = review.MAX_COMMENT_CHARS - len(finish(4000)["body"]) + 4000
+        for under in (0, 1, 60, 130, 200, 1000):
+            with self.subTest(under=under):
+                comments = finish(spare - under)["comments"]
+                (self.out / "review-comments.json").write_text(json.dumps(
+                    [[{"id": 10 ** 12 + k, "body": item["body"]} for k, item in enumerate(comments)]]), encoding="utf-8")
+                self.assertEqual(review.link(self.out, self.out / "review-comments.json"), 2)
+        self.assertIn("<details>", finish(spare - 1000)["body"])
+
     def test_a_prior_defect_needs_no_severity_and_always_blocks(self):
         for extra in ({}, {"severity": "N1"}):
             with self.subTest(extra=extra):
@@ -943,6 +963,18 @@ class Finish(unittest.TestCase):
             with self.subTest(of=of, other=other["verdict"]):
                 self.write(claims=("R1-C1", "R1-C2"), verdicts=[{"id": "R1-C1", "verdict": "duplicate", "of": of}, other])
                 self.assertIn("R1-C1: duplicate needs of, the id of a proven claim", str(self.assertStops(1)))
+
+    def test_a_duplicate_never_names_a_defect_that_predates_the_pull_request(self):
+        for severity in ("B2", "N1"):
+            with self.subTest(severity=severity):
+                self.write(claims=("R1-C1", "R1-C2"), verdicts=[proven("R1-C1", owned=False, severity=severity),
+                                                                {"id": "R1-C2", "verdict": "duplicate", "of": "R1-C1"}])
+                self.assertIn("R1-C2: duplicate needs of, the id of a proven claim", str(self.assertStops(1)))
+
+    def test_a_duplicate_may_name_an_open_prior_defect_whatever_its_owned_says(self):
+        self.write(number=2, prior=[prior("R1-C1")], claims=("R2-C1",), reviews=[review_of(1, "c" * 40, id_=101)],
+                   verdicts=[proven("R1-C1", owned=False), {"id": "R2-C1", "verdict": "duplicate", "of": "R1-C1"}])
+        self.assertEqual(self.finish()[0]["result"], "not_clean")
 
     def test_a_prior_defect_is_never_a_duplicate(self):
         self.write(number=2, prior=[prior("R1-C1")], claims=("R2-C1",),
