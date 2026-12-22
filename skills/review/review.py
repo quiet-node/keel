@@ -117,7 +117,7 @@ SANDBOX_PROFILE = """\
 (version 1)
 (deny default)
 (allow process-exec* process-fork)
-(deny process-exec* (literal "/bin/launchctl") (subpath (param "SCRATCH")))
+(deny process-exec* (literal "/bin/launchctl") (subpath (param "TEMP")))
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow file-read*)
@@ -559,7 +559,8 @@ def run_tests(out, scratch, names):
         raise ReviewError(2, f"refusing to run tests in {escaped(folder)}: it has no head checkout")
     if Path(folder, "scratch") not in Path(scratch).parents or not os.path.isdir(scratch):
         raise ReviewError(2, f"refusing to run tests with {escaped(scratch)}: not a scratch folder of this round")
-    folders = {"HOME": os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), "GIT_DIR": git_folder(head), "SCRATCH": scratch}
+    folders = {"HOME": os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), "GIT_DIR": git_folder(head),
+               "TEMP": os.path.dirname(folder), "SCRATCH": scratch}
     parameters = [word for key, value in folders.items() for word in ("-D", f"{key}={value}")]
     # git's own folder goes first: /usr/bin/git is a launcher that cannot write its cache in the sandbox, so each call is slow
     path = git(head, "--exec-path").stdout.decode().strip() + os.pathsep + os.environ.get("PATH", os.defpath)
