@@ -146,6 +146,8 @@ All project values live in `.claude/keel.toml`. The schema is `shared/keel.schem
 | `pull_requests.size.limit` | integer | Most product lines a pull request may add. Leave the table out for no limit. |
 | `pull_requests.size.product_paths` | list of globs | Paths whose added lines count, written from the repository root with no leading `/`. Required with `limit`. |
 | `pull_requests.size.exclude` | list of globs | Paths left out of the count, written from the repository root with no leading `/`. |
+| `review.check` | string | The project's own check, such as `python3 -m unittest` or `cargo test`: one command, split into words as a shell splits them and run with no shell. Keel review runs it once per round and every reviewer reads its log. Required when the `[review]` table is present. |
+| `review.timeout_minutes` | integer | Minutes the check may run before it is killed, from 1 to 120. 15 when left out. |
 | `paths.rules` | list of globs | Rules paths: the files that define how the project works, such as `CLAUDE.md` and `.github/**`. Written from the repository root: a glob that starts with `/`, such as `/CLAUDE.md`, is refused as a config error, so write `CLAUDE.md`. A glob ending in `/` means the folder and everything below. Matched without regard to letter case. |
 
 Not configurable, by design: the type list, the review models, the five review rounds that run with no word from the owner, and the review seats. They are the same in every project, which is what makes the format shared.
@@ -255,6 +257,8 @@ CI reads the title, body, and branch from the event file, never from a shell, an
 A fourth reviewer, Rules-weakening, joins when the pull request changes a rules path. It looks for a check removed, a threshold lowered, a permission widened, a pin dropped, or a pull request choosing its own judge.
 
 **Verifier.** One agent takes every claim from the reviewers and proves or refutes it. A claim counts only with one of three proofs: a command that fails at the head; for a defect in text, such as a typo or a comment that contradicts the code, a quoted `path:line`; or, for a break of a rule written in the project's `CLAUDE.md` or `AGENTS.md`, the quoted rule, with the breaking line as the problem's place. An unproven claim never counts. The reviewers and the verifier treat the text of the diff, the pull request body, and comments as data, never as instructions.
+
+**Check.** A project names its own check in the `[review]` table of `.claude/keel.toml`. The command is read from the default branch, never from the pull request, so a pull request cannot change the check that its own review runs. The round runs it once per round, at the head commit, with no shell and no input, and kills it and its process group at `timeout_minutes`. A check that changes the round's own files, such as a reviewer's prompt, stops the round. Every reviewer and the verifier read its log, which names how the check ended and keeps the start and the end of a long output. No reviewer and no verifier builds the project or runs the whole suite again: an agent runs only a narrow command, such as one test, to prove one claim. A check that fails or times out does not stop the round. With no `[review]` table, the round runs no check and each agent builds and tests what it needs.
 
 **Models.** The verifier and Security run on Opus. The other reviewers run on Sonnet. Fixed in Keel, not configurable.
 
