@@ -25,6 +25,7 @@ STEPS_IN_ORDER = (
     "-F query=@${CLAUDE_PLUGIN_ROOT}/skills/review/threads.graphql > <tmp>/threads.json",
     'review.py" plan',
     "git worktree add --detach <tmp>/head <head>",
+    'review.py" check --out <tmp>',
     "`model` set explicitly to the seat's `model` in the plan, never a fork and never an inherited model",
     'review.py" verify-prompt',
     "`model: opus`, never a fork",
@@ -176,8 +177,20 @@ class SkillTest(unittest.TestCase):
     def test_commands_exist(self):
         commands = set(re.search(r"\{([a-z,-]+)\}", help_text(["--help"])).group(1).split(","))
         used = set(re.findall(r'review\.py" ([a-z-]+)', body()))
-        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link", "cleanup"})
+        self.assertEqual(used, {"plan", "check", "verify-prompt", "finish", "link", "cleanup"})
         self.assertLessEqual(used, commands)
+
+    def test_the_check_runs_once_after_the_head_checkout_and_the_lead_waits_for_it(self):
+        text = body()
+        step = next(line for line in text.split("\n") if line.startswith("4. **Head checkout and check.**"))
+        for needle in ('`python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" check --out <tmp>`',
+                       'While it prints `"check": "running"`, run the same command again',
+                       "start no agent before it prints another value",
+                       "never run the project's check another way"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, step)
+        self.assertNotIn("run-check", text)
+        self.assertIn("It first stops a check still running", text)
 
     def test_plugin_paths_exist(self):
         paths = re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([\w./-]*[\w-])", body())

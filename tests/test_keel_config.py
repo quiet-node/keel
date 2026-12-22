@@ -217,6 +217,24 @@ class Load(unittest.TestCase):
             keel_config.loads((VALID + '\n[paths]\nharness = ["CLAUDE.md"]\n').encode(), "x")
         self.assertEqual(str(caught.exception), "paths.harness: unknown key")
 
+    def test_review_table_holds_a_check_and_a_bounded_timeout(self):
+        config = keel_config.loads((VALID + '\n[review]\ncheck = "cargo test"\ntimeout_minutes = 120\n').encode(), "x")
+        self.assertEqual(config["review"], {"check": "cargo test", "timeout_minutes": 120})
+        self.assertEqual(keel_config.loads((VALID + '\n[review]\ncheck = "make"\n').encode(), "x")["review"], {"check": "make"})
+        for table, problem in (
+            ("timeout_minutes = 5", "review.check: required key missing"),
+            ('check = ""', "review.check: expected at least 1 character(s)"),
+            ('check = ["cargo", "test"]', "review.check: expected string, got array"),
+            ('check = "make"\ntimeout_minutes = 0', "review.timeout_minutes: expected at least 1, got 0"),
+            ('check = "make"\ntimeout_minutes = 121', "review.timeout_minutes: expected at most 120, got 121"),
+            ('check = "make"\ntimeout_minutes = 1.5', "review.timeout_minutes: expected integer, got float"),
+            ('check = "make"\nshell = true', "review.shell: unknown key"),
+        ):
+            with self.subTest(table=table):
+                with self.assertRaises(keel_config.ConfigError) as caught:
+                    keel_config.loads((VALID + f"\n[review]\n{table}\n").encode(), "x")
+                self.assertEqual(str(caught.exception), problem)
+
     def test_glob_with_a_leading_slash_is_refused(self):
         text = VALID + '\n[paths]\nrules = ["CLAUDE.md", "/docs/**"]\n'
         text += '\n[pull_requests.size]\nlimit = 1\nproduct_paths = ["/src/**"]\nexclude = ["/src/gen/"]\n'

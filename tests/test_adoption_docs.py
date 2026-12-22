@@ -191,6 +191,19 @@ class AdoptionDocsTest(unittest.TestCase):
     def test_readme_settings_fixes_the_automatic_rounds(self):
         self.assertIn("the five review rounds that run with no word from the owner", section(README, "## Settings"))
 
+    def test_readme_review_rules_state_the_shared_check(self):
+        review = section(README, "## Review rules")
+        for needle in (
+            "**Check.**",
+            "once per round, at the head commit",
+            "read from the default branch, never from the pull request",
+            "with no shell",
+            "No reviewer and no verifier builds the project or runs the whole suite again",
+            "With no `[review]` table",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, review)
+
     def test_readme_settings_names_every_schema_key(self):
         settings = section(README, "## Settings")
         schema = json.loads((ROOT / "shared" / "keel.schema.json").read_text(encoding="utf-8"))
