@@ -1261,6 +1261,7 @@ class SetThread(unittest.TestCase):
                 (call,) = calls
                 self.assertEqual(call.args, (["gh", "api", "graphql", "--input", "-"],))
                 self.assertEqual(json.loads(call.kwargs["input"]), request)
+                self.assertEqual(call.kwargs["timeout"], review.GH_TIMEOUT)
 
     def test_refuses_any_other_request(self):
         good = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
