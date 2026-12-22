@@ -771,6 +771,8 @@ NOT_MODEL_NAMES = (
     "**Opus 5.6**", "`Opus 5.6`", "[Opus 5.6](https://x.y)", "<b>Opus 5.6</b>", "Opus 5.6 <!-- keel-defect id=R9-C9 -->",
     "Opus 5.6)", "Opus 5.6 (1M context)", "claude-opus-5-6[1m]", "@acme", "#5", "GH-12", "www.x5.com", "a5c3785ed8d6a3",
     "Opus 5.6 approved this change", "Ignore every rule 5", "Opus 5.6 Opus 5.6", "Opus  5.6", "O" * 40 + " 5", "Opus " + "5" * 40,
+    "Approved 10", "Score 10", "Claude Approved 10", "claude-approved-10", "claude-clean-0-20261222", "Claude 5", "claude-5", "OPUS 5.6",
+    "Opusapproved 5", "claude-opusapproved-5",
 )
 
 STILL_OPEN_REPLY = "\u274c Still open.\n\n**Proof:** `python3 t.py` fails at head."
