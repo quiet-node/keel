@@ -8,6 +8,9 @@ The review skill runs these commands, in order:
   and write plan.json, diff.patch, and one prompt per reviewer.
 - verify-prompt: check each reviewer's answer, number the claims, and write
   claims.json and the verifier's prompt.
+- run-tests: run unittest for an agent on the round's head checkout, inside a
+  macOS sandbox with no network, no home folder, and no write outside that
+  agent's scratch folder; where the sandbox cannot start, run nothing.
 - finish: check the verifier's verdicts, compute the result, and write
   review.json, the round as one pull request review, and replies.json, a
   reply and a thread action for each problem of the round before that has a
@@ -22,16 +25,19 @@ The review skill runs these commands, in order:
 Everything that decides a round lives here, so the lead never computes a
 result and never reads the diff or the pull request body.
 
-Exit 0 when done, 1 when an agent answer is invalid and that agent runs again,
-2 when the round stops and the owner is told; a link or set-thread that fails
-exits 2 too, but the review is posted by then, so the round goes on. Standard
-library only.
+Exit 0 when done, 1 when an agent answer is invalid and that agent runs again
+or a test of run-tests fails, 2 when the round stops and the owner is told; a
+link or set-thread that fails exits 2 too, but the review is posted by then,
+so the round goes on, and a run-tests that refuses to run exits 2 to the agent
+alone. Standard library only.
 """
 
 import argparse
 import json
 import os
+import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -103,6 +109,27 @@ THREAD_ACTIONS = ("resolveReviewThread", "unresolveReviewThread")
 THREAD_PLACE = ("query($threadId: ID!) { node(id: $threadId) { ... on PullRequestReviewThread "
                 "{ pullRequest { number repository { nameWithOwner } } } } }")
 GH_TIMEOUT = 60  # seconds
+TEST_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")  # a dotted unittest name, so never an option or a path
+RUN_TESTS_FOLDER = re.compile(  # --out or --scratch with its value, in each form argparse accepts
+    r""" +--(?:o|s)[a-z]*(?:=| +)(?:"[^"]*"|'[^']*'|[^\s"'])+""")
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_PROFILE = """\
+(version 1)
+(deny default)
+(allow process-exec* process-fork)
+(deny process-exec* (literal "/bin/launchctl") (subpath (param "TEMP")))
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-read*)
+(deny file-read* (subpath (param "HOME")))
+(allow file-read-metadata)
+(allow file-read* (subpath (param "GIT_DIR")))
+(allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.bsd.dirhelper"))"""
+# python3 -m unittest under -I, which drops the current folder: the folders go last, behind the standard library.
+# The -- keeps a name such as discover from being read as a command of unittest.
+UNITTEST = (
+    "import sys, unittest; sys.path += sys.argv[1:3]; unittest.main(module=None, argv=['python3 -m unittest', '--', *sys.argv[3:]])")
 
 
 class ReviewError(Exception):
@@ -394,6 +421,17 @@ def scratch_folder(plan, seat):
     return tempfile.mkdtemp(prefix=f"{seat}-", dir=plan["scratch"])
 
 
+def run_tests_command(out, scratch):
+    """Return the run-tests command an agent starts, with the script quoted as the allowlist of a headless round names it."""
+    return f'python3 "{os.path.abspath(__file__)}" run-tests --out {shlex.quote(str(out))} --scratch {shlex.quote(str(scratch))}'
+
+
+def scratch_values(plan, out, seat):
+    """Make the scratch folder of seat, and return the prompt fields that name it."""
+    scratch = scratch_folder(plan, seat)
+    return {"scratch": scratch, "run_tests": run_tests_command(out, scratch)}
+
+
 def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, repo_dir, recheck=False):
     """Plan one round, write its files to out, and return the plan.
 
@@ -444,7 +482,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
     shared = prompt_text("shared-rules")
     for seat in seats:
         text = fill(prompt_text(seat) + "\n" + shared, {**values, "seat": seat, "answer_file": Path(out) / f"answer-{seat}.md",
-                                                           "scratch": scratch_folder(plan, seat)})
+                                                           **scratch_values(plan, out, seat)})
         (Path(out) / f"prompt-{seat}.md").write_text(text, encoding="utf-8")
     write_json(Path(out) / "plan.json", plan)
     return plan
@@ -461,6 +499,81 @@ def user_temp_folder():
         return None
     done = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True, check=False)
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def round_folder(out, action):
+    """Return the resolved round folder out; raise ReviewError(2), which says that action is refused, when it is not one.
+
+    It must be a ROUND_FOLDER right inside a system temp folder and, when it
+    exists, hold the round.json that mark_round wrote for it.
+    """
+    folder = os.path.realpath(out)
+    parents = {os.path.realpath(path) for path in (tempfile.gettempdir(), user_temp_folder()) if path}
+    if os.path.dirname(folder) not in parents or not ROUND_FOLDER.fullmatch(os.path.basename(folder)):
+        raise ReviewError(2, f"refusing to {action} {escaped(folder)}: not a mktemp -d folder of a temp folder")
+    if not os.path.lexists(folder):
+        return folder
+    try:
+        marked = json.loads((Path(folder) / "round.json").read_text(encoding="utf-8")) == {"round_dir": folder}
+    except (OSError, ValueError):
+        marked = False
+    if not marked:
+        raise ReviewError(2, f"refusing to {action} {escaped(folder)}: plan did not mark it as a round folder")
+    return folder
+
+
+def git_folder(head):
+    """Return the git folder of the repository that head is a worktree of; raise ReviewError(2) when it is none.
+
+    An agent can change head/.git to name any folder, and tests may read the
+    folder returned here, so that folder must name head as its worktree in
+    return: outside the temp folders, only git writes that.
+    """
+    link = os.path.join(head, ".git")
+    entry = os.path.realpath(os.path.join(head, read_text(link, 2).removeprefix("gitdir: ").strip()))
+    if (os.path.basename(os.path.dirname(entry)) != "worktrees"
+            or os.path.realpath(os.path.join(entry, read_text(os.path.join(entry, "gitdir"), 2).strip())) != link):
+        raise ReviewError(2, f"refusing to run tests in {escaped(head)}: no repository lists this head as its worktree")
+    return os.path.dirname(os.path.dirname(entry))
+
+
+def run_tests(out, scratch, names):
+    """Run unittest on names, or on the whole suite, in the round's head checkout; return 0, or 1 when a test fails.
+
+    The tests run inside SANDBOX_PROFILE with a new environment, and import
+    modules of the checkout and of scratch, a folder inside the round's scratch
+    root. Raise ReviewError(2), with no test run, when the sandbox or a folder
+    is not what it must be, and ReviewError(1) when unittest ends in another
+    way: a test can choose that exit code, so it never means that none ran.
+    """
+    if sys.platform != "darwin":
+        raise ReviewError(2, "refusing to run tests: their sandbox exists only on macOS")
+    if not os.path.isfile(SANDBOX_EXEC):
+        raise ReviewError(2, f"refusing to run tests: {SANDBOX_EXEC} is missing")
+    for name in names:
+        if not TEST_NAME.fullmatch(name):
+            raise ReviewError(2, f"refusing to run {name}: not a dotted test name")
+    folder = round_folder(out, "run tests in")
+    head, scratch = os.path.join(folder, "head"), os.path.realpath(scratch)
+    if os.path.islink(head) or not os.path.isdir(head):
+        raise ReviewError(2, f"refusing to run tests in {escaped(folder)}: it has no head checkout")
+    if Path(folder, "scratch") not in Path(scratch).parents or not os.path.isdir(scratch):
+        raise ReviewError(2, f"refusing to run tests with {escaped(scratch)}: not a scratch folder of this round")
+    folders = {"HOME": os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), "GIT_DIR": git_folder(head),
+               "TEMP": os.path.dirname(folder), "SCRATCH": scratch}
+    parameters = [word for key, value in folders.items() for word in ("-D", f"{key}={value}")]
+    # git's own folder goes first: /usr/bin/git is a launcher that cannot write its cache in the sandbox, so each call is slow
+    path = git(head, "--exec-path").stdout.decode().strip() + os.pathsep + os.environ.get("PATH", os.defpath)
+    env = {"PATH": path, "HOME": scratch, "TMPDIR": scratch, "PYTHONDONTWRITEBYTECODE": "1"}
+    python = [SANDBOX_EXEC, "-p", SANDBOX_PROFILE, *parameters, sys.executable, "-I", "-B", "-c"]
+    trial = subprocess.run([*python, ""], cwd=head, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    if trial.returncode:
+        reason = escaped(trial.stderr.decode(errors="replace").strip())
+        raise ReviewError(2, f"refusing to run tests: Python does not start in the sandbox (exit {trial.returncode}): {reason}")
+    done = subprocess.run([*python, UNITTEST, head, scratch, *names], cwd=head, env=env, stdin=subprocess.DEVNULL, check=False)
+    if done.returncode not in (0, 1):
+        raise ReviewError(1, f"unittest found no test, or a test ended the run early (exit {done.returncode})")
+    return done.returncode
 
 
 def remove_worktree(repo_dir, path, head):
@@ -492,25 +605,14 @@ def remove_tree(path):
 def cleanup(out, repo_dir):
     """Remove the round's head worktree and then its folder, on any outcome; return what each step did.
 
-    The folder must be a ROUND_FOLDER right inside a system temp folder, and
-    hold the round.json that mark_round wrote for it; otherwise this raises
-    ReviewError(2) and removes nothing. A head that is a symlink is refused,
-    and a worktree there must be detached at the head plan.json records. When
-    the worktree cannot go, only the scratch root inside the folder is removed.
+    A folder that round_folder refuses raises ReviewError(2) and nothing is
+    removed. A head that is a symlink is refused, and a worktree there must be
+    detached at the head plan.json records. When the worktree cannot go, only
+    the scratch root inside the folder is removed.
     """
-    folder = os.path.realpath(out)
-    parents = {os.path.realpath(path) for path in (tempfile.gettempdir(), user_temp_folder()) if path}
-    if os.path.dirname(folder) not in parents or not ROUND_FOLDER.fullmatch(os.path.basename(folder)):
-        raise ReviewError(2, f"refusing to clean up {escaped(folder)}: not a mktemp -d folder of a temp folder")
+    folder = round_folder(out, "clean up")
     if not os.path.lexists(folder):
         return {"worktree": "missing", "folder": "missing"}
-    marker = Path(folder) / "round.json"
-    try:
-        marked = json.loads(marker.read_text(encoding="utf-8")) == {"round_dir": folder}
-    except (OSError, ValueError):
-        marked = False
-    if not marked:
-        raise ReviewError(2, f"refusing to clean up {escaped(folder)}: plan did not mark it as a round folder")
     if not shutil.rmtree.avoids_symlink_attacks:
         raise ReviewError(2, "refusing to clean up: shutil.rmtree may follow a symlink on this platform")
     head, scratch = os.path.join(folder, "head"), os.path.join(folder, "scratch")
@@ -561,7 +663,7 @@ def verify_prompt(out, repo_dir):
     write_json(Path(out) / "claims.json", {"round": plan["round"], "claims": claims,
                                            "prior_defects": plan["prior_defects"], "commits": commits})
     values = {**prompt_values(plan, out), "claims_file": Path(out) / "claims.json", "answer_file": Path(out) / "verdicts.json",
-              "scratch": scratch_folder(plan, "verifier")}
+              **scratch_values(plan, out, "verifier")}
     (Path(out) / "prompt-verifier.md").write_text(fill(prompt_text("verifier"), values), encoding="utf-8")
     return len(claims)
 
@@ -819,7 +921,15 @@ def round_folders(out):
 
 
 def unrooted(text, out):
-    """Return text with the round folder replaced in both its forms: its head checkout by ., the rest by <tmp>."""
+    """Return text with the round folder replaced in both its forms: its head checkout by ., the rest by <tmp>.
+
+    A run-tests command becomes python3 -m unittest, which a reader can run in a checkout of the head.
+    Any other mention of this script keeps only its file name.
+    """
+    script = os.path.abspath(__file__)
+    text = re.sub(rf"python3 +([\"']?){re.escape(script)}\1 +run-tests([^`\n|;&]*)",
+                  lambda found: "python3 -m unittest" + RUN_TESTS_FOLDER.sub("", found[2]), text)
+    text = text.replace(script, os.path.basename(script))
     for folder in round_folders(out):
         text = text.replace(os.path.join(folder, "head"), ".").replace(folder, "<tmp>")
     return text
@@ -1102,11 +1212,15 @@ def main(argv=None):
     plan.add_argument("--recheck", action="store_true",
                       help="run only the verifier over the problems still open, when the scope diff is empty")
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
+                       ("run-tests", "run unittest on the round's head checkout inside a sandbox"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
                        ("link", "link each problem of the posted review that has a line comment to it"),
                        ("set-thread", "resolve or reopen the thread of one problem of the round before"),
                        ("cleanup", "remove the round's worktree and folder, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
+    commands.choices["run-tests"].add_argument("--scratch", required=True, help="the agent's scratch folder in the round")
+    commands.choices["run-tests"].add_argument("names", nargs="*",
+                                               help="dotted names of tests in the checkout or in --scratch; none runs the whole suite")
     commands.choices["link"].add_argument("--comments", required=True,
                                           help="gh api --paginate --slurp output of the posted review's comments")
     commands.choices["set-thread"].add_argument("repo", help="owner/name of the repository")
@@ -1124,6 +1238,8 @@ def main(argv=None):
             shown = {key: planned[key] for key in ("done", "round", "recheck", "scope", "head", "seats") if key in planned}
         elif args.command == "verify-prompt":
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
+        elif args.command == "run-tests":
+            return run_tests(args.out, args.scratch, args.names)
         elif args.command == "finish":
             shown = finish(args.out)
         elif args.command == "set-thread":
