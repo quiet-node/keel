@@ -95,6 +95,8 @@ LINE_COMMENT = re.compile(  # a line comment posted before Keel named the kind h
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 THREAD_MUTATION = "mutation($threadId: ID!) {{ {}(input: {{threadId: $threadId}}) {{ thread {{ isResolved }} }} }}"
 THREAD_ACTIONS = ("resolveReviewThread", "unresolveReviewThread")
+THREAD_PLACE = ("query($threadId: ID!) { node(id: $threadId) { ... on PullRequestReviewThread "
+                "{ pullRequest { number repository { nameWithOwner } } } } }")
 GH_TIMEOUT = 60  # seconds
 
 
@@ -685,18 +687,8 @@ def link(out, comments_file):
     return count
 
 
-def set_thread(out, name):
-    """Send the request of the file name in out, one finish wrote, to GitHub, and return its thread id.
-
-    The request must be exactly the resolve or the reopen mutation for the thread of one of the plan's prior defects,
-    so this command sends no other GraphQL request, whatever the file holds. ReviewError(2) when it is not, or when gh
-    fails.
-    """
-    request = read_json(Path(out) / name, 2)
-    threads = [prior["thread"] for prior in read_json(Path(out) / "plan.json", 2)["prior_defects"] if prior["thread"]]
-    if request not in [{"query": THREAD_MUTATION.format(action), "variables": {"threadId": thread}}
-                       for action in THREAD_ACTIONS for thread in threads]:
-        raise ReviewError(2, f"{name}: not a request to resolve or reopen a thread of this round")
+def gh_graphql(request):
+    """Send request to GitHub's GraphQL API with gh and return the bytes it prints; ReviewError(2) when gh fails."""
     try:
         done = subprocess.run(["gh", "api", "graphql", "--input", "-"], input=json.dumps(request).encode(),
                               capture_output=True, check=False, timeout=GH_TIMEOUT)
@@ -704,7 +696,28 @@ def set_thread(out, name):
         raise ReviewError(2, f"gh api graphql: {error}") from error
     if done.returncode:
         raise ReviewError(2, f"gh api graphql: {done.stderr.decode(errors='replace').strip()}")
-    return request["variables"]["threadId"]
+    return done.stdout
+
+
+def set_thread(repo, number, out, name):
+    """Send the request of the file name in out, one finish wrote, to GitHub, and return its thread id.
+
+    The request must be exactly the resolve or the reopen mutation for the thread of one of the plan's prior defects,
+    so this command sends no other mutation, whatever the file holds. An agent can write in out, so the plan is not
+    trusted for where the thread is: GitHub must place it on pull request number of repo. ReviewError(2) when either
+    check fails, or when gh does.
+    """
+    request = read_json(Path(out) / name, 2)
+    threads = [prior["thread"] for prior in read_json(Path(out) / "plan.json", 2)["prior_defects"] if prior["thread"]]
+    if request not in [{"query": THREAD_MUTATION.format(action), "variables": {"threadId": thread}}
+                       for action in THREAD_ACTIONS for thread in threads]:
+        raise ReviewError(2, f"{name}: not a request to resolve or reopen a thread of this round")
+    thread = request["variables"]["threadId"]
+    node = json.loads(gh_graphql({"query": THREAD_PLACE, "variables": {"threadId": thread}}))["data"]["node"]
+    if node != {"pullRequest": {"number": number, "repository": {"nameWithOwner": repo}}}:
+        raise ReviewError(2, f"{thread}: not a thread of {repo} {number}")
+    gh_graphql(request)
+    return thread
 
 
 def one_line(value):
@@ -1035,6 +1048,8 @@ def main(argv=None):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
     commands.choices["link"].add_argument("--comments", required=True,
                                           help="gh api --paginate --slurp output of the posted review's comments")
+    commands.choices["set-thread"].add_argument("repo", help="owner/name of the repository")
+    commands.choices["set-thread"].add_argument("number", type=int, help="the pull request the thread must be on")
     commands.choices["set-thread"].add_argument("--thread", required=True,
                                                 help="the name of a thread file of replies.json")
     args = parser.parse_args(argv)
@@ -1051,7 +1066,7 @@ def main(argv=None):
         elif args.command == "finish":
             shown = finish(args.out)
         elif args.command == "set-thread":
-            shown = {"thread": set_thread(args.out, args.thread)}
+            shown = {"thread": set_thread(args.repo, args.number, args.out, args.thread)}
         elif args.command == "cleanup":
             shown = cleanup(args.out, Path.cwd())
         else:
