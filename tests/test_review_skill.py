@@ -255,6 +255,9 @@ class SkillTest(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertIn(result, text)
         self.assertIn("commit a test that fails first, then the fix", text)
+        self.assertIn("Fix the whole class of the defect", text)
+        self.assertIn("prefer an allowlist over a denylist", text)
+        self.assertIn("A row of the Non-blocking table needs no fix.", text)
 
     def test_a_stopped_round_waits_for_the_owner(self):
         stopped = next(line for line in body().split("\n") if line.startswith("    - `stopped`:"))
