@@ -1748,6 +1748,7 @@ class RunTests(RunTestsCase):
             "(version 1)",
             "(deny default)",
             "(allow process-exec* process-fork)",
+            '(deny process-exec* (literal "/bin/launchctl"))',
             "(allow signal (target same-sandbox))",
             "(allow sysctl-read)",
             "(allow file-read*)",
@@ -1945,6 +1946,10 @@ class RunTestsLive(RunTestsCase):
 
     def test_a_process_outside_gets_no_signal(self):
         self.assertProbeRefused("import os", f"os.kill({os.getpid()}, 0)")
+
+    def test_launchctl_is_refused(self):
+        """It could stop the owner's services: launchd, not the sandbox, acts on its requests."""
+        self.assertProbeRefused("import subprocess", "subprocess.run(['/bin/launchctl', 'version'])")
 
     def test_git_is_the_program_itself_and_not_the_launcher_of_macos(self):
         """The launcher looks git up again on each call, since it cannot write its cache: about half a second a call."""
