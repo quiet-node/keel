@@ -932,6 +932,24 @@ class Finish(unittest.TestCase):
                 self.assertEqual(review.link(self.out, self.out / "review-comments.json"), 2)
         self.assertIn("<details>", finish(spare - 1000)["body"])
 
+    def test_non_blocking_rows_never_make_the_review_too_long(self):
+        blocking, notes = ("R1-C1", "R1-C2"), [f"R1-C{number}" for number in range(3, 23)]
+        self.write(claims=blocking, verdicts=[proven(id_) for id_ in blocking])
+        shortest = self.finish()[1]["body"]
+        self.write(claims=(*blocking, *notes), verdicts=[*map(proven, blocking), *(proven(id_, severity="N1") for id_ in notes)])
+        links = 2 * len(f"[]({review.comment_url(review.read_json(self.out / 'plan.json', 2), '0' * 20)})")
+        for room in (0, 1, 150, 300, 600, 1200, 5000):
+            with self.subTest(room=room), mock.patch.object(review, "MAX_COMMENT_CHARS", len(shortest) + links + room):
+                shown, posted_review, _ = self.finish()
+                body = posted_review["body"]
+                self.assertEqual((shown["result"], len(posted_review["comments"])), ("not_clean", 2))
+                self.assertLessEqual(len(body) + links, review.MAX_COMMENT_CHARS)
+                left = re.search(r"^Left out, to keep the review short enough to post: (\d+) more\.$", body, re.M)
+                if room <= 150:  # too little for the heading and one row
+                    self.assertEqual(body, shortest)
+                else:
+                    self.assertEqual(body.count("| N1 |") + (int(left[1]) if left else 0), 20)
+
     def test_a_prior_defect_needs_no_severity_and_always_blocks(self):
         for extra in ({}, {"severity": "N1"}):
             with self.subTest(extra=extra):

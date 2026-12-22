@@ -13,7 +13,7 @@ The review skill runs five commands, in order:
   reply and a thread action for each problem of the round before that has a
   thread; print the result and each defect that predates the pull request.
 - link: once the review is posted, write review-body.json, its body with each
-  problem's place linked to its line comment.
+  blocking problem's place linked to its line comment.
 - cleanup: on every outcome, remove the round's head worktree with git and
   then the round folder that plan marked, scratch root included, and nothing
   else.
@@ -681,7 +681,7 @@ def comment_url(plan, comment_id):
 
 
 def link(out, comments_file):
-    """Write review-body.json, the body of review.json with each problem's Where linked to its line comment.
+    """Write review-body.json, the body of review.json with each blocking problem's Where linked to its line comment.
 
     comments_file holds the posted review's comments, as gh api --paginate --slurp lists them. A comment counts by
     the tag Keel ends it with, and its link is built from the plan and the comment's id, never read from GitHub.
@@ -855,6 +855,19 @@ def issue_cells(item, claim, details):
     return f"{item['severity']} | {KIND[claim['seat']]} | {where} | {cell(text)}"
 
 
+def note_sections(notes, expected):
+    """Yield the Non-blocking section for notes, the longest first, down to the empty text.
+
+    First every row has its details, then none has, then rows go from the end, with a line that counts them.
+    """
+    for kept in range(len(notes), 0, -1):
+        for details in (True, False) if kept == len(notes) else (False,):
+            rows = [f"| {issue_cells(item, expected[item['id']], details)} |" for item in notes[:kept]]
+            left = [f"Left out, to keep the review short enough to post: {len(notes) - kept} more.", ""] if kept < len(notes) else []
+            yield "\n".join(["### Non-blocking", "", *NOTE_HEADER, *rows, "", *left, ""])
+    yield ""
+
+
 def status_text(prior, reason):
     """Return a prior defect's Earlier Issues text, with the hand check note when reason, why its proof cannot run.
 
@@ -871,8 +884,8 @@ def render(plan, result, proven, expected, threads, held):
     cannot run; otherwise it is fixed. The summary lists each with its status. A new owned problem that blocks is a
     numbered row of the summary, numbers going on from plan's next_number, and a line comment too when its line is in a
     hunk of the pull request's diff. One that does not block is a row of the Non-blocking table only, with no number,
-    tag, or line comment, so it opens no thread and no later round reads it; those rows leave their details out when the
-    body would be too long to post with them and the links that link() adds. A defect that predates the pull request is
+    tag, or line comment, so it opens no thread and no later round reads it; that table is the longest of note_sections()
+    that leaves the body short enough to post with the links that link() adds. A defect that predates the pull request is
     not posted. expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
     """
     open_now = {item["id"]: item for item in proven}
@@ -911,10 +924,8 @@ def render(plan, result, proven, expected, threads, held):
         "",
     ])
     links = len(comments) * len(f"[]({comment_url(plan, '0' * 20)})")  # room for link(): no comment id has over 20 digits
-    for details in (True, False):
-        rows = [f"| {issue_cells(item, expected[item['id']], details)} |" for item in notes]
-        body = head + "\n".join([*(["### Non-blocking", "", *NOTE_HEADER, *rows, ""] if notes else []),
-                                 f"Commit reviewed: {plan['head']}"]) + "\n"
+    for section_text in note_sections(notes, expected):
+        body = f"{head}{section_text}Commit reviewed: {plan['head']}\n"
         if len(body) + links <= MAX_COMMENT_CHARS:
             break
     review = {"commit_id": plan["head"], "event": "COMMENT", "body": body, "comments": comments}
@@ -1044,7 +1055,7 @@ def main(argv=None):
                       help="run only the verifier over the problems still open, when the scope diff is empty")
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
-                       ("link", "link each problem of the posted review to its line comment"),
+                       ("link", "link each blocking problem of the posted review to its line comment"),
                        ("cleanup", "remove the round's worktree and folder, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
     commands.choices["link"].add_argument("--comments", required=True,
