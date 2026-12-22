@@ -1922,7 +1922,7 @@ class RunTests(RunTestsCase):
             "(version 1)",
             "(deny default)",
             "(allow process-exec* process-fork)",
-            '(deny process-exec* (literal "/bin/launchctl") (subpath (param "SCRATCH")))',
+            '(deny process-exec* (literal "/bin/launchctl") (subpath (param "TEMP")))',
             "(allow signal (target same-sandbox))",
             "(allow sysctl-read)",
             "(allow file-read*)",
@@ -1939,7 +1939,7 @@ class RunTests(RunTestsCase):
         self.run_stub.assert_called_with(
             [sys.executable, "-p", review.SANDBOX_PROFILE,
              "-D", f"HOME={os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)}",
-             "-D", f"GIT_DIR={os.path.realpath(self.repo.root)}/.git", "-D", f"SCRATCH={self.scratch}",
+             "-D", f"GIT_DIR={os.path.realpath(self.repo.root)}/.git", "-D", f"TEMP={self.temp}", "-D", f"SCRATCH={self.scratch}",
              sys.executable, "-I", "-B", "-c", review.UNITTEST, str(self.out / "head"), str(self.scratch),
              "tests.test_head", "test_scratch.Probe.test_it"],
             cwd=str(self.out / "head"), stdin=subprocess.DEVNULL, check=False,
@@ -2163,8 +2163,17 @@ class RunTestsLive(RunTestsCase):
         """It could stop the owner's services: launchd, not the sandbox, acts on its requests."""
         self.assertProbeRefused("import subprocess", "subprocess.run(['/bin/launchctl', 'version'])")
 
-    def test_a_program_in_the_scratch_folder_is_refused(self):
-        """A test can write only there, so it runs no program of its own, such as a copy of launchctl signed again."""
+    def test_a_program_in_the_temp_folder_is_refused(self):
+        """No test runs a program that this run, another run or the pull request wrote, such as a copy of launchctl signed again."""
+        self.scratch = self.scratch / "sub"
+        self.scratch.mkdir()
+        for folder in (self.scratch.parent, self.out / "scratch" / "tests-b", self.out / "head", self.temp / "tmp.Round2"):
+            folder.mkdir(exist_ok=True)
+            program = folder / "program"
+            program.write_text("#!/bin/sh\n", encoding="utf-8")
+            program.chmod(0o755)
+            with self.subTest(folder):
+                self.assertProbeRefused("import subprocess", f"subprocess.run([{str(program)!r}])")
         self.probe("import os, shutil, subprocess", "copy = os.path.join(os.path.dirname(__file__), 'copy')",
                    "shutil.copyfile('/bin/launchctl', copy)", "os.chmod(copy, 0o755)",
                    "subprocess.run(['/usr/bin/codesign', '-f', '-s', '-', copy], check=True)",
