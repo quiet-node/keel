@@ -140,6 +140,21 @@ class PromptTest(unittest.TestCase):
             "a `grep` that fails with \"search text not found\"",
             "A proof whose search text is gone ran and reached its check, so it is never `cannot_run`.",
             "A missing regression test never keeps a prior defect open",
+            "A correct fix is fixed even when its test is in the same commit",
+            "it blocks only when the doubt is about `B2` or `B3`",
+            "When you are unsure, they are not duplicates.",
+            "The one you prove is `owned: true` when any of its duplicates would be.",
+            "- `B1`: wrong behavior a user or a caller can reach, such as wrong output, a crash, a wrong exit code, or a lost error.",
+            "- `B2`: a security weakness.",
+            "- `B3`: data loss, data corruption, or a state that cannot be undone.",
+            "- `B4`: an acceptance criterion of the ticket that is not met, or that no test proves, or a fix in code of a posted defect that no test proves.",
+            "- `B5`: a break of a rule in `CLAUDE.md` or `AGENTS.md`, or a check the change weakens without the ticket asking for it.",
+            "- `B6`: user-facing text that says something false about what the program does.",
+            "- `N1`: a typo, or wording that is not false about what the program does.",
+            "- `N2`: a comment or docstring that is imprecise or contradicts the code, and that no user or caller relies on.",
+            "- `N3`: an unused variable or import, dead code, or wrong behavior that no user or caller can reach.",
+            "- `N4`: a missing test for behavior that existed before the pull request, or for behavior that no acceptance criterion names.",
+            "- `N5`: a defect in the process only, such as the order of the commits or the words of the pull request description.",
             "When all it lacks is a file from an earlier round's scratch folder, a path under `<tmp>/scratch/`",
             "reproduce the defect from its `text` with a new scratch test, and give the verdict from what that test shows.",
             "If no new test reaches the check, the verdict is `cannot_run`.",
@@ -150,6 +165,13 @@ class PromptTest(unittest.TestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_the_commit_order_alone_is_a_note_on_the_process(self):
+        self.assertIn("only the order is a claim then, a note on the process", read("tests"))
+
+    def test_a_fix_covers_every_form_of_the_mistake(self):
+        self.assertIn("the Fix covers all of them, not only the one you reproduced", read("shared-rules"))
+        self.assertIn("a list of what is allowed over a list of what is refused", read("shared-rules"))
 
     def test_answer_format_has_every_claim_field(self):
         text = read("shared-rules")

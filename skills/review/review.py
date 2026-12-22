@@ -15,8 +15,8 @@ The review skill runs these commands, in order:
   review.json, the round as one pull request review, and replies.json, a
   reply and a thread action for each problem of the round before that has a
   thread; print the result and each defect that predates the pull request.
-- link: once the review is posted, write review-body.json, its body with each
-  problem's place linked to its line comment.
+- link: once the review is posted, write review-body.json, its body with the
+  place of each problem that has a line comment linked to it.
 - set-thread: resolve or reopen the thread of one problem of the round before.
 - cleanup: on every outcome, remove the round's head worktree with git and
   then the round folder that plan marked, scratch root included, and nothing
@@ -77,6 +77,8 @@ TAG_AT_END = re.compile(TAG + r"\Z")
 KIND = {"correctness": "Correctness", "security": "Security", "tests": "Test", RULES_SEAT: "Rule change"}
 SEAT_OF = {kind: seat for seat, kind in KIND.items()}
 KINDS = "|".join(KIND.values())
+BLOCKING = "B[1-6]"  # the severities that fail a round; B2 is security and B3 is data loss
+SEVERITY = re.compile(rf"{BLOCKING}|N[1-5]")  # an N severity is listed in the summary only and never fails a round
 HOW = {"command": "by running:", "quote": "by quoting the file:", "rule": "by quoting a rule:"}
 FIXED, STILL_OPEN = "\u2705 Fixed", "\u274c Still open"
 PASSED, FAILED = "\u2705 passed", "\u274c failed"
@@ -85,15 +87,18 @@ TEST_FIRST_CURE = ("fixed without a failing test first: commit a test that fails
 HAND_CHECK = re.compile(r" \(needs a hand check: .*\)\Z")  # the note a cannot_run verdict appends to a problem's text
 ROUND_HEADING = re.compile(r"### (?:Earlier Issues|Round \d+ (?:Issues|problems)|Problems Found)")  # "problems", "Problems Found": rounds posted before
 STATUS_HEADERS = ("| # | Issue | Status |", "| # | Problem | Status |")
-FOUND_HEADERS = ("| # | Kind | Where | Issue |", "| # | Kind | Where | Problem |")
+FOUND_HEADERS = ("| # | Severity | Kind | Where | Issue |", "| # | Kind | Where | Issue |", "| # | Kind | Where | Problem |")
 CELL = r"((?:\\\||[^|\n])*?)"  # one table cell: cell() puts a backslash before every pipe
 STATUS_ROW = re.compile(rf"\| (\d+) \| {CELL} \| ({FIXED}|{STILL_OPEN}) \|")
-FOUND_ROW = re.compile(rf"\| (\d+) \| ({KINDS}) \| {CELL} \| {CELL} {TAG} \|")
-FOUND_HEADER = [FOUND_HEADERS[0], "|---|---|---|---|"]
+FOUND_ROW = re.compile(  # a row posted before Keel named the severity has no Severity cell
+    rf"\| (\d+) \| (?:({BLOCKING}) \| )?({KINDS}) \| {CELL} \| {CELL} {TAG} \|")
+FOUND_HEADER = [FOUND_HEADERS[0], "|---|---|---|---|---|"]
+NOTE_HEADER = ["| Severity | Kind | Where | Issue |", "|---|---|---|---|"]
 FULL_TEXT = re.compile(  # a problem with no line comment, folded or, before the fold, as one run of text
     r"(.*?) (?:<details><summary>Details</summary>)?\*\*Why:\*\* .*? \*\*Fix:\*\* .*? \*\*Proof:\*\* (.*?)(?:</details>)?")
-LINE_COMMENT = re.compile(  # a line comment posted before Keel named the kind has no Kind line
-    r"\*\*issue \(blocking\): [^\n]*\*\*\n\n[^\n]*\n\n\*\*Fix:\*\* [^\n]*\n\n"
+LINE_COMMENT = re.compile(  # a line comment posted before Keel named the severity or the kind has none
+    rf"\*\*issue \(blocking(?:, {BLOCKING})?\): "
+    r"[^\n]*\*\*\n\n[^\n]*\n\n\*\*Fix:\*\* [^\n]*\n\n"
     rf"(?:\*\*Kind:\*\* (?:{KINDS})\n\n)?"
     r"<details><summary>Details</summary>\n\n\*\*Found by:\*\* [^\n]* reviewer \([^\n]*\)\n\n\*\*Proven by:\*\* [^\n]*\n\n"
     rf"((?s:.*))\n</details>\n\n{TAG}"
@@ -665,14 +670,24 @@ def text_ok(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def verdict_problem(item, claim, prior):
-    """Return why one verdict is invalid, or None when it is valid; prior tells whether claim is a prior defect."""
+def verdict_problem(item, claim, prior, targets):
+    """Return why one verdict is invalid, or None when it is valid.
+
+    prior tells whether claim is a prior defect, which needs no severity: it was posted as blocking. targets are
+    the ids a duplicate can name: the proven ones that are the pull request's own, so no duplicate hides a problem
+    behind a defect that is not posted.
+    """
     if item.get("verdict") == "cannot_run" and not prior:
         return "cannot_run is for a prior defect only"
+    if item.get("verdict") == "duplicate":
+        if prior:
+            return "duplicate is for a claim of this round only"
+        return None if text_ok(item.get("of")) and item["of"] in targets else \
+            "duplicate needs of, the id of a proven claim that is owned, or of a proven prior defect"
     if item.get("verdict") in ("not_proven", "cannot_run"):
         return None if text_ok(item.get("reason")) else f"{item['verdict']} needs a reason"
     if item.get("verdict") != "proven":
-        return "verdict must be proven, not_proven, or cannot_run"
+        return "verdict must be proven, not_proven, duplicate, or cannot_run"
     proof = item.get("proof")
     kind = proof.get("kind") if isinstance(proof, dict) else None
     fields = {"command": ("command",), "quote": ("source", "text"), "rule": ("source", "text")}.get(kind) \
@@ -685,7 +700,14 @@ def verdict_problem(item, claim, prior):
     has_place = text_ok(item.get("file")) and isinstance(line, int) and not isinstance(line, bool) and line > 0
     if not has_place and (claim.get("where") or "file" in item or "line" in item):
         return "proven needs file and line"
+    if not prior and not (text_ok(item.get("severity")) and SEVERITY.fullmatch(item["severity"])):
+        return "proven needs severity: B1 to B6, or N1 to N5"
     return None
+
+
+def blocks(item):
+    """Tell whether the severity of a new proven defect fails the round."""
+    return re.fullmatch(BLOCKING, item["severity"]) is not None
 
 
 def check_verdicts(verdicts, expected, prior_ids):
@@ -700,8 +722,10 @@ def check_verdicts(verdicts, expected, prior_ids):
         unnamed = f"{len(wrong) - len(named)} malformed" if len(named) < len(wrong) else ""
         listed = " and ".join(part for part in (", ".join(named), unnamed) if part)
         raise ReviewError(1, f"verdicts.json: ids missing, extra, or repeated: {listed}")
+    targets = {item["id"] for item in items
+               if item.get("verdict") == "proven" and (item.get("owned") is True or item["id"] in prior_ids)}
     for item in items:
-        problem = verdict_problem(item, expected[item["id"]], item["id"] in prior_ids)
+        problem = verdict_problem(item, expected[item["id"]], item["id"] in prior_ids, targets)
         if problem:
             raise ReviewError(1, f"verdicts.json: {item['id']}: {problem}")
     return items
@@ -714,7 +738,7 @@ def finish(out):
     can open a ticket for it. A stopped result adds "stopped", the line that tells the owner the next round is
     theirs to decide. A prior defect proven again counts as owned whatever its verdict says: it was posted
     as this pull request's, and stays open until a round marks it fixed. A prior defect whose proof cannot run
-    stays open too, for the owner to check by hand.
+    stays open too, for the owner to check by hand. A new defect with an N severity never fails the round.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     claims = read_json(Path(out) / "claims.json", 2)
@@ -732,8 +756,8 @@ def finish(out):
     proven = [{**item, "proof": scrubbed(item["proof"], out), "owned": item["owned"] or item["id"] in prior_ids}
               for item in items if item["verdict"] == "proven"]
     held = {item["id"]: unrooted(item["reason"], out) for item in items if item["verdict"] == "cannot_run"}
-    defects = [item for item in proven if item["owned"]]
-    result = "clean" if not defects and not held else "stopped" if plan["round"] >= AUTO_ROUNDS else "not_clean"
+    blocking = [item for item in proven if item["owned"] and (item["id"] in prior_ids or blocks(item))]
+    result = "clean" if not blocking and not held else "stopped" if plan["round"] >= AUTO_ROUNDS else "not_clean"
     review, replies = render(plan, result, proven, expected, threads, held)
     for text in [review["body"], *(item["body"] for item in review["comments"]), *(reply for reply, _, _ in replies)]:
         if len(text) > MAX_COMMENT_CHARS:
@@ -757,8 +781,13 @@ def finish(out):
     return shown
 
 
+def comment_url(plan, comment_id):
+    """Return the address of one line comment of the plan's pull request."""
+    return f"https://github.com/{plan['repo']}/pull/{plan['n']}#discussion_r{comment_id}"
+
+
 def link(out, comments_file):
-    """Write review-body.json, the body of review.json with each problem's Where linked to its line comment.
+    """Write review-body.json, the body of review.json with the Where of each problem that has a line comment linked to it.
 
     comments_file holds the posted review's comments, as gh api --paginate --slurp lists them. A comment counts by
     the tag Keel ends it with, and its link is built from the plan and the comment's id, never read from GitHub.
@@ -775,8 +804,8 @@ def link(out, comments_file):
     for item in (item for page in pages for item in page):
         tag = TAG_AT_END.search(item["body"])
         if tag:
-            url = f"https://github.com/{plan['repo']}/pull/{plan['n']}#discussion_r{item['id']}"
-            row = re.compile(rf"^(\| \d+ \| (?:{KINDS}) \| )(`[^\n]*?`)( \| {CELL} <!-- keel-defect id={tag[1]} --> \|)$",
+            url = comment_url(plan, item["id"])
+            row = re.compile(rf"^(\| \d+ \| {BLOCKING} \| (?:{KINDS}) \| )(`[^\n]*?`)( \| {CELL} <!-- keel-defect id={tag[1]} --> \|)$",
                              re.M)
             body, linked = row.subn(lambda found: f"{found[1]}[{found[2]}]({url}){found[3]}", body)
             count += linked
@@ -946,12 +975,13 @@ def place(item, claim, anchors):
 def line_comment(item, claim, spot, seats):
     """Return the line comment of one new problem on spot, its first and last line.
 
-    It holds the subject, why it matters, the fix, the kind of the reviewer that raised it, who found and who proved
-    it with the models of the plan's seats, the proof, and the hidden tag, in the order ticket #43 lists them.
+    It holds the severity, the subject, why it matters, the fix, the kind of the reviewer that raised it, who found
+    and who proved it with the models of the plan's seats, the proof, and the hidden tag, in the order ticket #43 lists them.
+    Ticket #83 added the severity.
     """
     models = {entry["seat"]: entry["model"].capitalize() for entry in seats}
     seat, (first, last) = claim["seat"], spot
-    body = (f"**issue (blocking): {inline(claim['subject'])}**\n\n{inline(sentence(claim['why']))}\n\n"
+    body = (f"**issue (blocking, {item['severity']}): {inline(claim['subject'])}**\n\n{inline(sentence(claim['why']))}\n\n"
             f"**Fix:** {inline(sentence(claim['fix']))}\n\n**Kind:** {KIND[seat]}\n\n"
             f"<details><summary>Details</summary>\n\n**Found by:** {seat.replace('_', '-')} reviewer ({models[seat]})\n\n"
             f"**Proven by:** checker ({models['verifier']}), {HOW[item['proof']['kind']]}\n\n"
@@ -963,18 +993,31 @@ def line_comment(item, claim, spot, seats):
     return comment
 
 
-def found_row(number, item, claim, spot):
-    """Return the summary row of one new problem, with its hidden tag.
+def issue_cells(item, claim, details):
+    """Return the Severity, Kind, Where, and Issue cells of one new problem's summary row.
 
-    The problem is its subject, one line; its line comment says the rest. One with no line comment folds why it
-    matters, the fix, and the proof under Details.
+    The problem is its subject, one line. With details, for one with no line comment to say the rest, why it matters,
+    the fix, and the proof are folded under it.
     """
     where = cell(code(f"{item['file']}:{item['line']}")) if "file" in item else "none"
     text = inline(claim["subject"])
-    if not spot:
+    if details:
         text += (f" <details><summary>Details</summary>**Why:** {inline(sentence(claim['why']))} "
                  f"**Fix:** {inline(sentence(claim['fix']))} **Proof:** {proof_text(item['proof'])}</details>")
-    return f"| {number} | {KIND[claim['seat']]} | {where} | {cell(text)} <!-- keel-defect id={item['id']} --> |"
+    return f"{item['severity']} | {KIND[claim['seat']]} | {where} | {cell(text)}"
+
+
+def note_sections(notes, expected):
+    """Yield the Non-blocking section for notes, the most complete first, down to the empty text.
+
+    First every row has its details, then none has, then rows go from the end, with a line that counts them.
+    """
+    for kept in range(len(notes), 0, -1):
+        for details in (True, False) if kept == len(notes) else (False,):
+            rows = [f"| {issue_cells(item, expected[item['id']], details)} |" for item in notes[:kept]]
+            left = [f"Left out, to keep the review short enough to post: {len(notes) - kept} more.", ""] if kept < len(notes) else []
+            yield "\n".join(["### Non-blocking", "", *NOTE_HEADER, *rows, "", *left, ""])
+    yield ""
 
 
 def status_text(prior, reason):
@@ -990,9 +1033,12 @@ def render(plan, result, proven, expected, threads, held):
     """Return review.json and the (reply, thread, action) of each prior problem whose thread is still there.
 
     A prior problem is still open when the verifier proved it again, or when held maps its id to why its proof
-    cannot run; otherwise it is fixed. The summary lists each with its status. A new owned problem is a numbered row of the summary, numbers going on from plan's next_number, and
-    a line comment too when its line is in a hunk of the pull request's diff. A defect that predates the pull request is not
-    posted. expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
+    cannot run; otherwise it is fixed. The summary lists each with its status. A new owned problem that blocks is a
+    numbered row of the summary, numbers going on from plan's next_number, and a line comment too when its line is in a
+    hunk of the pull request's diff. One that does not block is a row of the Non-blocking table only, with no number,
+    tag, or line comment, so it opens no thread and no later round reads it; that table is the first of note_sections()
+    that leaves the body short enough to post with the links that link() adds. A defect that predates the pull request is
+    not posted. expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
     """
     open_now = {item["id"]: item for item in proven}
     prior_ids = {prior["id"] for prior in plan["prior_defects"]}
@@ -1010,24 +1056,30 @@ def render(plan, result, proven, expected, threads, held):
             replies.append((f"{FIXED} in `{plan['head'][:7]}`.", thread, None if thread["resolved"] else "resolveReviewThread"))
     new = [item for item in proven if item["owned"] and item["id"] not in prior_ids]
     found, comments = [], []
-    for number, item in enumerate(new, plan["next_number"]):
+    for number, item in enumerate(filter(blocks, new), plan["next_number"]):
         claim = expected[item["id"]]
         spot = place(item, claim, plan["anchors"])
         if spot:
             comments.append(line_comment(item, claim, spot, plan["seats"]))
-        found.append(found_row(number, item, claim, spot))
+        found.append(f"| {number} | {issue_cells(item, claim, not spot)} <!-- keel-defect id={item['id']} --> |")
     status = [f"| {prior['number']} | {status_text(prior, held.get(prior['id']))} | "
               f"{STILL_OPEN if prior['id'] in open_now or prior['id'] in held else FIXED} |"
               for prior in plan["prior_defects"]]
-    body = "\n".join([
+    notes = [item for item in new if not blocks(item)]
+    head = "\n".join([
         f"<!-- keel-review round={plan['round']} head={plan['head']} base={plan['merge_base']} result={result} -->",
         f"## Keel review - round {plan['round']}: {PASSED if result == 'clean' else FAILED}",
         "",
         *(["### Earlier Issues", "", STATUS_HEADERS[0], "|---|---|---|", *status, ""]
           if status else []),
         *([f"### Round {plan['round']} Issues", "", *FOUND_HEADER, *found, ""] if found else []),
-        f"Commit reviewed: {plan['head']}",
-    ]) + "\n"
+        "",
+    ])
+    links = len(comments) * len(f"[]({comment_url(plan, '0' * 20)})")  # room for link(): no comment id has over 20 digits
+    for section_text in note_sections(notes, expected):
+        body = f"{head}{section_text}Commit reviewed: {plan['head']}\n"
+        if len(body) + links <= MAX_COMMENT_CHARS:
+            break
     review = {"commit_id": plan["head"], "event": "COMMENT", "body": body, "comments": comments}
     return review, replies
 
@@ -1090,9 +1142,9 @@ def open_defects(series, threads, owners):
     """Return the problems still open after the last round of the series, oldest first, as plan.json holds them.
 
     Walk the rounds in order: a problem the round's Earlier Issues table marks fixed is dropped; the rows of the
-    round's own issues table are added, each with its number, kind, place, and text. Its proof comes from its line
-    comment, or, with none, from the row's own full text; a row whose line comment is gone has no proof. A line
-    comment counts only on the first comment of a thread, by an owner, on a counted round's review, in Keel's exact
+    round's own issues table are added, each with its number, severity (None in a round posted before severities), kind,
+    place, and text. Its proof comes from its line comment, or, with none, from the row's own full text; a row whose
+    line comment is gone has no proof. A line comment counts only on the first comment of a thread, by an owner, on a counted round's review, in Keel's exact
     form, so a tag written anywhere else is never a problem. A line comment with no row raises ReviewError(2). A round posted as an
     issue comment, before Keel posted reviews, counts toward the round number only.
     """
@@ -1114,10 +1166,11 @@ def open_defects(series, threads, owners):
                 still[ids[int(row[1])]]["text"] = row[2]  # the latest round's words for a problem still open
         placed, listed = by_review.get(marker["review"], {}), set()
         for row in found_rows(marker):
-            number, kind, where, text, id_ = int(row[1]), row[2], row[3], row[4], row[5]
+            number, (severity, kind, where, text, id_) = int(row[1]), row.groups()[1:]
             listed.add(id_)
-            defect = {"id": id_, "number": number, "seat": SEAT_OF[kind], "where": None if where == "none" else unwrap(where),
-                      "text": text, "proof": None, "comment": None, "thread": None}
+            defect = {"id": id_, "number": number, "severity": severity, "seat": SEAT_OF[kind],
+                      "where": None if where == "none" else unwrap(where), "text": text, "proof": None,
+                      "comment": None, "thread": None}
             full = FULL_TEXT.fullmatch(text)
             if id_ in placed:
                 defect.update(placed[id_])
@@ -1155,7 +1208,7 @@ def main(argv=None):
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
                        ("run-tests", "run unittest on the round's head checkout inside a sandbox"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
-                       ("link", "link each problem of the posted review to its line comment"),
+                       ("link", "link each problem of the posted review that has a line comment to it"),
                        ("set-thread", "resolve or reopen the thread of one problem of the round before"),
                        ("cleanup", "remove the round's worktree and folder, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")

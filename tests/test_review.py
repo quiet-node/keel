@@ -73,21 +73,23 @@ FENCED = "```\npython3 t.py\n```"
 
 
 def line_comment(id_, subject=SUBJECT, why=WHY, fix=FIX, kind="Correctness", found="correctness reviewer (Sonnet)",
-                 proven="checker (Opus), by running:", proof=FENCED):
-    """Return the body of the line comment Keel posts for one problem."""
-    return (f"**issue (blocking): {subject}**\n\n{why}\n\n**Fix:** {fix}\n\n**Kind:** {kind}\n\n"
+                 proven="checker (Opus), by running:", proof=FENCED, severity=", B1"):
+    """Return the body of the line comment Keel posts for one problem; severity "" gives the form before severities."""
+    return (f"**issue (blocking{severity}): {subject}**\n\n{why}\n\n**Fix:** {fix}\n\n**Kind:** {kind}\n\n"
             f"<details><summary>Details</summary>\n\n**Found by:** {found}\n\n**Proven by:** {proven}\n\n"
             f"{proof}\n</details>\n\n<!-- keel-defect id={id_} -->")
 
 
-def found_row(number, id_, kind="Correctness", where="`src/acme.py:2`", text="empty list returns 1, not 0."):
-    """Return one row of the summary's table of a round's own issues."""
-    return f"| {number} | {kind} | {where} | {text} <!-- keel-defect id={id_} --> |"
+def found_row(number, id_, kind="Correctness", where="`src/acme.py:2`", text="empty list returns 1, not 0.",
+              severity="B1 | "):
+    """Return one row of a round's own issues; severity "" gives the form before severities."""
+    return f"| {number} | {severity}{kind} | {where} | {text} <!-- keel-defect id={id_} --> |"
 
 
 def found_table(*rows):
     """Return the Round 1 Issues section of a summary, as the text after the title."""
-    return "\n\n### Round 1 Issues\n\n| # | Kind | Where | Issue |\n|---|---|---|---|\n" + "\n".join(rows) + "\n"
+    return ("\n\n### Round 1 Issues\n\n| # | Severity | Kind | Where | Issue |\n|---|---|---|---|---|\n"
+            + "\n".join(rows) + "\n")
 
 
 def pull_request(head, comments=(), body="Closes #7", cross=False):
@@ -103,8 +105,8 @@ def claim_block(seat, number=1, where="`src/acme.py:2`", subject=SUBJECT):
 
 
 def proven(id_, owned=True, **extra):
-    """Return a proven verdict with a command proof."""
-    return {"id": id_, "verdict": "proven", "owned": owned, "file": "src/acme.py", "line": 2,
+    """Return a proven verdict with a command proof, blocking as wrong behavior unless extra says otherwise."""
+    return {"id": id_, "verdict": "proven", "owned": owned, "severity": "B1", "file": "src/acme.py", "line": 2,
             "text": "empty list returns 1, not 0", "proof": {"kind": "command", "command": "python3 t.py"}, **extra}
 
 
@@ -365,16 +367,26 @@ class PlanReviews(ReviewCase):
         linked = "[`src/acme.py:1`](https://github.com/acme/widgets/pull/12#discussion_r9001)"
         body = found_table(found_row(1, "R1-C1", where=linked),
                            found_row(2, "R1-C2", "Security", "`src/other.py:9`",
-                                     "A \\\\\\| B. **Why:** W. **Fix:** F. **Proof:** `x` fails at head."))
+                                     "A \\\\\\| B. **Why:** W. **Fix:** F. **Proof:** `x` fails at head.", "B2 | "))
         plan = self.plan(reviews=[review_of(1, first, rest=body, id_=101)],
                          threads=[thread(line_comment("R1-C1"), 101, comment_id="9001", node="PRRT_a", line=3)])
         self.assertEqual(plan["prior_defects"], [  # a range comment's thread names its last line; the row its first
-            {"id": "R1-C1", "number": 1, "seat": "correctness", "where": "src/acme.py:1",
+            {"id": "R1-C1", "number": 1, "severity": "B1", "seat": "correctness", "where": "src/acme.py:1",
              "text": "empty list returns 1, not 0.", "proof": FENCED, "comment": "9001", "thread": "PRRT_a"},
-            {"id": "R1-C2", "number": 2, "seat": "security", "where": "src/other.py:9", "text": "A \\\\\\| B.",
+            {"id": "R1-C2", "number": 2, "severity": "B2", "seat": "security", "where": "src/other.py:9", "text": "A \\\\\\| B.",
              "proof": "`x` fails at head.", "comment": None, "thread": None},
         ])
         self.assertEqual(plan["next_number"], 3)
+
+    def test_a_round_posted_before_severities_reads_back_with_none(self):
+        first = self.head
+        self.new_head("a = 3\n")
+        body = ("\n\n### Round 1 Issues\n\n| # | Kind | Where | Issue |\n|---|---|---|---|\n"
+                + found_row(1, "R1-C1", "Security", severity="") + "\n")
+        plan = self.plan(reviews=[review_of(1, first, rest=body, id_=101)],
+                         threads=[thread(line_comment("R1-C1", severity=""), 101, comment_id="9001", node="PRRT_a")])
+        self.assertEqual([(item["id"], item["severity"], item["seat"], item["thread"]) for item in plan["prior_defects"]],
+                         [("R1-C1", None, "security", "PRRT_a")])
 
     def test_a_line_comment_with_crlf_line_endings_reads_back(self):
         first = self.head
@@ -429,7 +441,7 @@ class PlanReviews(ReviewCase):
         first, second = self.head, self.new_head("a = 3\n")
         one = review_of(1, first, rest=found_table(found_row(1, "R1-C1")), id_=101)
         self.assertEqual(self.plan(reviews=[one])["prior_defects"], [
-            {"id": "R1-C1", "number": 1, "seat": "correctness", "where": "src/acme.py:2",
+            {"id": "R1-C1", "number": 1, "severity": "B1", "seat": "correctness", "where": "src/acme.py:2",
              "text": "empty list returns 1, not 0.", "proof": None, "comment": None, "thread": None}])
         self.new_head("a = 4\n")
         status = "\n\n### Round 1 problems\n\n| # | Problem | Status |\n|---|---|---|\n| 1 | a. | \u2705 Fixed |\n"
@@ -739,7 +751,7 @@ GOLDEN_TEXT = ("Text like `GH-12` or a 40-character commit hash passes through `
 GOLDEN_COMMAND = ('import review\nt = review.inline("see GH-12 and a5c3785ed8d6a35868bc169f07e40e889087fd2e")\n'
                   'assert "GH-12" not in t   # fails at 14a91ab')
 GOLDEN_COMMENT = (
-    "**issue (blocking): Reviewer text can turn into links to unrelated issues**\n"
+    "**issue (blocking, B2): Reviewer text can turn into links to unrelated issues**\n"
     "\n"
     "Keel posts reviewer text in this comment. If that text contains `GH-12` or a commit hash, GitHub turns it into "
     "a link. That links an unrelated issue (`#12`) and adds a \"mentioned in this pull request\" note to it, "
@@ -769,7 +781,7 @@ GOLDEN_COMMENT = (
 
 def prior(id_, text="Old.", thread_id=None, comment=None, seat="correctness", where="src/acme.py:2", number=1):
     """Return one prior defect as plan.json holds it."""
-    return {"id": id_, "number": number, "seat": seat, "where": where, "text": text, "proof": FENCED,
+    return {"id": id_, "number": number, "severity": "B1", "seat": seat, "where": where, "text": text, "proof": FENCED,
             "comment": comment, "thread": thread_id}
 
 
@@ -845,6 +857,149 @@ class Finish(unittest.TestCase):
             with self.subTest(broken=broken):
                 self.write(verdicts=[proven("R1-C1", **broken)])
                 self.assertStops(1)
+
+    def test_proven_needs_a_known_severity(self):
+        for severity in (None, "", "B0", "B7", "N6", "blocking", "b2", "B2\n", ["B2"], 2):
+            with self.subTest(severity=severity):
+                self.write(verdicts=[proven("R1-C1", severity=severity)])
+                self.assertIn("R1-C1: proven needs severity: B1 to B6, or N1 to N5", str(self.assertStops(1)))
+        self.write(verdicts=[{k: v for k, v in proven("R1-C1").items() if k != "severity"}])
+        self.assertIn("proven needs severity", str(self.assertStops(1)))
+
+    def test_every_b_severity_fails_the_round_and_shows_in_its_row_and_comment(self):
+        for severity in ("B1", "B2", "B3", "B4", "B5", "B6"):
+            with self.subTest(severity=severity):
+                self.write(verdicts=[proven("R1-C1", severity=severity)])
+                shown, posted_review, _ = self.finish()
+                self.assertEqual(shown["result"], "not_clean")
+                self.assertEqual([item["body"] for item in posted_review["comments"]],
+                                 [line_comment("R1-C1", severity=f", {severity}")])
+                self.assertIn(found_row(1, "R1-C1", text=SUBJECT, severity=f"{severity} | ") + "\n", posted_review["body"])
+
+    def test_golden_round_with_only_non_blocking_findings_is_clean(self):
+        ids = [f"R1-C{number}" for number in range(1, 6)]
+        for number in (1, review.AUTO_ROUNDS):
+            with self.subTest(round=number):
+                self.write(number=number, claims=ids, reviews=[review_of(k, "c" * 40, id_=k) for k in range(1, number)],
+                           verdicts=[proven(id_, severity=f"N{k}") for k, id_ in enumerate(ids, 1)])
+                shown, posted_review, replies = self.finish()
+                self.assertEqual((shown, replies), ({"result": "clean", "pre_existing": []}, []))
+                rows = "".join(f"| N{k} | Correctness | `src/acme.py:2` | {SUBJECT} <details><summary>Details</summary>"
+                               f"**Why:** {WHY} **Fix:** {FIX} **Proof:** `python3 t.py` fails at head.</details> |\n"
+                               for k in range(1, 6))
+                self.assertEqual(posted_review, {
+                    "commit_id": self.head, "event": "COMMENT", "comments": [],
+                    "body": self.head_lines(number, "clean", PASSED) + (
+                        "### Non-blocking\n\n| Severity | Kind | Where | Issue |\n|---|---|---|---|\n"
+                        f"{rows}\nCommit reviewed: {self.head}\n")})
+
+    def test_a_non_blocking_finding_takes_no_number_from_a_blocking_one(self):
+        self.write(claims=("R1-C1", "R1-C2"), next_number=4,
+                   verdicts=[proven("R1-C1", severity="N3"), proven("R1-C2", severity="B4")])
+        shown, posted_review, _ = self.finish()
+        self.assertEqual((shown["result"], [item["body"] for item in posted_review["comments"]]),
+                         ("not_clean", [line_comment("R1-C2", severity=", B4")]))
+        self.assertIn("| 4 | B4 | Correctness |", posted_review["body"])
+        self.assertNotIn("R1-C1", posted_review["body"])
+        (self.out / "review-comments.json").write_text(
+            json.dumps([[{"id": 9, "body": posted_review["comments"][0]["body"]}]]), encoding="utf-8")
+        self.assertEqual(review.link(self.out, self.out / "review-comments.json"), 1)
+
+    def test_non_blocking_details_never_make_the_review_too_long(self):
+        ids = [f"R1-C{number}" for number in range(1, 41)]
+        self.write(claims=ids, verdicts=[proven(id_, severity="N1", proof={"kind": "command", "command": "x" * 2000})
+                                         for id_ in ids])
+        shown, posted_review, _ = self.finish()
+        self.assertEqual(shown["result"], "clean")
+        self.assertLessEqual(len(posted_review["body"]), review.MAX_COMMENT_CHARS)
+        self.assertEqual(posted_review["body"].count(f"| N1 | Correctness | `src/acme.py:2` | {SUBJECT} |\n"), 40)
+
+    def test_non_blocking_details_leave_room_for_every_link(self):
+        notes = [f"R1-C{number}" for number in range(3, 43)]
+        claims, note = ("R1-C1", "R1-C2", *notes), {"severity": "N1"}
+
+        def finish(size):
+            """Finish a round of two blocking problems and 40 notes whose proofs add size characters; return the review."""
+            self.write(claims=claims, verdicts=[proven("R1-C1"), proven("R1-C2"), *(
+                proven(id_, proof={"kind": "command", "command": "x" * (size // 40 + (k < size % 40))}, **note)
+                for k, id_ in enumerate(notes))])
+            return self.finish()[1]
+
+        spare = review.MAX_COMMENT_CHARS - len(finish(4000)["body"]) + 4000
+        for under in (0, 1, 60, 130, 200, 1000):
+            with self.subTest(under=under):
+                comments = finish(spare - under)["comments"]
+                (self.out / "review-comments.json").write_text(json.dumps(
+                    [[{"id": 10 ** 12 + k, "body": item["body"]} for k, item in enumerate(comments)]]), encoding="utf-8")
+                self.assertEqual(review.link(self.out, self.out / "review-comments.json"), 2)
+        self.assertIn("<details>", finish(spare - 1000)["body"])
+
+    def test_non_blocking_rows_never_make_the_review_too_long(self):
+        blocking, notes = ("R1-C1", "R1-C2"), [f"R1-C{number}" for number in range(3, 23)]
+        self.write(claims=blocking, verdicts=[proven(id_) for id_ in blocking])
+        shortest = self.finish()[1]["body"]
+        self.write(claims=(*blocking, *notes), verdicts=[*map(proven, blocking), *(proven(id_, severity="N1") for id_ in notes)])
+        links = 2 * len(f"[]({review.comment_url(review.read_json(self.out / 'plan.json', 2), '0' * 20)})")
+        for room in (0, 1, 150, 300, 600, 1200, 5000):
+            with self.subTest(room=room), mock.patch.object(review, "MAX_COMMENT_CHARS", len(shortest) + links + room):
+                shown, posted_review, _ = self.finish()
+                body = posted_review["body"]
+                self.assertEqual((shown["result"], len(posted_review["comments"])), ("not_clean", 2))
+                self.assertLessEqual(len(body) + links, review.MAX_COMMENT_CHARS)
+                left = re.search(r"^Left out, to keep the review short enough to post: (\d+) more\.$", body, re.M)
+                if room <= 150:  # too little for the heading, one row, and the count
+                    self.assertEqual(body, shortest)
+                else:
+                    self.assertEqual(body.count("| N1 |") + (int(left[1]) if left else 0), 20)
+
+    def test_a_prior_defect_needs_no_severity_and_always_blocks(self):
+        for extra in ({}, {"severity": "N1"}):
+            with self.subTest(extra=extra):
+                verdict = {k: v for k, v in proven("R1-C1").items() if k != "severity"}
+                self.write(number=2, prior=[prior("R1-C1")], claims=(), verdicts=[{**verdict, **extra}],
+                           reviews=[review_of(1, "c" * 40, id_=101)])
+                shown, posted_review, _ = self.finish()
+                self.assertEqual(shown["result"], "not_clean")
+                self.assertIn("| 1 | Old. | \u274c Still open |", posted_review["body"])
+
+    def test_a_duplicate_is_not_posted(self):
+        self.write(claims=("R1-C1", "R1-C2"), verdicts=[{"id": "R1-C1", "verdict": "duplicate", "of": "R1-C2"},
+                                                        proven("R1-C2")])
+        shown, posted_review, _ = self.finish()
+        self.assertEqual((shown["result"], [item["body"] for item in posted_review["comments"]]),
+                         ("not_clean", [line_comment("R1-C2")]))
+        self.assertNotIn("R1-C1", posted_review["body"])
+
+    def test_a_duplicate_of_an_open_prior_defect_opens_no_second_thread(self):
+        self.write(number=2, prior=[prior("R1-C1")], claims=("R2-C1",), reviews=[review_of(1, "c" * 40, id_=101)],
+                   verdicts=[proven("R1-C1"), {"id": "R2-C1", "verdict": "duplicate", "of": "R1-C1"}])
+        shown, posted_review, _ = self.finish()
+        self.assertEqual((shown["result"], posted_review["comments"]), ("not_clean", []))
+
+    def test_a_duplicate_names_a_proven_claim(self):
+        for of, other in ((None, proven("R1-C2")), (["R1-C2"], proven("R1-C2")), ("R1-C1", proven("R1-C2")),
+                          ("R1-C9", proven("R1-C2")), ("R1-C2", refuted("R1-C2")),
+                          ("R1-C2", {"id": "R1-C2", "verdict": "duplicate", "of": "R1-C1"})):
+            with self.subTest(of=of, other=other["verdict"]):
+                self.write(claims=("R1-C1", "R1-C2"), verdicts=[{"id": "R1-C1", "verdict": "duplicate", "of": of}, other])
+                self.assertIn("R1-C1: duplicate needs of, the id of a proven claim", str(self.assertStops(1)))
+
+    def test_a_duplicate_never_names_a_defect_that_predates_the_pull_request(self):
+        for severity in ("B2", "N1"):
+            with self.subTest(severity=severity):
+                self.write(claims=("R1-C1", "R1-C2"), verdicts=[proven("R1-C1", owned=False, severity=severity),
+                                                                {"id": "R1-C2", "verdict": "duplicate", "of": "R1-C1"}])
+                self.assertIn("R1-C2: duplicate needs of, the id of a proven claim", str(self.assertStops(1)))
+
+    def test_a_duplicate_may_name_an_open_prior_defect_whatever_its_owned_says(self):
+        self.write(number=2, prior=[prior("R1-C1")], claims=("R2-C1",), reviews=[review_of(1, "c" * 40, id_=101)],
+                   verdicts=[proven("R1-C1", owned=False), {"id": "R2-C1", "verdict": "duplicate", "of": "R1-C1"}])
+        self.assertEqual(self.finish()[0]["result"], "not_clean")
+
+    def test_a_prior_defect_is_never_a_duplicate(self):
+        self.write(number=2, prior=[prior("R1-C1")], claims=("R2-C1",),
+                   verdicts=[{"id": "R1-C1", "verdict": "duplicate", "of": "R2-C1"}, proven("R2-C1")])
+        self.assertIn("R1-C1: duplicate is for a claim of this round only", str(self.assertStops(1)))
 
     def test_not_proven_needs_reason(self):
         self.write(verdicts=[{"id": "R1-C1", "verdict": "not_proven"}])
@@ -1051,7 +1206,7 @@ class Finish(unittest.TestCase):
                     if k not in ("file", "line")}
         self.write(claims=("R1-C1", "R1-C2", "R1-C3"), seats={"R1-C1": "security"}, wheres={"R1-C2": None},
                    texts={"R1-C1": {"subject": GOLDEN_SUBJECT, "why": GOLDEN_WHY, "fix": GOLDEN_FIX}},
-                   verdicts=[proven("R1-C1", text=GOLDEN_TEXT, proof={"kind": "command", "command": GOLDEN_COMMAND}),
+                   verdicts=[proven("R1-C1", severity="B2", text=GOLDEN_TEXT, proof={"kind": "command", "command": GOLDEN_COMMAND}),
                              unplaced, proven("R1-C3", owned=False)])
         shown, posted_review, replies = self.finish()
         self.assertEqual((shown["result"], [item["id"] for item in shown["pre_existing"]], replies),
@@ -1063,10 +1218,10 @@ class Finish(unittest.TestCase):
                 self.head_lines(1, "not_clean", FAILED)
                 + "### Round 1 Issues\n"
                 "\n"
-                "| # | Kind | Where | Issue |\n"
-                "|---|---|---|---|\n"
-                f"| 1 | Security | `src/acme.py:2` | {GOLDEN_SUBJECT} <!-- keel-defect id=R1-C1 --> |\n"
-                f"| 2 | Correctness | none | {SUBJECT} <details><summary>Details</summary>**Why:** {WHY} "
+                "| # | Severity | Kind | Where | Issue |\n"
+                "|---|---|---|---|---|\n"
+                f"| 1 | B2 | Security | `src/acme.py:2` | {GOLDEN_SUBJECT} <!-- keel-defect id=R1-C1 --> |\n"
+                f"| 2 | B1 | Correctness | none | {SUBJECT} <details><summary>Details</summary>**Why:** {WHY} "
                 f"**Fix:** {FIX} **Proof:** `README.md:3` reads `key = 1`.</details> <!-- keel-defect id=R1-C2 --> |\n"
                 "\n"
                 f"Commit reviewed: {self.head}\n"),
@@ -1083,7 +1238,7 @@ class Finish(unittest.TestCase):
         linked = json.loads((self.out / "review-body.json").read_text())["body"]
         url = "https://github.com/acme/widgets/pull/12#discussion_r4988393751"
         self.assertEqual(linked, posted_review["body"].replace(
-            "| 1 | Security | `src/acme.py:2` |", f"| 1 | Security | [`src/acme.py:2`]({url}) |"))
+            "| 1 | B2 | Security | `src/acme.py:2` |", f"| 1 | B2 | Security | [`src/acme.py:2`]({url}) |"))
 
     def test_link_refuses_malformed_pages(self):
         self.write(verdicts=[proven("R1-C1")])
@@ -1122,9 +1277,9 @@ class Finish(unittest.TestCase):
                 "\n"
                 "### Round 2 Issues\n"
                 "\n"
-                "| # | Kind | Where | Issue |\n"
-                "|---|---|---|---|\n"
-                f"| 4 | Correctness | `src/acme.py:1` | {SUBJECT} <!-- keel-defect id=R2-C1 --> |\n"
+                "| # | Severity | Kind | Where | Issue |\n"
+                "|---|---|---|---|---|\n"
+                f"| 4 | B1 | Correctness | `src/acme.py:1` | {SUBJECT} <!-- keel-defect id=R2-C1 --> |\n"
                 "\n"
                 f"Commit reviewed: {self.head}\n"),
             "comments": [{"path": "src/acme.py", "line": 1, "side": "RIGHT", "body": line_comment("R2-C1")}],
@@ -1346,7 +1501,7 @@ class SummaryRoundTrip(ReviewCase):
                            ("tests", "No claims.")):
             (self.out / f"answer-{seat}.md").write_text(text, encoding="utf-8")
         review.verify_prompt(self.out, self.repo.root)
-        verdict = {"id": "R1-C1", "verdict": "proven", "owned": True, "text": "a \\| b | c", "file": "a\\|b.py",
+        verdict = {"id": "R1-C1", "verdict": "proven", "owned": True, "severity": "B1", "text": "a \\| b | c", "file": "a\\|b.py",
                    "line": 99, "proof": {"kind": "command", "command": "grep 'a\\|b' f\\|g"}}
         for name, value in (("pr-now", pull_request(self.head)), ("reviews-now", [[]]), ("threads-now", thread_pages()),
                             ("verdicts", {"claims": [verdict]})):
@@ -1387,6 +1542,21 @@ class Rounds(ReviewCase):
                 for entry in replies]
         return plan, result, written, read
 
+    def test_the_next_round_reads_each_severity_and_no_non_blocking_finding(self):
+        _, result, one, _ = self.round(
+            {"correctness": claim_block("correctness"), "security": claim_block("security"),
+             "tests": claim_block("tests", where="none")},
+            [proven("R1-C1", severity="N2", line=1), proven("R1-C2", severity="B2", line=1),
+             proven("R1-C3", severity="B3", file="src/other.py", line=9)], [], [], 101)
+        self.assertEqual((result, len(one["comments"])), ("not_clean", 1))
+        self.assertIn("### Non-blocking", one["body"])
+        rest, threads = posted(one, 101)
+        self.new_head("a = 3\n")
+        plan = self.plan(reviews=[rest], threads=threads)
+        self.assertEqual([(item["id"], item["number"], item["severity"], bool(item["thread"]))
+                          for item in plan["prior_defects"]], [("R1-C2", 1, "B2", True), ("R1-C3", 2, "B3", False)])
+        self.assertEqual(plan["next_number"], 3)
+
     def test_three_rounds(self):
         first = self.head
         unplaced = {k: v for k, v in proven("R1-C2").items() if k not in ("file", "line")}
@@ -1395,7 +1565,7 @@ class Rounds(ReviewCase):
              "security": claim_block("security", where="none")},
             [proven("R1-C1", line=1), unplaced], [], [], 101)
         self.assertEqual((result, [item["line"] for item in one["comments"]], replies), ("not_clean", [1], []))
-        self.assertIn("| 1 | Correctness | [`src/acme.py:1`](https://github.com/acme/widgets/pull/12#discussion_r1011) |",
+        self.assertIn("| 1 | B1 | Correctness | [`src/acme.py:1`](https://github.com/acme/widgets/pull/12#discussion_r1011) |",
                       one["body"])
         rest1, threads1 = posted(one, 101, time="2026-12-19T10:00:00Z")
 
@@ -2134,7 +2304,7 @@ class Main(ReviewCase):
         self.finish_ready([{"id": "R1-C1", "verdict": "maybe"}])
         code, out, err = self.run_main("finish", "--out", str(self.out))
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("verdict must be proven, not_proven, or cannot_run", err)
+        self.assertIn("verdict must be proven, not_proven, duplicate, or cannot_run", err)
         self.assertFalse((self.out / "review.json").exists())
 
     def test_help_runs_from_another_folder(self):
