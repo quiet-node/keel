@@ -12,7 +12,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`, or as
 
 **Permissions.** The skill pre-approves only commands that read, and the cleanup step, which removes only what its round made. Every other step asks under the session's own permission rules: each script run, each fetch, each write to `<tmp>`, the worktree, and each post.
 
-`review.py` is `${CLAUDE_PLUGIN_ROOT}/skills/review/review.py`. Each run exits 0 when done, 1 when an agent answer is invalid, and 2 when the round stops: show its message to the owner and stop. Any other exit: show the error to the owner and stop.
+`review.py` is `${CLAUDE_PLUGIN_ROOT}/skills/review/review.py`. Each run exits 0 when done, 1 when an agent answer is invalid, and 2 when the round stops: show its message to the owner and stop. Any other exit: show the error to the owner and stop. Once the review is posted, a failed run stops nothing: step 9 says to go on.
 
 **Cleanup.** Once step 3 has run `plan`, every stop, for any reason and on any result, first runs `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out <tmp>`. It removes the head worktree `<tmp>/head` with git, and then `<tmp>` itself, which holds the round's scratch root `<tmp>/scratch`, where `review.py` makes each agent's scratch folder. It removes nothing else: it refuses a folder `plan` did not mark, a head that is a symlink, and a worktree not detached at the planned head. That covers an exit 2 or `"done": "clean"` from `plan`, a clean, not clean, or stopped result, an exit 1 or 2 of any later run, a failed post, and the end of step 9. Never remove these folders another way.
 
@@ -55,7 +55,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`, or as
 
    Exit 1 means the verifier's answer is invalid: start one fresh verifier with the same prompt plus the error line, once, which writes its answer over `<tmp>/verdicts.json`, and run `finish` again; a second exit 1: tell the owner, and stop. Exit 2 (the head moved, or a round appeared): post nothing, and tell the owner.
 
-9. **Post.** Every post sends a file `finish` wrote; never pass a body as inline text or build JSON in the shell.
+9. **Post.** Every post sends a file `review.py` wrote; never pass a body as inline text or build JSON in the shell.
    - Post the review: `gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id`, and note the id it prints as `<review>`. If it fails, post nothing more, and tell the owner.
    - Link each problem of the summary to its line comment. Run these two, in order:
 

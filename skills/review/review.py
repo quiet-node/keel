@@ -23,7 +23,9 @@ Everything that decides a round lives here, so the lead never computes a
 result and never reads the diff or the pull request body.
 
 Exit 0 when done, 1 when an agent answer is invalid and that agent runs again,
-2 when the round stops and the owner is told. Standard library only.
+2 when the round stops and the owner is told; a link or set-thread that fails
+exits 2 too, but the review is posted by then, so the round goes on. Standard
+library only.
 """
 
 import argparse
@@ -97,7 +99,7 @@ GH_TIMEOUT = 60  # seconds
 
 
 class ReviewError(Exception):
-    """A problem that ends a command, with its exit code: 1 runs the agent again, 2 stops the round."""
+    """A problem that ends a command, with its exit code: 1 runs the agent again, 2 is any other failure."""
 
     def __init__(self, code, message):
         super().__init__(message)
