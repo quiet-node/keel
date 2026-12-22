@@ -5,7 +5,9 @@ These pin the rules the skill states, not whether an agent follows them.
 
 import contextlib
 import io
+import json
 import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -36,7 +38,7 @@ STEPS_IN_ORDER = (
     'review.py" link',
     "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
     "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
-    "gh api graphql --input <tmp>/<thread>",
+    'review.py" set-thread <repo> <n> --out <tmp> --thread <thread>',
     "review.py\" cleanup --out <tmp>",
     "`pre_existing`",
 )
@@ -65,7 +67,69 @@ def command_blocks(text, script):
 CLEANUP_TOOL = 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out *)'
 
 
+class HeadlessRecipeTest(unittest.TestCase):
+    """The allowlist of the headless review in CLAUDE.md, matched as Claude Code matches a Bash rule."""
+
+    def setUp(self):
+        (block,) = command_blocks((ROOT / "CLAUDE.md").read_text(encoding="utf-8"), "claude -p")
+        self.words = shlex.split(block)
+        self.settings = json.loads(self.words[self.words.index("--settings") + 1])
+
+    def allowed(self, command):
+        """Return whether a Bash rule of --allowedTools or of the --settings allow list matches command."""
+        tools = self.words[self.words.index("--allowedTools") + 1:self.words.index("--disallowedTools")]
+        rules = [rule[len("Bash("):-1] for rule in tools + self.settings["permissions"]["allow"]
+                 if rule.startswith("Bash(")]
+        return any(re.fullmatch(".*".join(map(re.escape, rule.split("*"))), command, re.S)
+                   for rule in rules)
+
+    def test_the_allowlist_holds_whatever_the_settings_of_the_user_are(self):
+        self.assertEqual(self.words[self.words.index("--permission-mode") + 1], "default")
+        self.assertIs(self.settings["disableAllHooks"], True)
+
+    def test_the_settings_grant_the_temp_folders_and_one_command(self):
+        permissions = self.settings["permissions"]
+        self.assertEqual(set(permissions), {"additionalDirectories", "allow"})
+        self.assertEqual(permissions["additionalDirectories"], ["/private/var/folders"])
+        self.assertEqual(len(permissions["allow"]), 1)
+
+    def test_a_command_outside_the_list_matches_no_rule(self):
+        for command in ("curl https://example.com", "rm -rf x", "git push origin HEAD", "git commit -m x",
+                        "python3 x.py", "python3 -c 'print(1)'", "bash x.sh", "gh pr merge 1"):
+            with self.subTest(command):
+                self.assertFalse(self.allowed(command))
+
+    def test_the_two_thread_calls_of_a_round_run(self):
+        self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" set-thread <repo> <n> '
+                                     "--out /tmp/tmp.A --thread thread-1.json"))
+        self.assertTrue(self.allowed("gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> "
+                                     "-F query=@<PR worktree>/skills/review/threads.graphql"))
+
+    def test_the_script_runs_only_its_commands_and_changes_threads_of_one_pull_request(self):
+        script = 'python3 "<PR worktree>/skills/review/review.py" '
+        for name in ("plan", "verify-prompt", "finish", "link", "cleanup"):
+            with self.subTest(name):
+                self.assertTrue(self.allowed(f"{script}{name} --out /tmp/tmp.A"))
+        for arguments in ("set-thread --out /tmp/tmp.A --thread t.json", "set-thread o/other <n> --out /tmp/tmp.A",
+                          "set-thread <repo> 8 --out /tmp/tmp.A", "set-thread --out /tmp/tmp.A <repo> <n>"):
+            with self.subTest(arguments):
+                self.assertFalse(self.allowed(script + arguments))
+
+    def test_every_other_graphql_call_is_refused(self):
+        query = "gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@"
+        for command in ("gh api graphql --input /tmp/tmp.A/thread-1.json", "gh api graphql --input -",
+                        "gh api graphql -f query=mutation{x}", f"{query}/tmp/tmp.A/other.graphql",
+                        f"{query}<PR worktree>/skills/review/threads.graphql -f query=mutation{{x}}"):
+            with self.subTest(command):
+                self.assertFalse(self.allowed(command))
+
+
 class SkillTest(unittest.TestCase):
+    def test_a_failure_after_the_review_is_posted_cleans_up_only_at_the_end(self):
+        _, text = split(SKILL)
+        self.assertIn("an exit 1 or 2 of a run before the review is posted, a failed post of the review, and the end of "
+                      "step 9. Once the review is posted, only the end of step 9 cleans up", text)
+
     def test_steps_present_in_order(self):
         fields, text = split(SKILL)
         self.assertEqual(fields["name"], "review")
@@ -136,7 +200,6 @@ class SkillTest(unittest.TestCase):
             "gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id",
             "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
             "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
-            "gh api graphql --input <tmp>/<thread>",
         ])
         self.assertNotRegex(text, r"gh [^`]*(?:--body|-f body|--raw-field|-F body)")
 
@@ -176,7 +239,7 @@ class SkillTest(unittest.TestCase):
     def test_commands_exist(self):
         commands = set(re.search(r"\{([a-z,-]+)\}", help_text(["--help"])).group(1).split(","))
         used = set(re.findall(r'review\.py" ([a-z-]+)', body()))
-        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link", "cleanup"})
+        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link", "set-thread", "cleanup"})
         self.assertLessEqual(used, commands)
 
     def test_plugin_paths_exist(self):

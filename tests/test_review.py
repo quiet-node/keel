@@ -1387,6 +1387,111 @@ class Finish(unittest.TestCase):
         return caught.exception
 
 
+class SetThread(unittest.TestCase):
+    """set-thread resolves or reopens one of the round's threads, on the named pull request only, and nothing else."""
+
+    PLACE = {"number": 7, "repository": {"nameWithOwner": "o/r"}}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.out = Path(folder.name)
+        prior_defects = [prior("R1-C1", thread_id="PRRT_a"), prior("R1-C2", comment=None, thread_id=None)]
+        (self.out / "plan.json").write_text(json.dumps({"prior_defects": prior_defects}), encoding="utf-8")
+
+    def run_main(self, request, node=None, stubs=()):
+        """Run set-thread for o/r 7 on request; return the exit code, stdout, stderr, and the gh calls.
+
+        gh is stubbed: it answers the lookup with node, by default a thread of o/r 7, unless stubs gives its results.
+        """
+        (self.out / "thread-1.json").write_text(json.dumps(request), encoding="utf-8")
+        found = json.dumps({"data": {"node": {"pullRequest": self.PLACE} if node is None else node}}).encode()
+        stubs = stubs or [subprocess.CompletedProcess([], 0, found, b""), subprocess.CompletedProcess([], 0, b"{}", b"")]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(review.subprocess, "run", side_effect=stubs) as run, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = review.main(["set-thread", "o/r", "7", "--out", str(self.out), "--thread", "thread-1.json"])
+        return code, out.getvalue(), err.getvalue(), run.call_args_list
+
+    def test_sends_the_resolve_and_the_reopen_request(self):
+        for query in (RESOLVE, UNRESOLVE):
+            with self.subTest(query=query):
+                request = {"query": query, "variables": {"threadId": "PRRT_a"}}
+                code, out, _, calls = self.run_main(request)
+                self.assertEqual((code, json.loads(out)), (0, {"thread": "PRRT_a"}))
+                self.assertEqual([json.loads(call.kwargs["input"]) for call in calls],
+                                 [{"query": review.THREAD_PLACE, "variables": {"threadId": "PRRT_a"}}, request])
+                for call in calls:
+                    self.assertEqual(call.args, (["gh", "api", "graphql", "--input", "-"],))
+                    self.assertEqual(call.kwargs["timeout"], review.GH_TIMEOUT)
+
+    def test_refuses_a_thread_of_another_pull_request_that_a_forged_plan_names(self):
+        (self.out / "plan.json").write_text(json.dumps({
+            "repo": "o/r", "n": 7, "prior_defects": [prior("R1-C1", thread_id="PRRT_foreign")]}), encoding="utf-8")
+        request = {"query": RESOLVE, "variables": {"threadId": "PRRT_foreign"}}
+        for name, node in {
+            "another pull request": {"pullRequest": {**self.PLACE, "number": 8}},
+            "another repository": {"pullRequest": {**self.PLACE, "repository": {"nameWithOwner": "o/other"}}},
+            "not a review thread": {},
+        }.items():
+            with self.subTest(name):
+                code, out, err, calls = self.run_main(request, node)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("PRRT_foreign: not a thread of o/r 7", err)
+                (call,) = calls
+                self.assertEqual(json.loads(call.kwargs["input"])["query"], review.THREAD_PLACE)
+
+    def test_a_plan_without_a_readable_list_of_problems_exits_2_before_gh(self):
+        request = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
+        for plan in ({}, {"prior_defects": None}, {"prior_defects": ["x"]}, {"prior_defects": [{}]}):
+            with self.subTest(plan):
+                (self.out / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+                code, out, err, calls = self.run_main(request)
+                self.assertEqual((code, out, calls), (2, "", []))
+                self.assertIn("plan.json: cannot read the threads of the earlier problems", err)
+
+    def test_an_unreadable_answer_to_the_lookup_exits_2_and_changes_nothing(self):
+        request = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
+        for answer in (b"", b"<html>", b"\xff", b"[]", b"{}", b'{"data": null}'):
+            with self.subTest(answer):
+                code, out, err, calls = self.run_main(request, stubs=[subprocess.CompletedProcess([], 0, answer, b"")])
+                self.assertEqual((code, out, len(calls)), (2, "", 1))
+                self.assertIn("PRRT_a: cannot read the answer of gh about its pull request", err)
+
+    def test_a_second_pull_request_in_the_arguments_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+            review.main(["set-thread", "o/r", "7", "o/other", "8", "--out", str(self.out), "--thread", "thread-1.json"])
+        self.assertEqual(stopped.exception.code, 2)
+
+    def test_refuses_any_other_request(self):
+        good = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
+        merge = "mutation($threadId: ID!) { mergePullRequest(input: {pullRequestId: $threadId}) { clientMutationId } }"
+        for name, request in {
+            "another mutation": {**good, "query": merge},
+            "a second mutation": {**good, "query": f"{RESOLVE} {merge}"},
+            "a thread of no prior problem": {**good, "variables": {"threadId": "PRRT_z"}},
+            "the missing thread of a prior problem": {**good, "variables": {"threadId": None}},
+            "an extra variable": {**good, "variables": {"threadId": "PRRT_a", "x": 1}},
+            "an extra field": {**good, "operationName": "x"},
+        }.items():
+            with self.subTest(name):
+                code, out, err, calls = self.run_main(request)
+                self.assertEqual((code, out, calls), (2, "", []))
+                self.assertIn("thread-1.json: not a request to resolve or reopen a thread of this round", err)
+
+    def test_a_failed_call_exits_2_with_the_message_of_gh(self):
+        request = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
+        found = subprocess.CompletedProcess([], 0, json.dumps({"data": {"node": {"pullRequest": self.PLACE}}}).encode(), b"")
+        for wanted, failure in (("HTTP 502", subprocess.CompletedProcess([], 1, b"", b"gh: HTTP 502")),
+                                ("No such file", FileNotFoundError(2, "No such file or directory", "gh")),
+                                ("timed out", subprocess.TimeoutExpired(["gh"], 60))):
+            for stubs in ([failure], [found, failure]):
+                with self.subTest(wanted, call=len(stubs)):
+                    code, out, err, calls = self.run_main(request, stubs=stubs)
+                    self.assertEqual((code, out, len(calls)), (2, "", len(stubs)))
+                    self.assertIn(wanted, err)
+
+
 class SummaryRoundTrip(ReviewCase):
     def test_a_backslash_before_a_pipe_reads_back(self):
         self.plan()
