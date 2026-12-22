@@ -1286,6 +1286,14 @@ class SetThread(unittest.TestCase):
                 (call,) = calls
                 self.assertEqual(json.loads(call.kwargs["input"])["query"], review.THREAD_PLACE)
 
+    def test_an_unreadable_answer_to_the_lookup_exits_2_and_changes_nothing(self):
+        request = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
+        for answer in (b"", b"<html>", b"\xff", b"[]", b"{}", b'{"data": null}'):
+            with self.subTest(answer):
+                code, out, err, calls = self.run_main(request, stubs=[subprocess.CompletedProcess([], 0, answer, b"")])
+                self.assertEqual((code, out, len(calls)), (2, "", 1))
+                self.assertIn("PRRT_a: cannot read the answer of gh about its pull request", err)
+
     def test_a_second_pull_request_in_the_arguments_is_refused(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
             review.main(["set-thread", "o/r", "7", "o/other", "8", "--out", str(self.out), "--thread", "thread-1.json"])
