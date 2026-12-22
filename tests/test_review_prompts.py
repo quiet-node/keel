@@ -125,6 +125,10 @@ class PromptTest(unittest.TestCase):
             "a `grep` that fails with \"search text not found\"",
             "A proof whose search text is gone ran and reached its check, so it is never `cannot_run`.",
             "A missing regression test never keeps a prior defect open",
+            "A correct fix is fixed even when its test is in the same commit",
+            "it blocks only when the doubt is about `B2` or `B3`",
+            "When you are unsure, they are not duplicates.",
+            *(f"- `{severity}`: " for severity in ("B1", "B2", "B3", "B4", "B5", "B6", "N1", "N2", "N3", "N4", "N5")),
             "Use `cannot_run` only for a prior defect, never for a claim of this round.",
             "each id once",
             "`subject`, `why`, and `fix` are the reviewer's words",
@@ -132,6 +136,13 @@ class PromptTest(unittest.TestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_the_commit_order_alone_is_a_note_on_the_process(self):
+        self.assertIn("only the order is a claim then, a note on the process", read("tests"))
+
+    def test_a_fix_covers_every_form_of_the_mistake(self):
+        self.assertIn("the Fix covers all of them, not only the one you reproduced", read("shared-rules"))
+        self.assertIn("a list of what is allowed over a list of what is refused", read("shared-rules"))
 
     def test_answer_format_has_every_claim_field(self):
         text = read("shared-rules")

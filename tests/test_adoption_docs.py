@@ -182,7 +182,7 @@ class AdoptionDocsTest(unittest.TestCase):
             "Rounds 3, 4, and 5 review only the fixes since the previous round.",
             "The loop stops at the first clean round.",
             "A round 5 or later that is not clean ends `stopped`: the lead asks the owner",
-            "A proven defect gets a failing test before its fix",
+            "A blocking defect gets a failing test before its fix", "| B1 | yes |", "| N5 | no |",
             "is not posted and does not block a clean result.",
         ):
             with self.subTest(needle=needle):

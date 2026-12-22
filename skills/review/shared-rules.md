@@ -25,7 +25,7 @@ This round's scope is `{scope}`.
 
 ## What counts
 
-Report only a finding that is provably wrong: a run that fails at the head, or a line you can quote that is wrong. Small ones count: a typo in user-facing text, a comment or docstring that contradicts the code, an unused variable. An opinion never counts, such as naming taste, structure, or another way to write the same thing. Report every provable finding you have, even one you are unsure of: a verifier runs each one and decides.
+Report only a finding that is provably wrong: a run that fails at the head, or a line you can quote that is wrong. Small ones count: a typo in user-facing text, a comment or docstring that contradicts the code, an unused variable. An opinion never counts, such as naming taste, structure, or another way to write the same thing. Report every provable finding you have, even one you are unsure of: a verifier runs each one and decides. The verifier also labels how severe each one is, so never leave out a small one and never argue that one is severe.
 
 ## Answer
 
@@ -42,4 +42,4 @@ Write your answer with the Write tool to `{answer_file}`, a file outside the rep
 - Reproduce: <the command or scratch test that fails at the head, or the quoted line, on one line>
 ```
 
-Where names a line the pull request changes, so Keel can comment on it: when the defect sits in unchanged code, name the changed line that causes it or reaches it. When the problem spans several lines, write the place as `<path>:<first>-<last>`, in backticks as above. For a claim on no file, such as one on the pull request body, write `- Where: none`. Keel posts the Subject, Why, and Fix as you write them, so write them for a reader who has not seen the code.
+Where names a line the pull request changes, so Keel can comment on it: when the defect sits in unchanged code, name the changed line that causes it or reaches it. When the problem spans several lines, write the place as `<path>:<first>-<last>`, in backticks as above. For a claim on no file, such as one on the pull request body, write `- Where: none`. Keel posts the Subject, Why, and Fix as you write them, so write them for a reader who has not seen the code. When the same mistake can occur in other forms or places, the Fix covers all of them, not only the one you reproduced. For a security check, the Fix prefers a list of what is allowed over a list of what is refused.
