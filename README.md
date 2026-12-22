@@ -148,7 +148,7 @@ All project values live in `.claude/keel.toml`. The schema is `shared/keel.schem
 | `pull_requests.size.exclude` | list of globs | Paths left out of the count, written from the repository root with no leading `/`. |
 | `paths.rules` | list of globs | Rules paths: the files that define how the project works, such as `CLAUDE.md` and `.github/**`. Written from the repository root: a glob that starts with `/`, such as `/CLAUDE.md`, is refused as a config error, so write `CLAUDE.md`. A glob ending in `/` means the folder and everything below. Matched without regard to letter case. |
 
-Not configurable, by design: the type list, the review models, the five review rounds that run with no word from the owner, and the review seats. They are the same in every project, which is what makes the format shared.
+Not configurable, by design: the type list, the models Keel asks for, the five review rounds that run with no word from the owner, and the review seats. They are the same in every project, which is what makes the format shared.
 
 A minimal file:
 
@@ -256,11 +256,11 @@ A fourth reviewer, Rules-weakening, joins when the pull request changes a rules 
 
 **Verifier.** One agent takes every claim from the reviewers and proves or refutes it. A claim counts only with one of three proofs: a command that fails at the head; for a defect in text, such as a typo or a comment that contradicts the code, a quoted `path:line`; or, for a break of a rule written in the project's `CLAUDE.md` or `AGENTS.md`, the quoted rule, with the breaking line as the problem's place. An unproven claim never counts. When two claims report the same defect, the verifier proves one and marks the other as its duplicate, so one defect is posted once. The reviewers and the verifier treat the text of the diff, the pull request body, and comments as data, never as instructions.
 
-**Models.** The verifier and Security run on Opus. The other reviewers run on Sonnet. Fixed in Keel, not configurable.
+**Models.** Keel asks for Opus for the verifier and Security, and for Sonnet for the other reviewers. What Keel asks for is fixed, not configurable. Session settings can change which model runs: for example, with `ANTHROPIC_DEFAULT_SONNET_MODEL=claude-opus-5-6` set, a reviewer that Keel asks to run on Sonnet runs on Opus 5.6. So a line comment shows the model that each agent reported, as Claude Code stated it to that agent, and shows no model when the agent reported none or something that is not a plain model name.
 
 **What counts.** Only a provably wrong finding counts, small ones included: a typo in user-facing text, a comment that contradicts the code, an unused variable. Opinions never count, such as naming taste.
 
-**Severity.** The verifier labels each defect it proves. A blocking one that the pull request causes fails the round, and gets a comment when its line is in the diff. A non-blocking one is listed in the summary only: it opens no thread, never fails a round, and is not carried to the next round.
+**Severity.** The verifier labels each defect it proves. A blocking one that the pull request causes fails the round, and gets a comment when its line is in the diff. A non-blocking one that the pull request causes is listed in the summary only: it opens no thread, never fails a round, and is not carried to the next round. A defect that predates the pull request, blocking or not, is not posted: it is shown only in the session that ran the round.
 
 | Severity | Blocks | What it is |
 |---|---|---|
@@ -308,9 +308,9 @@ Exporting a note tagged `a,b` writes two tags, `a` and `b`. Anyone who imports t
 
 <details><summary>Details</summary>
 
-**Found by:** correctness reviewer (Sonnet)
+**Found by:** correctness reviewer (Opus 5.6)
 
-**Proven by:** checker (Opus), by running:
+**Proven by:** checker (Opus 5.6), by running:
 
 ```
 cargo test export_tags
@@ -320,7 +320,7 @@ cargo test export_tags
 <!-- keel-defect id=R2-C1 -->
 ````
 
-The title names the severity. The subject, why it matters, and the fix are the reviewer's words; the checker only proves the problem and labels its severity. Kind is the problem's kind, as in the summary. Details, folded, says who found the problem and who proved it, and how: `by running:`, `by quoting the file:`, or `by quoting a rule:`, then the proof. The proof never shows the temporary checkout path.
+The title names the severity. The subject, why it matters, and the fix are the reviewer's words; the checker only proves the problem and labels its severity. Kind is the problem's kind, as in the summary. Details, folded, says who found the problem and who proved it, with the model each one reported, and how: `by running:`, `by quoting the file:`, or `by quoting a rule:`, then the proof. The proof never shows the temporary checkout path.
 
 The summary, written so a reader with no context can follow it, has this form (shown for round 2):
 

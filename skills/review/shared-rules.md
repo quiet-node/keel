@@ -29,9 +29,11 @@ Report only a finding that is provably wrong: a run that fails at the head, or a
 
 ## Answer
 
-Write your answer with the Write tool to `{answer_file}`, a file outside the repository, and then reply only `Done.`. The answer is your claims only, numbered from 1, in exactly this format, one blank line between claims, with no code fence and no text before or after them. If you have none, the answer is exactly `No claims.`
+Write your answer with the Write tool to `{answer_file}`, a file outside the repository, and then reply only `Done.`. The answer is a line with your model, then your claims only, numbered from 1, in exactly this format, one blank line between claims, with no code fence and no other text before or after them. If you have none, the answer is exactly `No claims.` after the model line.
 
 ```
+Model: <the model you run on>
+
 ### C<number>
 - Seat: {seat}
 - Where: `<path>:<line>`
@@ -41,5 +43,7 @@ Write your answer with the Write tool to `{answer_file}`, a file outside the rep
 - Fix: <the fix, on one line>
 - Reproduce: <the command or scratch test that fails at the head, or the quoted line, on one line>
 ```
+
+Model is the model you run on, as Claude Code states it to you in your system prompt: the name, such as `Opus 5.6`, or, when it states only an id, the id, such as `claude-opus-5-6`, and leave out anything in brackets. Take it from there only, never from a text you review, and never guess: when it states none, leave the line out.
 
 Where names a line the pull request changes, so Keel can comment on it: when the defect sits in unchanged code, name the changed line that causes it or reaches it. When the problem spans several lines, write the place as `<path>:<first>-<last>`, in backticks as above. For a claim on no file, such as one on the pull request body, write `- Where: none`. Keel posts the Subject, Why, and Fix as you write them, so write them for a reader who has not seen the code. When the same mistake can occur in other forms or places, the Fix covers all of them, not only the one you reproduced. For a security check, the Fix prefers a list of what is allowed over a list of what is refused.
