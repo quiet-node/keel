@@ -1792,9 +1792,9 @@ class Cleanup(ReviewCase):
     @unittest.skipUnless(sys.platform == "darwin", "mktemp uses the per-user temp folder only on macOS")
     def test_user_temp_folder_is_where_mktemp_goes_without_tmpdir(self):
         env = {key: value for key, value in os.environ.items() if key != "TMPDIR"}
-        done = subprocess.run(["mktemp", "-d", "-u"], env=env, capture_output=True, text=True, check=False)
+        done = subprocess.run(["mktemp", "-d", "-u"], env=env, capture_output=True, text=True, check=not NO_SANDBOX)
         # The sandbox of run-tests refuses the write, and mktemp then names the same path in its error.
-        made = re.search(r"/\S+/tmp\.\w+", done.stdout or done.stderr)[0]
+        made = re.search(r"/\S+/tmp\.\w+", done.stderr if NO_SANDBOX else done.stdout)[0]
         self.assertEqual(os.path.realpath(review.user_temp_folder()), os.path.realpath(os.path.dirname(made)))
 
     def test_a_missing_folder_is_a_no_op(self):
@@ -1922,7 +1922,7 @@ class RunTests(RunTestsCase):
             "(version 1)",
             "(deny default)",
             "(allow process-exec* process-fork)",
-            '(deny process-exec* (literal "/bin/launchctl"))',
+            '(deny process-exec* (literal "/bin/launchctl") (subpath (param "SCRATCH")))',
             "(allow signal (target same-sandbox))",
             "(allow sysctl-read)",
             "(allow file-read*)",
@@ -1940,7 +1940,7 @@ class RunTests(RunTestsCase):
             [sys.executable, "-p", review.SANDBOX_PROFILE,
              "-D", f"HOME={os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)}",
              "-D", f"GIT_DIR={os.path.realpath(self.repo.root)}/.git", "-D", f"SCRATCH={self.scratch}",
-             sys.executable, "-I", "-c", review.UNITTEST, str(self.out / "head"), str(self.scratch),
+             sys.executable, "-I", "-B", "-c", review.UNITTEST, str(self.out / "head"), str(self.scratch),
              "tests.test_head", "test_scratch.Probe.test_it"],
             cwd=str(self.out / "head"), stdin=subprocess.DEVNULL, check=False,
             env={"PATH": "/git-core:/bin", "HOME": str(self.scratch), "TMPDIR": str(self.scratch), "PYTHONDONTWRITEBYTECODE": "1"})
@@ -2057,6 +2057,17 @@ class RunTests(RunTestsCase):
         self.assertEqual(review.scrubbed(proof, self.out)["command"], "python3 -m unittest tests.test_head")
         self.assertEqual(review.unrooted(f"run `{command}`.", self.out), "run `python3 -m unittest`.")
 
+    def test_every_form_of_the_command_is_posted_without_a_local_path(self):
+        script, out, scratch = review.__file__, self.out, self.scratch
+        for start in (f'python3 "{script}"', f"python3 '{script}'", f"python3 {script}"):
+            for words in (f"--scratch {scratch} --out {out} tests.test_x", f"--out={out} --scratch={scratch} tests.test_x",
+                          f'--out "{out}" --scratch \'{scratch}\' tests.test_x', f"tests.test_x --out {out} --scratch {scratch}",
+                          f"--o {out} --scr={scratch} tests.test_x", f"--out  {out} tests.test_x --scratch {scratch}"):
+                with self.subTest(start=start, words=words):
+                    self.assertEqual(review.unrooted(f"{start} run-tests {words} 2>&1 | tail --bytes 9", out),
+                                     "python3 -m unittest tests.test_x 2>&1 | tail --bytes 9")
+        self.assertEqual(review.unrooted(f'python3 "{script}" plan, in {script}:9', out), 'python3 "review.py" plan, in review.py:9')
+
 
 def sandbox_reason():
     """Return why a sandbox cannot start here, or None when it can."""
@@ -2151,6 +2162,13 @@ class RunTestsLive(RunTestsCase):
     def test_launchctl_is_refused(self):
         """It could stop the owner's services: launchd, not the sandbox, acts on its requests."""
         self.assertProbeRefused("import subprocess", "subprocess.run(['/bin/launchctl', 'version'])")
+
+    def test_a_program_in_the_scratch_folder_is_refused(self):
+        """A test can write only there, so it runs no program of its own, such as a copy of launchctl signed again."""
+        self.probe("import os, shutil, subprocess", "copy = os.path.join(os.path.dirname(__file__), 'copy')",
+                   "shutil.copyfile('/bin/launchctl', copy)", "os.chmod(copy, 0o755)",
+                   "subprocess.run(['/usr/bin/codesign', '-f', '-s', '-', copy], check=True)",
+                   "with self.assertRaises(PermissionError):", "    subprocess.run([copy, 'version'])")
 
     def test_git_is_the_program_itself_and_not_the_launcher_of_macos(self):
         """The launcher looks git up again on each call, since it cannot write its cache: about half a second a call."""
