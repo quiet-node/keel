@@ -36,6 +36,15 @@ def gone(pid):
     return False
 
 
+def written_pid(path):
+    """Wait up to 60 seconds for a check, slow to start on a busy machine, to write a process id to path; return the id."""
+    for _ in range(600):
+        if path.exists() and path.stat().st_size:
+            break
+        time.sleep(0.1)
+    return int(path.read_text(encoding="utf-8"))
+
+
 class CheckCase(base.ReviewCase):
     """A round folder that cleanup accepts, with a head worktree and a planned check."""
 
@@ -51,12 +60,6 @@ class CheckCase(base.ReviewCase):
         plan = self.plan(config={**base.CONFIG, **({"review": table} if check else {})})
         self.repo.git("worktree", "add", "-q", "--detach", str(self.out / "head"), at or plan["head"])
         return plan
-
-    def set_timeout(self, minutes):
-        """Set the planned check's timeout to minutes, which may be a part of one."""
-        plan = json.loads((self.out / "plan.json").read_text(encoding="utf-8"))
-        plan["check"]["timeout_minutes"] = minutes
-        (self.out / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
 
     def log(self):
         """Return the text of the round's check log."""
@@ -155,13 +158,17 @@ class RunCheck(CheckCase):
     def test_a_check_over_its_timeout_is_killed_with_everything_it_started(self):
         pid_file = self.out / "scratch" / "child.pid"
         code = ("import subprocess, sys, time; child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
-                "open(sys.argv[1], 'w').write(str(child.pid)); print('started', flush=True); time.sleep(60)")
-        self.start(python(code, str(pid_file)))
-        self.set_timeout(0.02)
-        began = time.monotonic()
-        self.assertEqual(review.run_check(self.out), {"check": "timed_out"})
-        self.assertLess(time.monotonic() - began, 20)
-        self.assertEqual(self.log().split("\n")[0], "check: timed out after 0.02 minutes")
+                "print('started', flush=True); open(sys.argv[1], 'w').write(str(child.pid)); time.sleep(60)")
+        self.start(python(code, str(pid_file)), 2)
+        clock = time.monotonic
+
+        def late():
+            """Return the time, 2 minutes on once the check has written its child's id, however slowly it started."""
+            return clock() + (120 if pid_file.exists() and pid_file.stat().st_size else 0)
+
+        with mock.patch.object(review.time, "monotonic", late):
+            self.assertEqual(review.run_check(self.out), {"check": "timed_out"})
+        self.assertEqual(self.log().split("\n")[0], "check: timed out after 2 minutes")
         self.assertIn("started\n", self.log())
         self.assertTrue(gone(int(pid_file.read_text(encoding="utf-8"))))
 
@@ -280,7 +287,7 @@ class Check(CheckCase):
         with mock.patch.object(review, "CHECK_POLL_SECONDS", 2):
             self.assertEqual(review.check(self.out), {"check": "running"})
             self.assertEqual(review.check(self.out), {"check": "running"})
-        pid = int(pid_file.read_text(encoding="utf-8"))
+        pid = written_pid(pid_file)
         self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
         self.assertTrue(gone(pid))
         self.assertFalse(self.out.exists())
@@ -315,6 +322,41 @@ class Check(CheckCase):
         self.start(python(code))
         self.assertEqual(review.check(self.out), {"check": "passed"})
         self.assertEqual(review.git(self.out / "head", "status", "--porcelain").stdout.decode(), "?? built\n")
+
+    def test_a_tracked_file_the_check_hid_from_git_is_restored(self):
+        code = ("import subprocess, sys; subprocess.run(['git', 'update-index', sys.argv[1], 'src/acme.py'], check=True); "
+                "open('src/acme.py', 'w').write('changed')")
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            with self.subTest(flag=flag):
+                self.start(python(code, flag))
+                self.assertEqual(review.check(self.out), {"check": "passed"})
+                self.assertEqual((self.out / "head" / "src" / "acme.py").read_text(encoding="utf-8"), "a = 2\n")
+                review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
+
+    def test_a_head_checkout_that_git_calls_restored_but_that_differs_stops_the_round(self):
+        self.start(python("pass"))
+        real = review.git
+
+        def forging(repo_dir, *args, **kwargs):
+            """Run git, and change a tracked file right after a checkout."""
+            done = real(repo_dir, *args, **kwargs)
+            if "checkout" in args:
+                Path(repo_dir, "src", "acme.py").write_text("changed", encoding="utf-8")
+            return done
+
+        with mock.patch.object(review, "git", forging):
+            self.assertEqual(review.run_check(self.out), {"check": "tampered"})
+
+    def test_restoring_the_head_checkout_runs_no_git_hook(self):
+        self.start(python("open('src/acme.py', 'w').write('changed')"))
+        hooks, ran = Path(self.repo.root) / ".git" / "hooks", self.out / "scratch" / "ran"
+        hooks.mkdir(exist_ok=True)
+        for name in ("post-checkout", "post-index-change"):
+            (hooks / name).write_text(f"#!/bin/sh\necho {name} >> {shlex.quote(str(ran))}\n", encoding="utf-8")
+            (hooks / name).chmod(0o755)
+        self.assertEqual(review.check(self.out), {"check": "passed"})
+        self.assertFalse(ran.exists())
 
     def test_a_check_that_points_the_head_checkout_at_another_repository_stops_the_round_and_changes_nothing_there(self):
         before = review.git(self.repo.root, "rev-parse", "--symbolic-full-name", "HEAD").stdout
@@ -351,6 +393,33 @@ class Check(CheckCase):
                 self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
                 self.assertEqual(self.log().split("\n")[0], "check: changed the files of the round, so the round stops")
                 review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
+
+    def test_a_folder_the_check_adds_to_or_removes_from_the_round_folder_stops_the_round(self):
+        for name, code in (("added", "import os, sys; os.mkdir(os.path.join(sys.argv[1], 'new'))"),
+                           ("removed", "import os, shutil, sys; shutil.rmtree(os.path.join(sys.argv[1], 'scratch'))")):
+            with self.subTest(name=name):
+                self.start(python(code, str(self.out)))
+                self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+                review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
+
+    def test_a_check_that_asks_its_own_run_to_stop_stops_the_round(self):
+        self.start(python("import sys, time; open(sys.argv[1], 'w').close(); time.sleep(60)", str(self.out / "check.stop")))
+        self.assertIn("was told to stop", self.assertStops(2, review.check, self.out))
+
+    def test_cleanup_stops_a_running_check_that_removed_the_mark_or_shut_the_round_folder(self):
+        for name, code in (("mark", "os.unlink(os.path.join(sys.argv[1], 'round.json'))"),
+                           ("shut", "os.chmod(sys.argv[1], 0o555)")):
+            with self.subTest(name=name):
+                pid_file = self.out / "scratch" / "check.pid"
+                self.start(python(f"import os, sys, time; {code}; open(sys.argv[2], 'w').write(str(os.getpid())); time.sleep(60)",
+                                  str(self.out), str(pid_file)))
+                with mock.patch.object(review, "CHECK_POLL_SECONDS", 0):
+                    self.assertEqual(review.check(self.out), {"check": "running"})
+                pid = written_pid(pid_file)
+                self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+                self.assertTrue(gone(pid))
                 self.out.mkdir()
 
     def test_a_named_pipe_the_check_leaves_in_the_round_folder_stops_the_round_and_never_hangs_it(self):
