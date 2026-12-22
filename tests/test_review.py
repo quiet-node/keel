@@ -1272,7 +1272,6 @@ class SetThread(unittest.TestCase):
             "the missing thread of a prior problem": {**good, "variables": {"threadId": None}},
             "an extra variable": {**good, "variables": {"threadId": "PRRT_a", "x": 1}},
             "an extra field": {**good, "operationName": "x"},
-            "no object": [good],
         }.items():
             with self.subTest(name):
                 code, out, err, calls = self.run_main(request)

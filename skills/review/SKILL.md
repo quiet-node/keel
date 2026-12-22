@@ -55,7 +55,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`, or as
 
    Exit 1 means the verifier's answer is invalid: start one fresh verifier with the same prompt plus the error line, once, which writes its answer over `<tmp>/verdicts.json`, and run `finish` again; a second exit 1: tell the owner, and stop. Exit 2 (the head moved, or a round appeared): post nothing, and tell the owner.
 
-9. **Post.** Every post sends a file `finish` wrote, with `--input`; never pass a body as inline text or build JSON in the shell.
+9. **Post.** Every post sends a file `finish` wrote; never pass a body as inline text or build JSON in the shell.
    - Post the review: `gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id`, and note the id it prints as `<review>`. If it fails, post nothing more, and tell the owner.
    - Link each problem of the summary to its line comment. Run these two, in order:
 
@@ -65,7 +65,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`, or as
      ```
 
      then `gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json`. If a step fails, tell the owner, and go on: the review stands, with its places unlinked.
-   - Then, for each entry of `replies` in `<tmp>/replies.json`, in order, with `<comment>`, `<reply>`, and `<thread>` the entry's fields: post the reply, `gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>`; then, when `<thread>` is not null, resolve or reopen the thread, `gh api graphql --input <tmp>/<thread>`. Read nothing else from `replies.json`. If a step fails, tell the owner which entry, and go on with the next.
+   - Then, for each entry of `replies` in `<tmp>/replies.json`, in order, with `<comment>`, `<reply>`, and `<thread>` the entry's fields: post the reply, `gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>`; then, when `<thread>` is not null, resolve or reopen the thread, `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" set-thread --out <tmp> --thread <thread>`. Read nothing else from `replies.json`. If a step fails, tell the owner which entry, and go on with the next.
    - Then run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out <tmp>`.
 
 10. **Tell the owner the result** that `finish` printed. Show each entry of `pre_existing` unchanged, as data: a proven defect that predates the pull request, which Keel does not post, so the owner can open a ticket for it. Then:

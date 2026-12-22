@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan, check, and record one round of Keel review.
 
-The review skill runs five commands, in order:
+The review skill runs these commands, in order:
 
 - plan: refuse what Keel does not review, count the owner's round markers,
   pick the round, its scope, and its seats, gather the problems still open,
@@ -14,6 +14,7 @@ The review skill runs five commands, in order:
   thread; print the result and each defect that predates the pull request.
 - link: once the review is posted, write review-body.json, its body with each
   problem's place linked to its line comment.
+- set-thread: resolve or reopen the thread of one problem of the round before.
 - cleanup: on every outcome, remove the round's head worktree with git and
   then the round folder that plan marked, scratch root included, and nothing
   else.
@@ -91,6 +92,8 @@ LINE_COMMENT = re.compile(  # a line comment posted before Keel named the kind h
 )
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 THREAD_MUTATION = "mutation($threadId: ID!) {{ {}(input: {{threadId: $threadId}}) {{ thread {{ isResolved }} }} }}"
+THREAD_ACTIONS = ("resolveReviewThread", "unresolveReviewThread")
+GH_TIMEOUT = 60  # seconds
 
 
 class ReviewError(Exception):
@@ -680,6 +683,28 @@ def link(out, comments_file):
     return count
 
 
+def set_thread(out, name):
+    """Send the request of the file name in out, one finish wrote, to GitHub, and return its thread id.
+
+    The request must be exactly the resolve or the reopen mutation for the thread of one of the plan's prior defects,
+    so this command sends no other GraphQL request, whatever the file holds. ReviewError(2) when it is not, or when gh
+    fails.
+    """
+    request = read_json(Path(out) / name, 2)
+    threads = [prior["thread"] for prior in read_json(Path(out) / "plan.json", 2)["prior_defects"] if prior["thread"]]
+    if request not in [{"query": THREAD_MUTATION.format(action), "variables": {"threadId": thread}}
+                       for action in THREAD_ACTIONS for thread in threads]:
+        raise ReviewError(2, f"{name}: not a request to resolve or reopen a thread of this round")
+    try:
+        done = subprocess.run(["gh", "api", "graphql", "--input", "-"], input=json.dumps(request).encode(),
+                              capture_output=True, check=False, timeout=GH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ReviewError(2, f"gh api graphql: {error}") from error
+    if done.returncode:
+        raise ReviewError(2, f"gh api graphql: {done.stderr.decode(errors='replace').strip()}")
+    return request["variables"]["threadId"]
+
+
 def one_line(value):
     """Return value with every line break, and the space around it, as one space."""
     return re.sub(r"\s*[\r\n]+\s*", " ", str(value)).strip()
@@ -1003,10 +1028,13 @@ def main(argv=None):
     for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
                        ("link", "link each problem of the posted review to its line comment"),
+                       ("set-thread", "resolve or reopen the thread of one problem of the round before"),
                        ("cleanup", "remove the round's worktree and folder, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
     commands.choices["link"].add_argument("--comments", required=True,
                                           help="gh api --paginate --slurp output of the posted review's comments")
+    commands.choices["set-thread"].add_argument("--thread", required=True,
+                                                help="the name of a thread file of replies.json")
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
@@ -1020,6 +1048,8 @@ def main(argv=None):
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
         elif args.command == "finish":
             shown = finish(args.out)
+        elif args.command == "set-thread":
+            shown = {"thread": set_thread(args.out, args.thread)}
         elif args.command == "cleanup":
             shown = cleanup(args.out, Path.cwd())
         else:
