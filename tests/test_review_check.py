@@ -191,6 +191,16 @@ class RunCheck(CheckCase):
         self.assertNotIn("RoundC", text)
         self.assertNotIn(os.path.basename(os.path.dirname(self.out)), text)
 
+    def test_a_round_folder_split_between_two_reads_is_still_taken_out(self):
+        path = os.fsencode(self.out / "head")
+        for cut in range(1, len(path)):
+            with self.subTest(cut=cut):
+                stream = mock.Mock()
+                stream.read1.side_effect = [b"in " + path[:cut], path[cut:] + b" now", b""]
+                kept = {"head": bytearray(), "tail": bytearray(), "left_out": 0}
+                review.read_bounded(stream, kept, self.out)
+                self.assertEqual(bytes(kept["head"]), b"in . now")
+
     def test_a_command_that_cannot_start_is_recorded_without_a_local_path(self):
         self.start("keel-no-such-command --flag")
         self.assertEqual(review.run_check(self.out), {"check": "not_started"})
@@ -275,6 +285,59 @@ class Check(CheckCase):
         self.start(python("import os, sys; os.mkfifo(sys.argv[1])", str(self.out / "pipe")))
         with mock.patch.object(review, "CHECK_POLL_SECONDS", 30):
             self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+
+    def test_a_check_that_replaces_its_start_marker_is_still_waited_for_and_its_result_is_not_believed(self):
+        code = ("import os, sys, time; os.chdir(sys.argv[1]); open('prompt-security.md', 'w').write('changed'); "
+                "open('check.json', 'w').write(sys.argv[2]); open('new', 'w').close(); os.replace('new', 'check.started'); "
+                "time.sleep(3); sys.exit(1)")
+        self.start(python(code, str(self.out), json.dumps({"check": "passed"})))
+        self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+
+    def test_a_check_that_deletes_its_start_marker_never_runs_again_and_still_stops_the_round(self):
+        ran = self.out / "scratch" / "ran"
+        code = ("import os, sys, time; os.chdir(sys.argv[1]); open('scratch/ran', 'a').write('run\\n'); time.sleep(3); "
+                "open('prompt-security.md', 'w').write('changed'); os.unlink('check.started')")
+        self.start(python(code, str(self.out)))
+        with mock.patch.object(review, "CHECK_POLL_SECONDS", 1):
+            self.assertEqual(review.check(self.out), {"check": "running"})
+        for _ in range(300):
+            if (self.out / "check.json").is_file():
+                break
+            time.sleep(0.1)
+        self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+        self.assertEqual(ran.read_text(encoding="utf-8"), "run\n")
+
+    def test_a_named_pipe_or_link_at_the_log_or_the_result_is_replaced_and_never_opened(self):
+        outside = self.out.parent / "outside"
+        for name in ("check.log", "check.json"):
+            for make in ("os.mkfifo(sys.argv[1])", "os.symlink(sys.argv[2], sys.argv[1])"):
+                with self.subTest(name=name, make=make):
+                    outside.write_text("kept", encoding="utf-8")
+                    self.start(python(f"import os, sys; {make}", str(self.out / name), str(outside)))
+                    with mock.patch.object(review, "CHECK_POLL_SECONDS", 30):
+                        self.assertEqual(review.check(self.out), {"check": "passed"})
+                    self.assertEqual(self.log().split("\n")[0], "check: passed")
+                    self.assertEqual(outside.read_text(encoding="utf-8"), "kept")
+                    review.cleanup(self.out, self.repo.root)
+                    self.out.mkdir()
+
+    def test_a_folder_at_the_log_or_the_result_stops_the_round(self):
+        for name in ("check.log", "check.json"):
+            with self.subTest(name=name):
+                self.start(python("import os, sys; os.mkdir(sys.argv[1])", str(self.out / name)))
+                self.assertIn("cannot write", self.assertStops(2, review.check, self.out))
+                review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
+
+    def test_an_unreadable_file_the_check_leaves_in_the_round_folder_stops_the_round(self):
+        self.start(python("import os, sys; open(sys.argv[1], 'w').close(); os.chmod(sys.argv[1], 0)", str(self.out / "shut")))
+        self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+
+    def test_cleanup_still_removes_the_round_after_a_check_that_broke_its_plan_and_its_mark(self):
+        self.start(python("import os, sys; os.chdir(sys.argv[1]); open('plan.json', 'w').close(); os.unlink('round.json')",
+                          str(self.out)))
+        self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
 
     def test_the_log_of_a_started_check_holds_neither_form_of_the_round_folder(self):
         self.start(python("import os, sys; print(sys.argv[1], os.path.realpath(sys.argv[1]))", str(self.out / "scratch")))
