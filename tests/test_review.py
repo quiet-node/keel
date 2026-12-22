@@ -1286,6 +1286,15 @@ class SetThread(unittest.TestCase):
                 (call,) = calls
                 self.assertEqual(json.loads(call.kwargs["input"])["query"], review.THREAD_PLACE)
 
+    def test_a_plan_without_a_readable_list_of_problems_exits_2_before_gh(self):
+        request = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
+        for plan in ({}, {"prior_defects": None}, {"prior_defects": ["x"]}, {"prior_defects": [{}]}):
+            with self.subTest(plan):
+                (self.out / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+                code, out, err, calls = self.run_main(request)
+                self.assertEqual((code, out, calls), (2, "", []))
+                self.assertIn("plan.json: cannot read the threads of the earlier problems", err)
+
     def test_an_unreadable_answer_to_the_lookup_exits_2_and_changes_nothing(self):
         request = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
         for answer in (b"", b"<html>", b"\xff", b"[]", b"{}", b'{"data": null}'):
