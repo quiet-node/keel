@@ -1919,6 +1919,11 @@ class RunTestsLive(RunTestsCase):
         (self.scratch / "link").symlink_to(self.temp, target_is_directory=True)
         self.assertProbeRefused(f"open({str(self.scratch / 'link' / 'x')!r}, 'w')")
 
+    def test_a_hard_link_to_an_outside_file_is_refused(self):
+        """A hard link in the scratch folder would let a write there change the outside file."""
+        (self.temp / "keep.txt").write_text("keep", encoding="utf-8")
+        self.assertProbeRefused("import os", f"os.link({str(self.temp / 'keep.txt')!r}, {str(self.scratch / 'x')!r})")
+
     def test_the_home_folder_is_unreadable(self):
         home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
         for path in (home, f"/System/Volumes/Data{home}"):
