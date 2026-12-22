@@ -27,7 +27,7 @@ STEPS_IN_ORDER = (
     "-F query=@${CLAUDE_PLUGIN_ROOT}/skills/review/threads.graphql > <tmp>/threads.json",
     'review.py" plan',
     "git worktree add --detach <tmp>/head <head>",
-    'review.py" check --out <tmp>',
+    'review.py" check <repo> --out <tmp>',
     "`model` set explicitly to the seat's `model` in the plan, never a fork and never an inherited model",
     'review.py" verify-prompt',
     "`model: opus`, never a fork",
@@ -108,11 +108,12 @@ class HeadlessRecipeTest(unittest.TestCase):
 
     def test_the_script_runs_only_its_commands_and_changes_threads_of_one_pull_request(self):
         script = 'python3 "<PR worktree>/skills/review/review.py" '
-        for name in ("plan", "check", "verify-prompt", "finish", "link", "cleanup"):
+        for name in ("plan", "check <repo>", "verify-prompt", "finish", "link", "cleanup"):
             with self.subTest(name):
                 self.assertTrue(self.allowed(f"{script}{name} --out /tmp/tmp.A"))
         for arguments in ("set-thread --out /tmp/tmp.A --thread t.json", "set-thread o/other <n> --out /tmp/tmp.A",
                           "set-thread <repo> 8 --out /tmp/tmp.A", "set-thread --out /tmp/tmp.A <repo> <n>",
+                          "check --out /tmp/tmp.A", "check o/other --out /tmp/tmp.A",
                           "run-check --out /tmp/tmp.A --check {}"):
             with self.subTest(arguments):
                 self.assertFalse(self.allowed(script + arguments))
@@ -247,7 +248,7 @@ class SkillTest(unittest.TestCase):
     def test_the_check_runs_once_after_the_head_checkout_and_the_lead_waits_for_it(self):
         text = body()
         step = next(line for line in text.split("\n") if line.startswith("4. **Head checkout and check.**"))
-        for needle in ('`python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" check --out <tmp>`',
+        for needle in ('`python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" check <repo> --out <tmp>`',
                        'While it prints `"check": "running"`, run the same command again',
                        "start no agent before it prints another value",
                        "never run the project's check another way"):

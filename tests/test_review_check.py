@@ -46,25 +46,40 @@ def written_pid(path):
 
 
 class CheckCase(base.ReviewCase):
-    """A round folder that cleanup accepts, with a head worktree and a planned check."""
+    """A round folder that cleanup accepts, with a head worktree and a planned check.
+
+    A stand-in gh answers one call only, the read of keel.toml on GitHub's default branch, and the temp folder is one
+    that does not hold the repository. Both hold for a review.py that a test starts as a process too.
+    """
 
     def setUp(self):
         super().setUp()
-        self.out = Path(tempfile.gettempdir()) / "tmp.RoundC"
+        root = Path(self.repo.root).parent
+        self.temp, self.default, tools = root / "temp", root / "default.toml", root / "tools"
+        self.temp.mkdir()
+        tools.mkdir()
+        call = f"api repos/{base.REPO}/contents/.claude/keel.toml -H Accept: application/vnd.github.raw+json"
+        for name, body in (("gh", f'[ "$*" = "{call}" ] && exec cat {shlex.quote(str(self.default))}\nexit 1'),
+                           ("getconf", "exit 1")):
+            (tools / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            (tools / name).chmod(0o755)
+        path = f"{tools}{os.pathsep}{os.environ['PATH']}"
+        for patch in (mock.patch.dict(os.environ, {"PATH": path, "TMPDIR": str(self.temp)}),
+                      mock.patch.object(tempfile, "tempdir", str(self.temp))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.out = self.temp / "tmp.RoundC"
         self.out.mkdir()
-        self.origin = base.Repo(self.repo.root.parent / "origin")
-        self.repo.git("remote", "add", "origin", str(self.origin.root))
 
     def set_default(self, table):
-        """Commit a keel.toml with table as its [review] table to origin's default branch, and fetch it."""
+        """Make a keel.toml with table as its [review] table the one GitHub holds on the default branch."""
         lines = ["version = 1", "[project]", 'owners = ["acme"]', *(["[review]"] if table else []),
                  *(f"{key} = {json.dumps(value)}" for key, value in table.items())]
-        self.origin.commit({".claude/keel.toml": "\n".join(lines) + f"\n# {time.monotonic_ns()}\n"})
-        self.repo.git("fetch", "-q", "origin")
+        self.default.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def check(self):
         """Run check on the round, from the repository."""
-        return review.check(self.out, self.repo.root)
+        return review.check(base.REPO, self.out, self.repo.root)
 
     def run_check(self):
         """Run the planned check in this process."""
@@ -309,11 +324,40 @@ class Check(CheckCase):
             self.assertEqual(self.check(), {"check": "running"})
         review.cleanup(self.out, self.repo.root)
 
-    def test_an_origin_that_names_no_default_branch_stops_the_round(self):
+    def test_a_default_branch_that_github_does_not_show_stops_the_round(self):
         self.start("true")
-        self.origin.git("checkout", "-q", "--detach")
-        self.assertIn("default branch", self.assertStops(2, self.check))
+        self.default.unlink()
+        self.assertIn("gh api", self.assertStops(2, self.check))
         self.assertFalse((self.out / "check.started").exists())
+
+    def test_no_local_ref_of_the_default_branch_can_choose_the_check(self):
+        ran = self.out / "scratch" / "ran"
+        planted = python("import sys; open(sys.argv[1], 'w')", str(ran))
+        self.start("true")
+        other = base.Repo(self.repo.root.parent / "origin")
+        other.commit({".claude/keel.toml": f'version = 1\n[project]\nowners = ["acme"]\n[review]\ncheck = {json.dumps(planted)}\n'})
+        self.repo.git("remote", "add", "origin", str(other.root))
+        self.repo.git("fetch", "-q", "origin")
+        self.rewrite_plan({"command": shlex.split(planted), "timeout_minutes": 15})
+        self.assertIn("default branch", self.assertStops(2, self.check))
+        self.assertFalse(ran.exists())
+
+    def test_a_repository_inside_a_temp_folder_is_refused_and_nothing_runs(self):
+        self.start("true")
+        planted = self.out / "scratch" / "planted"
+        self.repo.git("clone", "-q", str(self.repo.root), str(planted))
+        for name, folder in (("a planted repository", planted), ("a folder in it", planted / "src"),
+                             ("the head checkout", self.out / "head")):
+            with self.subTest(name=name):
+                self.assertIn("temp folder", self.assertStops(2, review.check, base.REPO, self.out, folder))
+        self.assertFalse((self.out / "check.started").exists())
+
+    def test_a_head_checkout_whose_worktree_paths_are_relative_is_accepted(self):
+        self.start("true")
+        entry = Path(os.path.realpath(self.repo.root), ".git", "worktrees", "head")
+        link = os.path.relpath(os.path.realpath(self.out / "head") + "/.git", entry)
+        (entry / "gitdir").write_text(link + "\n", encoding="utf-8")
+        self.assertEqual(self.check(), {"check": "passed"})
 
     def test_a_head_checkout_that_names_another_repository_is_refused_and_its_config_runs_nothing(self):
         ran, planted = self.out / "scratch" / "ran", self.out / "scratch" / "planted"
@@ -412,7 +456,7 @@ class Check(CheckCase):
                 self.out.mkdir()
 
     def test_a_head_checkout_that_git_calls_restored_but_that_differs_stops_the_round(self):
-        self.start(python("pass"))
+        self.start(python("open('src/acme.py', 'w').write('changed')"))
         real = review.git
 
         def forging(repo_dir, *args, **kwargs):
@@ -425,11 +469,112 @@ class Check(CheckCase):
         with mock.patch.object(review, "git", forging):
             self.assertEqual(self.run_check(), {"check": "tampered"})
 
+    def finish_with(self, command, text="a = 2\n"):
+        """Run command as the round's check, and return its result once src/acme.py holds text again; then clean up."""
+        self.start(command)
+        try:
+            self.assertEqual(self.check(), {"check": "passed"})
+            self.assertEqual((self.out / "head" / "src" / "acme.py").read_bytes(), text.encode())
+        finally:
+            review.cleanup(self.out, self.repo.root)
+            self.out.mkdir()
+
+    def test_a_file_that_git_always_shows_as_modified_never_stops_the_round(self):
+        self.repo.git("config", "filter.up.clean", "tr a-z A-Z")
+        self.repo.commit({"crlf.txt": "one\r\ntwo\r\n", "raw.up": "lower\n"})
+        self.repo.commit({".gitattributes": "*.txt text\n*.up filter=up\n"})
+        blob = self.repo.git("rev-parse", "HEAD:src/acme.py")
+        self.repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},SRC.txt")
+        other = self.repo.git("rev-parse", "HEAD:crlf.txt")
+        self.repo.git("update-index", "--add", "--cacheinfo", f"100644,{other},src.TXT")
+        self.repo.git("commit", "-q", "-m", "names that differ only in case")
+        self.head = self.repo.git("rev-parse", "HEAD")
+        for name, code in (("changed nothing", "pass"), ("changed a file", "open('src/acme.py', 'w').write('changed')")):
+            with self.subTest(name=name):
+                self.finish_with(python(code))
+
+    def test_a_tracked_file_the_check_hid_by_a_sparse_checkout_is_restored(self):
+        code = ("import subprocess; run = lambda *a: subprocess.check_output(['git', *a], text=True).strip(); "
+                "import os; info = run('rev-parse', '--git-path', 'info/sparse-checkout'); "
+                "os.makedirs(os.path.dirname(info), exist_ok=True); open(info, 'w').write('/none\\n'); "
+                "run('config', 'core.sparseCheckout', 'true'); os.unlink('src/acme.py')")
+        self.finish_with(python(code))
+
+    def test_a_sparse_repository_gets_a_whole_head_checkout(self):
+        self.start(python("open('src/acme.py').close()"))
+        review.git(self.out / "head", "sparse-checkout", "set", "--no-cone", "/none")
+        self.assertFalse((self.out / "head" / "src" / "acme.py").exists())
+        self.assertEqual(self.check(), {"check": "passed"})
+        self.assertTrue((self.out / "head" / "src" / "acme.py").exists())
+
+    def test_restoring_the_head_checkout_runs_no_fsmonitor_the_check_set(self):
+        ran = self.out / "scratch" / "ran"
+        hook = self.repo.root.parent / "monitor"
+        hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(ran))}\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.start(python("import subprocess, sys; open('src/acme.py', 'w').write('changed'); "
+                          "subprocess.run(['git', 'config', 'core.fsmonitor', sys.argv[1]], check=True)", str(hook)))
+        self.assertEqual(self.check(), {"check": "passed"})
+        self.assertFalse(ran.exists())
+
+    CONVERSIONS = (("autocrlf", "run('config', 'core.autocrlf', 'true')"),
+                   ("eol", "run('config', 'core.eol', 'crlf'); attributes('* text')"),
+                   ("attributes", "attributes('* text eol=crlf')"),
+                   ("filter", "run('config', 'filter.x.smudge', 'tr a-z A-Z'); attributes('* filter=x')"))
+    CONVERT = ("import os, subprocess\n"
+               "def run(*args): return subprocess.check_output(['git', *args], text=True).strip()\n"
+               "def attributes(text):\n"
+               "    path = run('rev-parse', '--git-path', 'info/attributes')\n"
+               "    os.makedirs(os.path.dirname(path), exist_ok=True)\n"
+               "    open(path, 'w').write(text + '\\n')\n")
+
+    def undo_conversions(self):
+        """Take the settings of CONVERSIONS out of the repository, which every worktree shares."""
+        for key in ("core.autocrlf", "core.eol", "filter.x.smudge"):
+            review.git(self.repo.root, "config", "--unset", key, check=False)
+        (Path(self.repo.root) / ".git" / "info" / "attributes").unlink(missing_ok=True)
+
+    def test_a_check_that_only_sets_a_conversion_leaves_every_tracked_file_as_committed(self):
+        for name, code in self.CONVERSIONS:
+            with self.subTest(name=name):
+                self.finish_with(python(self.CONVERT + code))
+                self.undo_conversions()
+
+    def test_a_changed_file_that_a_conversion_the_check_set_restores_wrongly_stops_the_round(self):
+        for name, code in self.CONVERSIONS:
+            with self.subTest(name=name):
+                self.start(python(f"{self.CONVERT}{code}\nopen('src/acme.py', 'w').write('changed')"))
+                self.assertIn("files of the round", self.assertStops(2, self.check))
+                self.undo_conversions()
+                review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
+
+    def test_a_tracked_file_whose_kind_mode_or_folder_the_check_changed_is_restored(self):
+        for name, code in (("removed", "os.unlink('src/acme.py')"), ("mode", "os.chmod('src/acme.py', 0o755)"),
+                           ("unreadable", "os.chmod('src/acme.py', 0)"),
+                           ("pipe", "os.unlink('src/acme.py'); os.mkfifo('src/acme.py')"),
+                           ("folder behind a link", "os.rename('src', 'moved'); os.symlink('moved', 'src')")):
+            with self.subTest(name=name):
+                self.start(python(f"import os; {code}"))
+                self.assertEqual(self.check(), {"check": "passed"})
+                file = self.out / "head" / "src" / "acme.py"
+                self.assertFalse(file.parent.is_symlink())
+                self.assertEqual(file.read_text(encoding="utf-8"), "a = 2\n")
+                self.assertFalse(file.stat().st_mode & 0o100)
+                review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
+
+    def test_a_check_that_changes_no_tracked_file_leaves_them_unwritten_so_a_later_build_is_not_stale(self):
+        stamp = "import os; os.utime('src/acme.py', (1_000_000_000, 1_000_000_000))"
+        self.start(python(stamp))
+        self.assertEqual(self.check(), {"check": "passed"})
+        self.assertEqual((self.out / "head" / "src" / "acme.py").stat().st_mtime, 1_000_000_000)
+
     def test_restoring_the_head_checkout_runs_no_git_hook(self):
         self.start(python("open('src/acme.py', 'w').write('changed')"))
         hooks, ran = Path(self.repo.root) / ".git" / "hooks", self.out / "scratch" / "ran"
         hooks.mkdir(exist_ok=True)
-        for name in ("post-checkout", "post-index-change"):
+        for name in ("post-checkout", "post-index-change", "reference-transaction"):
             (hooks / name).write_text(f"#!/bin/sh\necho {name} >> {shlex.quote(str(ran))}\n", encoding="utf-8")
             (hooks / name).chmod(0o755)
         self.assertEqual(self.check(), {"check": "passed"})
@@ -487,14 +632,15 @@ class Check(CheckCase):
 
     def test_cleanup_stops_a_running_check_that_removed_the_mark_or_shut_the_round_folder(self):
         for name, code in (("mark", "os.unlink(os.path.join(sys.argv[1], 'round.json'))"),
-                           ("shut", "os.chmod(sys.argv[1], 0o555)")):
+                           *((f"mode {mode:o}", f"os.chmod(sys.argv[1], {mode})") for mode in (0o000, 0o300, 0o555))):
             with self.subTest(name=name):
-                pid_file = self.out / "scratch" / "check.pid"
-                self.start(python(f"import os, sys, time; {code}; open(sys.argv[2], 'w').write(str(os.getpid())); time.sleep(60)",
+                pid_file = self.temp / f"{name}.pid"
+                self.start(python(f"import os, sys, time; open(sys.argv[2], 'w').write(str(os.getpid())); {code}; time.sleep(60)",
                                   str(self.out), str(pid_file)))
                 with mock.patch.object(review, "CHECK_POLL_SECONDS", 0):
                     self.assertEqual(self.check(), {"check": "running"})
                 pid = written_pid(pid_file)
+                time.sleep(0.5)  # the check shuts the folder right after it writes its id
                 self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
                 self.assertTrue(gone(pid))
                 self.out.mkdir()
@@ -579,7 +725,7 @@ class Check(CheckCase):
         started, go = self.out / "scratch" / "started", self.out / "scratch" / "go"
         self.start(python("import os, sys, time; open(sys.argv[1], 'w').close()\n"
                           "while not os.path.exists(sys.argv[2]): time.sleep(0.1)", str(started), str(go)))
-        call = subprocess.Popen([sys.executable, review.__file__, "check", "--out", str(self.out)],
+        call = subprocess.Popen([sys.executable, review.__file__, "check", base.REPO, "--out", str(self.out)],
                                 cwd=self.repo.root, stdout=subprocess.DEVNULL, start_new_session=True)
         while not started.exists() and call.poll() is None:
             time.sleep(0.1)
@@ -614,7 +760,7 @@ class Check(CheckCase):
         self.start(python("print('done')"))
         out = io.StringIO()
         with contextlib.chdir(self.repo.root), contextlib.redirect_stdout(out):
-            self.assertEqual(review.main(["check", "--out", str(self.out)]), 0)
+            self.assertEqual(review.main(["check", base.REPO, "--out", str(self.out)]), 0)
         self.assertEqual(json.loads(out.getvalue()), {"check": "passed"})
 
     def test_main_plan_reads_the_check_from_the_config_file(self):
