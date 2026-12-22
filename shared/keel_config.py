@@ -144,6 +144,8 @@ def validate_scalar(value, schema, label):
     elif isinstance(value, int):
         if "minimum" in schema and value < schema["minimum"]:
             errors.append(f"{label}: expected at least {schema['minimum']}, got {value}")
+        elif "maximum" in schema and value > schema["maximum"]:
+            errors.append(f"{label}: expected at most {schema['maximum']}, got {value}")
     return errors
 
 

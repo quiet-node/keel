@@ -9,6 +9,7 @@ import json
 import re
 import shlex
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -27,6 +28,7 @@ STEPS_IN_ORDER = (
     "-F query=@${CLAUDE_PLUGIN_ROOT}/skills/review/threads.graphql > <tmp>/threads.json",
     'review.py" plan',
     "git worktree add --detach <tmp>/head <head>",
+    'review.py" check <repo> --out <tmp>',
     "`model` set explicitly to the seat's `model` in the plan, never a fork and never an inherited model",
     'review.py" verify-prompt',
     "`model: opus`, never a fork",
@@ -115,13 +117,32 @@ class HeadlessRecipeTest(unittest.TestCase):
 
     def test_the_script_runs_only_its_commands_and_changes_threads_of_one_pull_request(self):
         script = 'python3 "<PR worktree>/skills/review/review.py" '
-        for name in ("plan", "verify-prompt", "run-tests", "finish", "link", "cleanup"):
+        for name in ("plan", "check <repo>", "verify-prompt", "run-tests", "finish", "link", "cleanup"):
             with self.subTest(name):
                 self.assertTrue(self.allowed(f"{script}{name} --out /tmp/tmp.A"))
         for arguments in ("set-thread --out /tmp/tmp.A --thread t.json", "set-thread o/other <n> --out /tmp/tmp.A",
-                          "set-thread <repo> 8 --out /tmp/tmp.A", "set-thread --out /tmp/tmp.A <repo> <n>"):
+                          "set-thread <repo> 8 --out /tmp/tmp.A", "set-thread --out /tmp/tmp.A <repo> <n>",
+                          "check --out /tmp/tmp.A", "check o/other --out /tmp/tmp.A",
+                          "run-check --out /tmp/tmp.A --check {}"):
             with self.subTest(arguments):
                 self.assertFalse(self.allowed(script + arguments))
+
+    def test_no_rule_lets_an_agent_start_run_check_itself(self):
+        """run-check runs the command that its own arguments name."""
+        self.assertFalse(self.allowed('python3 "<PR worktree>/skills/review/review.py" run-check --out /tmp/tmp.A'))
+
+    def test_keel_names_no_check_while_the_list_lets_an_agent_start_one(self):
+        """A check runs outside the sandbox of run-tests, and an agent could add a test file to a checkout before it."""
+        self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" check <repo> --out /tmp/tmp.A'))
+        config = tomllib.loads((ROOT / ".claude" / "keel.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("check", config.get("review", {}))
+
+    def test_the_check_refuses_a_repository_in_every_folder_the_list_lets_an_agent_write(self):
+        written = [rule[len("Edit(/"):-len("/**)")] for rule in self.words if rule.startswith("Edit(")]
+        self.assertTrue(written)
+        for folder in (*written, *self.settings["permissions"]["additionalDirectories"], "/tmp", "/var/tmp"):
+            with self.subTest(folder):
+                self.assertIn(folder.removeprefix("/private"), [root.removeprefix("/private") for root in review.TEMP_ROOTS])
 
     def test_every_other_graphql_call_is_refused(self):
         query = "gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@"
@@ -247,8 +268,20 @@ class SkillTest(unittest.TestCase):
     def test_commands_exist(self):
         commands = set(re.search(r"\{([a-z,-]+)\}", help_text(["--help"])).group(1).split(","))
         used = set(re.findall(r'review\.py" ([a-z-]+)', body()))
-        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link", "set-thread", "cleanup"})
+        self.assertEqual(used, {"plan", "check", "verify-prompt", "finish", "link", "set-thread", "cleanup"})
         self.assertLessEqual(used, commands)
+
+    def test_the_check_runs_once_after_the_head_checkout_and_the_lead_waits_for_it(self):
+        text = body()
+        step = next(line for line in text.split("\n") if line.startswith("4. **Head checkout and check.**"))
+        for needle in ('`python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" check <repo> --out <tmp>`',
+                       'While it prints `"check": "running"`, run the same command again',
+                       "start no agent before it prints another value",
+                       "never run the project's check another way"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, step)
+        self.assertNotIn("run-check", text)
+        self.assertIn("It first stops a check still running", text)
 
     def test_plugin_paths_exist(self):
         paths = re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([\w./-]*[\w-])", body())

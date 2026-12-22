@@ -6,6 +6,10 @@ The review skill runs these commands, in order:
 - plan: refuse what Keel does not review, count the owner's round markers,
   pick the round, its scope, and its seats, gather the problems still open,
   and write plan.json, diff.patch, and one prompt per reviewer.
+- check: run the project's check, when keel.toml on the default branch names
+  one, once in the head checkout, and write check.log, which every seat reads,
+  and check.json. The run is a process of its own (run-check), so one call
+  waits a short time only and the lead calls again while it runs.
 - verify-prompt: check each reviewer's answer, number the claims, and write
   claims.json and the verifier's prompt.
 - run-tests: run unittest for an agent on the round's head checkout, inside a
@@ -18,9 +22,9 @@ The review skill runs these commands, in order:
 - link: once the review is posted, write review-body.json, its body with the
   place of each problem that has a line comment linked to it.
 - set-thread: resolve or reopen the thread of one problem of the round before.
-- cleanup: on every outcome, remove the round's head worktree with git and
-  then the round folder that plan marked, scratch root included, and nothing
-  else.
+- cleanup: on every outcome, stop a check still running, remove the round's
+  head worktree with git and then the round folder that plan marked, scratch
+  root included, and nothing else.
 
 Everything that decides a round lives here, so the lead never computes a
 result and never reads the diff or the pull request body.
@@ -33,15 +37,22 @@ alone. Standard library only.
 """
 
 import argparse
+import contextlib
+import fcntl
+import hashlib
 import json
 import os
 import pwd
 import re
 import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -60,6 +71,22 @@ MAX_DIFF_BYTES = 300_000
 MAX_FILES = 150
 MAX_COMMENT_CHARS = 60_000  # GitHub refuses a review or comment body over 65,536 characters
 MAX_INPUT_BYTES = 2_000_000
+TEMP_ROOTS = ("/tmp", "/var/tmp", "/private/var/folders")  # an agent can write anywhere in these, not only in its round folder
+CHECK_TIMEOUT_MINUTES = 15  # the limit of a check whose [review] table sets no timeout_minutes
+CHECK_LOG_HEAD, CHECK_LOG_TAIL = 20_000, 180_000  # bytes of the check's output the log keeps, from each end
+CHECK_POLL_SECONDS = 90  # one check call waits this long, under the 2 minutes a shell call gets by default
+CHECK_STOP_SECONDS = 30  # cleanup waits this long for a run it told to stop
+CHECK_DRAIN_SECONDS = 5  # a run waits this long for the output of a check that has ended
+CHECK_TICK_SECONDS = 0.2  # how often a wait looks again
+CHECK_ENDINGS = {"passed": "passed", "failed": "failed (exit code {code})", "timed_out": "timed out after {minutes} minute{plural}",
+                 "not_started": "could not start ({reason})", "stopped": "told to stop before it ended",
+                 "tampered": "changed the files of the round, so the round stops",
+                 "not_restored": "left a head checkout that git could not put back, so the round stops"}  # line 1 of check.log
+CHECK_ENVIRONMENT = (  # the only variables of the caller that the check gets, so no credential in another one reaches its log
+    "PATH",  # finds the check's program and the tools that it starts
+    "HOME",  # where toolchains such as rustup, cargo and npm keep what they installed
+    "TMPDIR",  # where build tools write their temporary files
+)
 ROUND_FOLDER = re.compile(r"tmp\.[A-Za-z0-9]+")  # the name mktemp -d gives the round's folder
 CLAIM_TEXT = ("subject", "claim", "why", "fix", "text")  # the words of a claim or prior defect a round posts
 HASH = re.compile(r"[0-9a-f]{40}")
@@ -419,7 +446,45 @@ def prompt_values(plan, out):
         "n": plan["n"], "repo": plan["repo"], "dir": Path(out) / "head", "head": plan["head"],
         "base": plan["base"], "diff_file": Path(out) / "diff.patch", "ticket": plan["ticket"],
         "scope": plan["scope"], "since": plan["since"] or "none: round 1", "round": plan["round"],
+        "check": check_rules(plan, out),
     }
+
+
+def check_of(config):
+    """Return the check of the config's [review] table as {"command": [...], "timeout_minutes": n}, or None with no table.
+
+    The command is split as a shell splits words, and run with no shell. Raise ReviewError(2) when it cannot be split
+    or holds no word.
+    """
+    table = config.get("review")
+    if not table:
+        return None
+    if "\0" in table["check"]:
+        raise ReviewError(2, "review.check: holds a NUL byte, which no command can hold")
+    try:
+        command = shlex.split(table["check"])
+    except ValueError as error:
+        raise ReviewError(2, f"review.check: cannot be read as a command: {error}") from error
+    if not command:
+        raise ReviewError(2, "review.check: holds no command")
+    return {"command": command, "timeout_minutes": table.get("timeout_minutes", CHECK_TIMEOUT_MINUTES)}
+
+
+def default_check(repo):
+    """Return check_of the keel.toml that GitHub holds on the default branch of repo.
+
+    No local file or ref is read: an agent can write in the round folder, and a fetch can move any local ref.
+    """
+    source = f"repos/{repo}/contents/.claude/keel.toml"
+    return check_of(keel_config.loads(gh_api(source, "-H", "Accept: application/vnd.github.raw+json"), source))
+
+
+def check_rules(plan, out):
+    """Return the prompt section that points a seat at the check's log, or no text when the plan has no check."""
+    if not plan["check"]:
+        return ""
+    return fill(prompt_text("check"), {"check_command": code(shlex.join(plan["check"]["command"])),
+                                       "check_log": Path(out) / "check.log", "head": plan["head"]}).rstrip("\n")
 
 
 def scratch_folder(plan, seat):
@@ -478,7 +543,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         "round": number, "recheck": recheck, "scope": scope, "since": since, "head": head,
         "base": base, "merge_base": merge_base, "n": pr["number"], "repo": repo, "ticket": ticket, "owners": owners,
         "seats": [{"seat": seat, "model": MODELS[seat]} for seat in [*seats, "verifier"]],
-        "prior_defects": prior, "markers": len(markers),
+        "prior_defects": prior, "markers": len(markers), "check": check_of(config),
         "next_number": last_number(markers) + 1, "anchors": diff_lines(repo_dir, merge_base, head),
     }
     write_diff(repo_dir, plan, paths, out)
@@ -494,6 +559,328 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
     return plan
 
 
+def put_file(folder, name, text):
+    """Write text to a new file and move it over folder/name in one step, so what a check left at that name is never opened.
+
+    A folder at that name is removed first. Raise ReviewError(2) when the file cannot be written, as on a full disk.
+    """
+    target = Path(folder) / name
+    try:
+        handle, part = tempfile.mkstemp(prefix="check.", dir=folder)
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        os.replace(part, target)
+    except OSError as error:
+        raise ReviewError(2, f"cannot write the round's {name}: {error.strerror}") from error
+
+
+def write_check(out, plan, state, output=b"", **details):
+    """Write the check's log and then, in one step, its result; return the result, {"check": state}.
+
+    The log's first lines are how the check ended, its command, and its commit; the rest is its output. The round
+    folder and this script's path are taken out of every line, as unrooted does, so no seat can quote them from the log.
+    Any other local path that the check prints stays.
+    """
+    ending = CHECK_ENDINGS[state].format(**details, plural="" if details.get("minutes") == 1 else "s")
+    header = f"check: {ending}\ncommand: {shlex.join(plan['check']['command'])}\n"
+    text = f"{header}commit: {plan['head']}\n\n{output.decode('utf-8', errors='replace')}"
+    put_file(out, "check.log", unrooted(text, out))
+    put_file(out, "check.json", json.dumps({"check": state}))
+    return {"check": state}
+
+
+def read_bounded(stream, kept, out):
+    """Read stream to its end into kept: its first CHECK_LOG_HEAD bytes, its last CHECK_LOG_TAIL, and the count left out.
+
+    The round folder is taken out of the bytes before they are counted, so a cut never leaves a part of its path. Bytes
+    at the end of a read that may start that path, or are all of it, wait for the next read. Space
+    O(CHECK_LOG_HEAD + CHECK_LOG_TAIL), however much the stream holds.
+    """
+    paths = [os.fsencode(os.path.join(folder, "head")) for folder in round_folders(out)]
+    held = b""
+    while True:
+        chunk = stream.read1(65536)
+        data = held + chunk
+        longest = min(len(data), max(map(len, paths))) if chunk else 0
+        hold = next((size for size in range(longest, 0, -1) if any(path.startswith(data[-size:]) for path in paths)), 0)
+        data, held = data[:len(data) - hold], data[len(data) - hold:]
+        clean = os.fsencode(unrooted(os.fsdecode(data), out))
+        room = CHECK_LOG_HEAD - len(kept["head"])
+        kept["head"] += clean[:room]
+        kept["tail"] += clean[room:]
+        extra = len(kept["tail"]) - CHECK_LOG_TAIL
+        if extra > 0:
+            kept["left_out"] += extra
+            del kept["tail"][:extra]
+        if not chunk:
+            return
+
+
+def fingerprint(path, before=None):
+    """Return what is at path, as text that is the same only while its kind, its content, and its execute bit are.
+
+    Anything but a file, a link, or a folder, such as a named pipe, is never opened: reading one may never end. With
+    before, an earlier return value, a file of another size is named by its size alone, so a huge file that a check
+    left is never read.
+    """
+    try:
+        held = os.lstat(path)
+        if stat.S_ISLNK(held.st_mode):
+            return "link " + os.readlink(path)
+        if stat.S_ISDIR(held.st_mode):
+            return "folder"
+        if not stat.S_ISREG(held.st_mode):
+            return "other"
+        start = f"file {bool(held.st_mode & stat.S_IXUSR)} {held.st_size} "
+        if before is not None and not before.startswith(start):
+            return start
+        with open(path, "rb") as file:
+            return start + hashlib.file_digest(file, "sha256").hexdigest()
+    except OSError as error:
+        return f"unreadable: {error.strerror}"
+
+
+def round_files(folder, before=None):
+    """Return the fingerprint of each entry of the round folder beside the check's own log, result and stop request.
+
+    The agents and the check may change what a folder in it holds, except the head checkout's own .git file, which names
+    its repository and counts as a file of the round. With before, an earlier return value, a new file is never read.
+    """
+    held = {entry.name: fingerprint(entry.path, None if before is None else before.get(entry.name, ""))
+            for entry in os.scandir(folder) if entry.name not in ("check.log", "check.json", "check.stop")}
+    held["head/.git"] = fingerprint(os.path.join(folder, "head", ".git"), before and before["head/.git"])
+    return held
+
+
+def tracked_files(head, commit, before=None):
+    """Return the fingerprint of each file that commit tracks, and of each folder that holds one, in the checkout head.
+
+    The bytes on disk are compared, never what git says of them: its answer depends on settings that a check can write,
+    and git shows some files as modified in every checkout. With before, an earlier return value, its paths are used.
+    """
+    if before is None:
+        listed = git(head, "--no-replace-objects", "ls-tree", "-r", "-z", "--name-only", commit).stdout
+        files = [os.fsdecode(name) for name in listed.split(b"\0") if name]
+        paths = {*files, *(str(folder) for name in files for folder in Path(name).parents)}
+        return {path: fingerprint(os.path.join(head, path)) for path in paths}
+    return {path: fingerprint(os.path.join(head, path), held) for path, held in before.items()}
+
+
+def own_worktree(repo_dir, head):
+    """Tell whether the .git file of the head checkout names the entry that the repository at repo_dir keeps for it.
+
+    An agent can write that file. One that names another repository would make git run the commands of its config, and
+    one that names another worktree would move that worktree. Only a plain file counts: through a link, git would follow
+    a file outside the round's folder, which can change while the link stays the same.
+    """
+    own = os.path.join(os.path.realpath(head), ".git")
+    if not os.path.isfile(own) or os.path.islink(own):
+        return False
+    entry = os.path.realpath(os.fsdecode(git(head, "rev-parse", "--absolute-git-dir").stdout).rstrip("\n"))
+    common = git(repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout
+    if os.path.dirname(entry) != os.path.join(os.path.realpath(os.fsdecode(common).rstrip("\n")), "worktrees"):
+        return False
+    link = os.path.join(entry, read_text(Path(entry, "gitdir"), 2).rstrip("\n"))  # git may write it relative to entry
+    return os.path.join(os.path.realpath(os.path.dirname(link)), os.path.basename(link)) == own
+
+
+def restore_head(head, commit, before=None):
+    """Put the checkout head at commit, detached, with its tracked files as committed; tell whether it did.
+
+    With before, what tracked_files gave when they were, the files are written again only when one differs, so a build
+    made since is not stale, and they must then be the same as before. The index is built again from commit first, so a
+    file that git was told to skip is restored too. Files that git does not track stay, as a build's output does. No
+    git hook runs.
+    """
+    safe = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+            "-c", "core.sparseCheckout=false")
+    same = before is not None and tracked_files(head, commit, before) == before
+    place = ("update-ref", "--no-deref", "HEAD", commit) if same else ("checkout", "--quiet", "--force", "--detach", commit)
+    if any(git(head, *safe, *step, check=False).returncode for step in (("read-tree", commit), place)):
+        return False
+    return same or before is None or tracked_files(head, commit, before) == before
+
+
+def check_environment():
+    """Return the environment of the check: the variables of CHECK_ENVIRONMENT that are set, and no other."""
+    return {name: os.environ[name] for name in CHECK_ENVIRONMENT if name in os.environ}
+
+
+def run_check(out, check):
+    """Run check, which default_check gave, in the head checkout, write check.log and check.json, and return {"check": state}.
+
+    The check runs with no shell and no input, as the leader of a process group of its own. That group is killed when
+    the check passes its timeout, or when cleanup asks by writing check.stop, and once the check ends too, so no
+    process of the group outlives it; a process that left the group is not reached. The group is signalled only while
+    the check is not yet reaped, so its id can name no other process. The check runs the pull request's code beside the
+    round's prompts and plan, so a run that leaves any file of the round changed, added or gone, or the round folder with
+    other permissions, ends as "tampered". The plan and the round's mark are then written again, so cleanup can still
+    remove the round. Otherwise the head checkout goes back to the planned head, so the agents test the commit under
+    review; a run that cannot do that ends as "not_restored". The lock files that a killed git leaves are removed first:
+    none was there before the check, since the head checkout was then written. A result the check wrote is removed first,
+    so the result is the run's own even when the run then fails.
+    """
+    plan, folder = {**read_json(Path(out) / "plan.json", 2), "check": check}, os.path.realpath(out)
+    head = os.path.join(folder, "head")
+    before, tracked, mode = round_files(folder), tracked_files(head, plan["head"]), os.stat(folder).st_mode
+    entry = os.fsdecode(git(head, "rev-parse", "--absolute-git-dir").stdout).rstrip("\n")
+    deadline = time.monotonic() + check["timeout_minutes"] * 60
+    try:
+        child = subprocess.Popen(check["command"], cwd=head, env=check_environment(), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as error:
+        return write_check(out, plan, "not_started", reason=error.strerror)
+    kept = {"head": bytearray(), "tail": bytearray(), "left_out": 0}
+    reader = threading.Thread(target=read_bounded, args=(child.stdout, kept, out), daemon=True)
+    reader.start()
+    state = None
+    while state is None and os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        if os.path.lexists(os.path.join(folder, "check.stop")):
+            state = "stopped"
+        elif time.monotonic() >= deadline:
+            state = "timed_out"
+        else:
+            time.sleep(CHECK_TICK_SECONDS)
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS refuses a group that holds only an ended check
+        os.killpg(child.pid, signal.SIGKILL)
+    exit_code = child.wait()
+    reader.join(CHECK_DRAIN_SECONDS)
+    if not reader.is_alive():
+        child.stdout.close()
+    left_out = f"\n[{kept['left_out']} bytes left out]\n" if kept["left_out"] else ""
+    output = bytes(kept["head"]) + left_out.encode() + bytes(kept["tail"])
+    shut = os.stat(folder).st_mode != mode
+    os.chmod(folder, stat.S_IMODE(mode))
+    if os.path.isfile(os.path.join(folder, "check.json")):
+        os.unlink(os.path.join(folder, "check.json"))
+    if shut or round_files(folder, before) != before:
+        state = "tampered"
+        put_file(folder, "plan.json", json.dumps(plan))
+        put_file(folder, "round.json", json.dumps({"round_dir": folder}))
+    else:
+        for name in ("index.lock", "HEAD.lock"):
+            with contextlib.suppress(OSError):  # when one stays, git refuses to write the checkout
+                os.unlink(os.path.join(entry, name))
+        if not restore_head(head, plan["head"], tracked):
+            state = "not_restored"
+    return write_check(out, plan, state or ("failed" if exit_code else "passed"), output, code=exit_code,
+                       minutes=check["timeout_minutes"])
+
+
+def check_runs(folder):
+    """Tell whether the run that holds the lock on the round folder is still alive.
+
+    Raise ReviewError(2) when the folder is gone or cannot be read.
+    """
+    try:
+        held = os.open(folder, os.O_RDONLY)
+    except OSError as error:
+        raise ReviewError(2, f"cannot read the round folder: {error.strerror}: the round stops") from error
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(held)
+    return False
+
+
+def start_check(folder, check):
+    """Start the run of check as a process of its own that holds a lock on the round folder for as long as it lives.
+
+    The lock is on the folder and not on a file in it, so a check that replaces or deletes a file cannot release it. It
+    is taken before check.started is made, and the run inherits it. When another call holds it, or made the file first,
+    nothing starts.
+    """
+    held = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (folder / "check.started").touch(exist_ok=False)
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run-check", "--out", str(folder),
+                          "--check", json.dumps(check)],
+                         env=check_environment(),  # the check can read the environment of the process that runs it
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, pass_fds=[held])
+    except (BlockingIOError, FileExistsError):
+        return
+    finally:
+        os.close(held)
+
+
+def check(repo, out, repo_dir):
+    """Start the project's check once, wait up to CHECK_POLL_SECONDS for its run to end, and return {"check": state}.
+
+    The state is "none" when the plan has no check, "running" when the wait ended first, so the lead calls again, and
+    otherwise how the check ended. The run is a process of its own, so it outlives this call and the time limit of the
+    shell call that made it. Before the first start, the head checkout must be a real folder at the planned head;
+    otherwise this raises ReviewError(2) and nothing runs. The command and its timeout come from the default branch of
+    repo on GitHub, never from the round folder, where an agent can write: a plan that holds another check raises too,
+    and so does, once there is a check to run, a repo_dir inside a temp folder, where an agent could have made a
+    repository, or a head checkout whose .git file names anything but its own worktree of repo_dir. Every tracked file
+    is then written once, so a sparse repository gets a whole checkout. A result is read only once the run has ended, so
+    one the check wrote itself is replaced by the run's own. Raise ReviewError(2) when the check changed the files of
+    the round, when its run was told to stop, which only the check itself or a cleanup does, or when its run ended with
+    no result, since nothing then compared those files. This is no sandbox: the check runs as the same user, so one that
+    kills its own run, or leaves a process outside its group, can still write these files.
+    """
+    plan = read_json(Path(out) / "plan.json", 2)
+    folder = Path(os.path.abspath(out))
+    result, head = folder / "check.json", folder / "head"
+    if not any(os.path.lexists(folder / name) for name in ("check.started", "check.json")):
+        current = default_check(repo)
+        if plan.get("check") != current:
+            raise ReviewError(2, "the plan's check is not the one keel.toml names on the default branch: the round stops")
+        if not current:
+            return {"check": "none"}
+        if in_temp_folder(repo_dir):
+            raise ReviewError(2, "the check never runs from a repository inside a temp folder: run it from the project's checkout")
+        if head.is_symlink() or not head.is_dir():
+            raise ReviewError(2, "the head checkout is missing: add it before the check runs")
+        if not own_worktree(repo_dir, head):
+            raise ReviewError(2, "the head checkout is not this repository's own worktree: the round stops")
+        if git(head, "rev-parse", "HEAD").stdout.decode().strip() != plan["head"]:
+            raise ReviewError(2, "the head checkout is not at the planned head, so its check would judge another commit")
+        if not restore_head(head, plan["head"]):
+            raise ReviewError(2, "git cannot write the head checkout's tracked files: the round stops")
+        start_check(folder, current)
+    waited = time.monotonic() + CHECK_POLL_SECONDS
+    while check_runs(folder):
+        if time.monotonic() >= waited:
+            return {"check": "running"}
+        time.sleep(CHECK_TICK_SECONDS)
+    if not result.is_file():
+        raise ReviewError(2, "the check's run ended without a result, so nothing compared the round's files: the round stops")
+    state = read_json(result, 2)
+    if state["check"] == "tampered":
+        raise ReviewError(2, "the check changed the files of the round, so no agent can trust its prompt: the round stops")
+    if state["check"] == "not_restored":
+        raise ReviewError(2, "git could not put the head checkout back after the check, so the agents would test other files: "
+                             "the round stops")
+    if state["check"] == "stopped":
+        raise ReviewError(2, "the check was told to stop before it ended, so its log is no result: the round stops")
+    return state
+
+
+def stop_check(folder):
+    """Tell a check still running in the round folder to stop, and wait up to CHECK_STOP_SECONDS for its run to end.
+
+    The folder is opened to this user first, since the check may have shut it.
+    """
+    if os.path.isdir(folder) and not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+        try:
+            os.chmod(folder, 0o700)
+        except OSError as error:
+            raise ReviewError(2, f"cannot open the round folder: {error.strerror}") from error
+    if not check_runs(folder):
+        return
+    Path(folder, "check.stop").touch()
+    waited = time.monotonic() + CHECK_STOP_SECONDS
+    while check_runs(folder) and time.monotonic() < waited:
+        time.sleep(CHECK_TICK_SECONDS)
+
+
 def mark_round(out):
     """Write out/round.json, which records out as a round folder that cleanup may remove."""
     write_json(Path(out) / "round.json", {"round_dir": os.path.realpath(out)})
@@ -507,16 +894,36 @@ def user_temp_folder():
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
 
 
+def temp_folders():
+    """Return the real path of each folder in which mktemp -d makes a round folder."""
+    return {os.path.realpath(path) for path in (tempfile.gettempdir(), user_temp_folder()) if path}
+
+
+def in_temp_folder(path):
+    """Tell whether path is a temp folder or lies in one: TEMP_ROOTS, and those in which mktemp -d makes a round folder.
+
+    Folders are compared by identity: on macOS one folder can have several real paths, by letter case or by volume.
+    """
+    real = Path(os.path.realpath(path))
+    roots = [root for root in (*TEMP_ROOTS, *temp_folders()) if os.path.isdir(root)]
+    return any(os.path.samefile(folder, root) for folder in (real, *real.parents) for root in roots)
+
+
+def temp_round(out, action):
+    """Return the resolved folder out; raise ReviewError(2), which says that action is refused, unless it has a round folder's place and name."""
+    folder = os.path.realpath(out)
+    if os.path.dirname(folder) not in temp_folders() or not ROUND_FOLDER.fullmatch(os.path.basename(folder)):
+        raise ReviewError(2, f"refusing to {action} {escaped(folder)}: not a mktemp -d folder of a temp folder")
+    return folder
+
+
 def round_folder(out, action):
     """Return the resolved round folder out; raise ReviewError(2), which says that action is refused, when it is not one.
 
     It must be a ROUND_FOLDER right inside a system temp folder and, when it
     exists, hold the round.json that mark_round wrote for it.
     """
-    folder = os.path.realpath(out)
-    parents = {os.path.realpath(path) for path in (tempfile.gettempdir(), user_temp_folder()) if path}
-    if os.path.dirname(folder) not in parents or not ROUND_FOLDER.fullmatch(os.path.basename(folder)):
-        raise ReviewError(2, f"refusing to {action} {escaped(folder)}: not a mktemp -d folder of a temp folder")
+    folder = temp_round(out, action)
     if not os.path.lexists(folder):
         return folder
     try:
@@ -609,16 +1016,18 @@ def remove_tree(path):
 
 
 def cleanup(out, repo_dir):
-    """Remove the round's head worktree and then its folder, on any outcome; return what each step did.
+    """Stop a check still running, remove the round's head worktree and then its folder; return what each step did.
 
     A folder that round_folder refuses raises ReviewError(2) and nothing is
     removed. A head that is a symlink is refused, and a worktree there must be
     detached at the head plan.json records. When the worktree cannot go, only
     the scratch root inside the folder is removed.
     """
-    folder = round_folder(out, "clean up")
+    folder = temp_round(out, "clean up")
     if not os.path.lexists(folder):
         return {"worktree": "missing", "folder": "missing"}
+    stop_check(folder)  # before the mark is read: a check may have removed it, and the run that ends writes it again
+    round_folder(out, "clean up")
     if not shutil.rmtree.avoids_symlink_attacks:
         raise ReviewError(2, "refusing to clean up: shutil.rmtree may follow a symlink on this platform")
     head, scratch = os.path.join(folder, "head"), os.path.join(folder, "scratch")
@@ -835,16 +1244,21 @@ def link(out, comments_file):
     return count
 
 
-def gh_graphql(request):
-    """Send request to GitHub's GraphQL API with gh and return the bytes it prints; ReviewError(2) when gh fails."""
+def gh_api(path, *args, request=None):
+    """Run gh api on path with args, request as JSON on its input, and return the bytes it prints; ReviewError(2) when gh fails."""
     try:
-        done = subprocess.run(["gh", "api", "graphql", "--input", "-"], input=json.dumps(request).encode(),
+        done = subprocess.run(["gh", "api", path, *args], input=json.dumps(request).encode() if request else None,
                               capture_output=True, check=False, timeout=GH_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise ReviewError(2, f"gh api graphql: {error}") from error
+        raise ReviewError(2, f"gh api {path}: {error}") from error
     if done.returncode:
-        raise ReviewError(2, f"gh api graphql: {done.stderr.decode(errors='replace').strip()}")
+        raise ReviewError(2, f"gh api {path}: {done.stderr.decode(errors='replace').strip()}")
     return done.stdout
+
+
+def gh_graphql(request):
+    """Send request to GitHub's GraphQL API and return the bytes gh prints."""
+    return gh_api("graphql", "--input", "-", request=request)
 
 
 def set_thread(repo, number, out, name):
@@ -1235,13 +1649,17 @@ def main(argv=None):
         plan.add_argument(flag, required=True, help=text)
     plan.add_argument("--recheck", action="store_true",
                       help="run only the verifier over the problems still open, when the scope diff is empty")
-    for name, text in (("verify-prompt", "check the answers and write the verifier's prompt"),
+    for name, text in (("check", "run the project's check once in the head checkout, and wait for its result"),
+                       ("run-check", "the check's own run, which check starts: never run it by hand"),
+                       ("verify-prompt", "check the answers and write the verifier's prompt"),
                        ("run-tests", "run unittest on the round's head checkout inside a sandbox"),
                        ("finish", "check the verdicts and write review.json and replies.json"),
                        ("link", "link each problem of the posted review that has a line comment to it"),
                        ("set-thread", "resolve or reopen the thread of one problem of the round before"),
                        ("cleanup", "remove the round's worktree and folder, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
+    commands.choices["check"].add_argument("repo", help="owner/name of the repository whose default branch names the check")
+    commands.choices["run-check"].add_argument("--check", required=True, help="the check to run, as JSON")
     commands.choices["run-tests"].add_argument("--scratch", required=True, help="the agent's scratch folder in the round")
     commands.choices["run-tests"].add_argument("names", nargs="*",
                                                help="dotted names of tests in the checkout or in --scratch; none runs the whole suite")
@@ -1260,6 +1678,10 @@ def main(argv=None):
                                  read_pages(args.threads, 2), args.login, args.base, args.repo, args.out, Path.cwd(),
                                  args.recheck)
             shown = {key: planned[key] for key in ("done", "round", "recheck", "scope", "head", "seats") if key in planned}
+        elif args.command == "check":
+            shown = check(args.repo, args.out, Path.cwd())
+        elif args.command == "run-check":
+            shown = run_check(args.out, json.loads(args.check))
         elif args.command == "verify-prompt":
             shown = {"claims": verify_prompt(args.out, Path.cwd())}
         elif args.command == "run-tests":
