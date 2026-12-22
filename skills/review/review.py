@@ -69,7 +69,7 @@ CHECK_STOP_SECONDS = 30  # cleanup waits this long for a run it told to stop
 CHECK_DRAIN_SECONDS = 5  # a run waits this long for the output of a check that has ended
 CHECK_TICK_SECONDS = 0.2  # how often a wait looks again
 CHECK_ENDINGS = {"passed": "passed", "failed": "failed (exit code {code})", "timed_out": "timed out after {minutes} minute{plural}",
-                 "not_started": "could not start ({reason})", "stopped": "stopped before it ended, as the round ended",
+                 "not_started": "could not start ({reason})", "stopped": "told to stop before it ended",
                  "tampered": "changed the files of the round, so the round stops"}  # the first line of check.log, by state
 ROUND_FOLDER = re.compile(r"tmp\.[A-Za-z0-9]+")  # the name mktemp -d gives the round's folder
 CLAIM_TEXT = ("subject", "claim", "why", "fix", "text")  # the words of a claim or prior defect a round posts
@@ -509,7 +509,8 @@ def write_check(out, plan, state, output=b"", **details):
     """Write the check's log and then, in one step, its result; return the result, {"check": state}.
 
     The log's first lines are how the check ended, its command, and its commit; the rest is its output. The round
-    folder is taken out of every line, so no seat can quote a local temp path from the log.
+    folder is taken out of every line, so no seat can quote that folder's path from the log. Any
+    other local path that the check prints stays.
     """
     ending = CHECK_ENDINGS[state].format(**details, plural="" if details.get("minutes") == 1 else "s")
     header = f"check: {ending}\ncommand: {shlex.join(plan['check']['command'])}\n"
@@ -523,8 +524,8 @@ def read_bounded(stream, kept, out):
     """Read stream to its end into kept: its first CHECK_LOG_HEAD bytes, its last CHECK_LOG_TAIL, and the count left out.
 
     The round folder is taken out of the bytes before they are counted, so a cut never leaves a part of its path. Bytes
-    at the end of a read that may start that path, or are all of it, wait for the next read. Space O(CHECK_LOG_HEAD + CHECK_LOG_TAIL),
-    however much the stream holds.
+    at the end of a read that may start that path, or are all of it, wait for the next read. Space
+    O(CHECK_LOG_HEAD + CHECK_LOG_TAIL), however much the stream holds.
     """
     paths = [os.fsencode(os.path.join(folder, "head")) for folder in round_folders(out)]
     held = b""
@@ -586,10 +587,13 @@ def round_files(folder, before=None):
 def restore_head(folder, head):
     """Put the head checkout back at the commit head, detached, with its tracked files as committed; tell whether it did.
 
-    Files that git does not track stay, as a build's output does. No git hook runs.
+    The index is built again from head first, so a file that the check told git to skip is restored too, and the tracked
+    files are compared with head last. Files that git does not track stay, as a build's output does. No git hook runs.
     """
-    return git(os.path.join(folder, "head"), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--force", "--detach",
-               head, check=False).returncode == 0
+    safe = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false")
+    steps = (("read-tree", head), ("checkout", "--quiet", "--force", "--detach", head),
+             ("diff-index", "--quiet", "--ignore-submodules=all", head, "--"))
+    return all(git(os.path.join(folder, "head"), *safe, *step, check=False).returncode == 0 for step in steps)
 
 
 def run_check(out):
@@ -691,8 +695,9 @@ def check(out):
     shell call that made it. Before the first start, the head checkout must be a real folder at the planned head;
     otherwise this raises ReviewError(2) and nothing runs. A result is read only once the run has ended, so one the
     check wrote itself is replaced by the run's own. Raise ReviewError(2) when the check changed the files of the round,
-    or when its run ended with no result, since nothing then compared those files. This is no sandbox: the check runs as the same user,
-    so one that kills its own run, or leaves a process outside its group, can still write these files.
+    when its run was told to stop, which only the check itself or a cleanup does, or when its run ended with no result,
+    since nothing then compared those files. This is no sandbox: the check runs as the same user, so one that kills its
+    own run, or leaves a process outside its group, can still write these files.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     if not plan.get("check"):
@@ -715,13 +720,19 @@ def check(out):
     state = read_json(result, 2)
     if state["check"] == "tampered":
         raise ReviewError(2, "the check changed the files of the round, so no agent can trust its prompt: the round stops")
+    if state["check"] == "stopped":
+        raise ReviewError(2, "the check was told to stop before it ended, so its log is no result: the round stops")
     return state
 
 
 def stop_check(folder):
-    """Tell a check still running in the round folder to stop, and wait up to CHECK_STOP_SECONDS for its run to end."""
+    """Tell a check still running in the round folder to stop, and wait up to CHECK_STOP_SECONDS for its run to end.
+
+    The folder is made writable first, since the check may have shut it.
+    """
     if not check_runs(folder):
         return
+    os.chmod(folder, 0o700)
     Path(folder, "check.stop").touch()
     waited = time.monotonic() + CHECK_STOP_SECONDS
     while check_runs(folder) and time.monotonic() < waited:
@@ -782,6 +793,7 @@ def cleanup(out, repo_dir):
         raise ReviewError(2, f"refusing to clean up {escaped(folder)}: not a mktemp -d folder of a temp folder")
     if not os.path.lexists(folder):
         return {"worktree": "missing", "folder": "missing"}
+    stop_check(folder)  # before the mark is read: a check may have removed it, and the run that ends writes it again
     marker = Path(folder) / "round.json"
     try:
         marked = json.loads(marker.read_text(encoding="utf-8")) == {"round_dir": folder}
@@ -794,7 +806,6 @@ def cleanup(out, repo_dir):
     head, scratch = os.path.join(folder, "head"), os.path.join(folder, "scratch")
     if os.path.islink(head):
         raise ReviewError(2, f"refusing to clean up {escaped(folder)}: {head} is a symlink")
-    stop_check(folder)
     plan_file = Path(folder) / "plan.json"
     planned = read_json(plan_file, 2).get("head") if plan_file.is_file() else None
     try:
