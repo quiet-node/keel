@@ -5,7 +5,9 @@ These pin the rules the skill states, not whether an agent follows them.
 
 import contextlib
 import io
+import json
 import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -68,13 +70,22 @@ CLEANUP_TOOL = 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cle
 class HeadlessRecipeTest(unittest.TestCase):
     """The allowlist of the headless review in CLAUDE.md, matched as Claude Code matches a Bash rule."""
 
+    def setUp(self):
+        (block,) = command_blocks((ROOT / "CLAUDE.md").read_text(encoding="utf-8"), "claude -p")
+        self.words = shlex.split(block)
+        self.settings = json.loads(self.words[self.words.index("--settings") + 1])
+
     def allowed(self, command):
-        """Return whether a Bash rule of --allowedTools matches command."""
-        line = next(line for line in (ROOT / "CLAUDE.md").read_text(encoding="utf-8").splitlines()
-                    if line.lstrip().startswith("--allowedTools"))
-        rules = re.findall(r'"Bash\(((?:\\.|[^"\\])*)\)"', line)
-        return any(re.fullmatch(".*".join(map(re.escape, rule.replace('\\"', '"').split("*"))), command, re.S)
+        """Return whether a Bash rule of --allowedTools or of the --settings allow list matches command."""
+        tools = self.words[self.words.index("--allowedTools") + 1:self.words.index("--disallowedTools")]
+        rules = [rule[len("Bash("):-1] for rule in tools + self.settings["permissions"]["allow"]
+                 if rule.startswith("Bash(")]
+        return any(re.fullmatch(".*".join(map(re.escape, rule.split("*"))), command, re.S)
                    for rule in rules)
+
+    def test_the_allowlist_holds_whatever_the_settings_of_the_user_are(self):
+        self.assertEqual(self.words[self.words.index("--permission-mode") + 1], "default")
+        self.assertIs(self.settings["disableAllHooks"], True)
 
     def test_the_two_thread_calls_of_a_round_run(self):
         self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" set-thread --out /tmp/tmp.A '
