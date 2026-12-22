@@ -550,7 +550,9 @@ def run_tests(out, scratch, names):
         raise ReviewError(2, f"refusing to run tests with {escaped(scratch)}: not a scratch folder of this round")
     folders = {"HOME": os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), "GIT_DIR": git_folder(head), "SCRATCH": scratch}
     parameters = [word for key, value in folders.items() for word in ("-D", f"{key}={value}")]
-    env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": scratch, "TMPDIR": scratch, "PYTHONDONTWRITEBYTECODE": "1"}
+    # git's own folder goes first: /usr/bin/git is a launcher that cannot write its cache in the sandbox, so each call is slow
+    path = git(head, "--exec-path").stdout.decode().strip() + os.pathsep + os.environ.get("PATH", os.defpath)
+    env = {"PATH": path, "HOME": scratch, "TMPDIR": scratch, "PYTHONDONTWRITEBYTECODE": "1"}
     done = subprocess.run([SANDBOX_EXEC, "-p", SANDBOX_PROFILE, *parameters,
                            sys.executable, "-I", "-c", UNITTEST, head, scratch, *names],
                           cwd=head, env=env, stdin=subprocess.DEVNULL, check=False)
