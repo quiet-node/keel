@@ -55,7 +55,7 @@ When a defect surely fits more than one, give the most serious, in this order: `
 
 ## Duplicate claims
 
-Two claims are duplicates when one fix, at one place, removes both. Prove one of them, give it the most serious severity that fits either, and give each other one the verdict `duplicate` with `of`, the id of the one you proved. A claim of this round that repeats a prior defect you prove again is a `duplicate` of that prior defect. Two defects on the same line that need different fixes are not duplicates. When you are unsure, they are not duplicates.
+Two claims are duplicates when one fix, at one place, removes both. Prove one of them, give it the most serious severity that fits either, and give each other one the verdict `duplicate` with `of`, the id of the one you proved. The one you prove is `owned: true` when any of its duplicates would be. When all of them predate the pull request, none is a duplicate: give each its own `proven` verdict with `owned: false`. A claim of this round that repeats a prior defect you prove again is a `duplicate` of that prior defect. Two defects on the same line that need different fixes are not duplicates. When you are unsure, they are not duplicates.
 
 ## Prior defects
 
@@ -100,5 +100,5 @@ Write your answer with the Write tool to `{answer_file}`, a file outside the rep
 - `proof` is `{"kind": "command", "command": "..."}` for a run, `{"kind": "quote", "source": "<path:line>", "text": "<the quoted line>"}` for a quoted line, or `{"kind": "rule", "source": "<path:line>", "text": "<the quoted rule>"}` for a rule of `CLAUDE.md` or `AGENTS.md`.
 - `severity` is one of `B1` to `B6` or `N1` to `N5`. Every `proven` claim of this round needs it. A prior defect needs none: it was posted as blocking and stays so.
 - `not_proven` needs `reason`.
-- `duplicate`, for a claim of this round only, needs `of`, the id of a claim or a prior defect whose verdict is `proven`.
+- `duplicate`, for a claim of this round only, needs `of`, the id of a prior defect whose verdict is `proven`, or of a claim that is `proven` with `owned: true`.
 - `cannot_run`, for a prior defect only, needs `reason`: `{"id": "R2-C1", "verdict": "cannot_run", "reason": "<what the proof needs and why it is missing>"}`.

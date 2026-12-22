@@ -564,18 +564,20 @@ def text_ok(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def verdict_problem(item, claim, prior, proven_ids):
+def verdict_problem(item, claim, prior, targets):
     """Return why one verdict is invalid, or None when it is valid.
 
-    prior tells whether claim is a prior defect, which needs no severity: it was posted as blocking. proven_ids are
-    the ids whose verdict is proven, the only ones a duplicate can name.
+    prior tells whether claim is a prior defect, which needs no severity: it was posted as blocking. targets are
+    the ids a duplicate can name: the proven ones that are the pull request's own, so no duplicate hides a problem
+    behind a defect that is not posted.
     """
     if item.get("verdict") == "cannot_run" and not prior:
         return "cannot_run is for a prior defect only"
     if item.get("verdict") == "duplicate":
         if prior:
             return "duplicate is for a claim of this round only"
-        return None if text_ok(item.get("of")) and item["of"] in proven_ids else "duplicate needs of, the id of a proven claim"
+        return None if text_ok(item.get("of")) and item["of"] in targets else \
+            "duplicate needs of, the id of a proven claim that is owned, or of a proven prior defect"
     if item.get("verdict") in ("not_proven", "cannot_run"):
         return None if text_ok(item.get("reason")) else f"{item['verdict']} needs a reason"
     if item.get("verdict") != "proven":
@@ -614,9 +616,10 @@ def check_verdicts(verdicts, expected, prior_ids):
         unnamed = f"{len(wrong) - len(named)} malformed" if len(named) < len(wrong) else ""
         listed = " and ".join(part for part in (", ".join(named), unnamed) if part)
         raise ReviewError(1, f"verdicts.json: ids missing, extra, or repeated: {listed}")
-    proven_ids = {item["id"] for item in items if item.get("verdict") == "proven"}
+    targets = {item["id"] for item in items
+               if item.get("verdict") == "proven" and (item.get("owned") is True or item["id"] in prior_ids)}
     for item in items:
-        problem = verdict_problem(item, expected[item["id"]], item["id"] in prior_ids, proven_ids)
+        problem = verdict_problem(item, expected[item["id"]], item["id"] in prior_ids, targets)
         if problem:
             raise ReviewError(1, f"verdicts.json: {item['id']}: {problem}")
     return items
@@ -672,6 +675,11 @@ def finish(out):
     return shown
 
 
+def comment_url(plan, comment_id):
+    """Return the address of one line comment of the plan's pull request."""
+    return f"https://github.com/{plan['repo']}/pull/{plan['n']}#discussion_r{comment_id}"
+
+
 def link(out, comments_file):
     """Write review-body.json, the body of review.json with each problem's Where linked to its line comment.
 
@@ -690,7 +698,7 @@ def link(out, comments_file):
     for item in (item for page in pages for item in page):
         tag = TAG_AT_END.search(item["body"])
         if tag:
-            url = f"https://github.com/{plan['repo']}/pull/{plan['n']}#discussion_r{item['id']}"
+            url = comment_url(plan, item["id"])
             row = re.compile(rf"^(\| \d+ \| {BLOCKING} \| (?:{KINDS}) \| )(`[^\n]*?`)( \| {CELL} <!-- keel-defect id={tag[1]} --> \|)$",
                              re.M)
             body, linked = row.subn(lambda found: f"{found[1]}[{found[2]}]({url}){found[3]}", body)
@@ -817,6 +825,7 @@ def line_comment(item, claim, spot, seats):
 
     It holds the severity, the subject, why it matters, the fix, the kind of the reviewer that raised it, who found
     and who proved it with the models of the plan's seats, the proof, and the hidden tag, in the order ticket #43 lists them.
+    Ticket #83 added the severity.
     """
     models = {entry["seat"]: entry["model"].capitalize() for entry in seats}
     seat, (first, last) = claim["seat"], spot
@@ -863,7 +872,7 @@ def render(plan, result, proven, expected, threads, held):
     numbered row of the summary, numbers going on from plan's next_number, and a line comment too when its line is in a
     hunk of the pull request's diff. One that does not block is a row of the Non-blocking table only, with no number,
     tag, or line comment, so it opens no thread and no later round reads it; those rows leave their details out when the
-    body would be too long to post with them. A defect that predates the pull request is
+    body would be too long to post with them and the links that link() adds. A defect that predates the pull request is
     not posted. expected maps each id to its claim or prior defect; threads maps each thread id to the thread now.
     """
     open_now = {item["id"]: item for item in proven}
@@ -901,11 +910,12 @@ def render(plan, result, proven, expected, threads, held):
         *([f"### Round {plan['round']} Issues", "", *FOUND_HEADER, *found, ""] if found else []),
         "",
     ])
+    links = len(comments) * len(f"[]({comment_url(plan, '0' * 20)})")  # room for link(): no comment id has over 20 digits
     for details in (True, False):
         rows = [f"| {issue_cells(item, expected[item['id']], details)} |" for item in notes]
         body = head + "\n".join([*(["### Non-blocking", "", *NOTE_HEADER, *rows, ""] if notes else []),
                                  f"Commit reviewed: {plan['head']}"]) + "\n"
-        if len(body) <= MAX_COMMENT_CHARS:
+        if len(body) + links <= MAX_COMMENT_CHARS:
             break
     review = {"commit_id": plan["head"], "event": "COMMENT", "body": body, "comments": comments}
     return review, replies
