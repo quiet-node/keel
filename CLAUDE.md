@@ -6,7 +6,7 @@ This file is guidance: a model can ignore it.
 
 ## Delivery
 
-Once the owner approves the work of a ticket, the builder delivers it to a review-clean pull request with no second approval: branch, commit with `/keel:commit`, check with `/keel:pr-check`, push, open the pull request, run Keel review rounds, and fix each proven finding (test first where code is involved) until a round is clean. Then stop.
+Once the owner approves the work of a ticket, the builder delivers it to a review-clean pull request with no second approval: branch, commit with `/keel:commit`, check with `/keel:pr-check`, push, open the pull request, run Keel review rounds, and fix each blocking finding (test first where code is involved) until a round is clean. Then stop. Fix the whole class of a defect, not only the reported example: test each variant, and for a security check prefer an allowlist over a denylist. A non-blocking finding needs no fix.
 
 A session started by an orchestrator session takes the go-ahead from the orchestrator, which holds the owner's approval.
 
