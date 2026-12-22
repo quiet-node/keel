@@ -39,6 +39,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,9 +68,8 @@ CHECK_POLL_SECONDS = 90  # one check call waits this long, under the 2 minutes a
 CHECK_STOP_SECONDS = 30  # cleanup waits this long for a run it told to stop
 CHECK_DRAIN_SECONDS = 5  # a run waits this long for the output of a check that has ended
 CHECK_TICK_SECONDS = 0.2  # how often a wait looks again
-CHECK_ENDINGS = {"passed": "passed", "failed": "failed (exit code {code})", "timed_out": "timed out after {minutes} minutes",
+CHECK_ENDINGS = {"passed": "passed", "failed": "failed (exit code {code})", "timed_out": "timed out after {minutes} minute{plural}",
                  "not_started": "could not start ({reason})", "stopped": "stopped before it ended, as the round ended",
-                 "no_result": "no result (its run ended without one)",
                  "tampered": "changed the files of the round, so the round stops"}  # the first line of check.log, by state
 ROUND_FOLDER = re.compile(r"tmp\.[A-Za-z0-9]+")  # the name mktemp -d gives the round's folder
 CLAIM_TEXT = ("subject", "claim", "why", "fix", "text")  # the words of a claim or prior defect a round posts
@@ -491,13 +491,16 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
 def put_file(folder, name, text):
     """Write text to a new file and move it over folder/name in one step, so what a check left at that name is never opened.
 
-    Raise ReviewError(2) when it cannot, as when a folder holds the name.
+    A folder at that name is removed first. Raise ReviewError(2) when the file cannot be written, as on a full disk.
     """
-    handle, part = tempfile.mkstemp(prefix="check.", dir=folder)
-    with os.fdopen(handle, "w", encoding="utf-8") as file:
-        file.write(text)
+    target = Path(folder) / name
     try:
-        os.replace(part, Path(folder) / name)
+        handle, part = tempfile.mkstemp(prefix="check.", dir=folder)
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        os.replace(part, target)
     except OSError as error:
         raise ReviewError(2, f"cannot write the round's {name}: {error.strerror}") from error
 
@@ -508,7 +511,8 @@ def write_check(out, plan, state, output=b"", **details):
     The log's first lines are how the check ended, its command, and its commit; the rest is its output. The round
     folder is taken out of every line, so no seat can quote a local temp path from the log.
     """
-    header = f"check: {CHECK_ENDINGS[state].format(**details)}\ncommand: {shlex.join(plan['check']['command'])}\n"
+    ending = CHECK_ENDINGS[state].format(**details, plural="" if details.get("minutes") == 1 else "s")
+    header = f"check: {ending}\ncommand: {shlex.join(plan['check']['command'])}\n"
     text = f"{header}commit: {plan['head']}\n\n{output.decode('utf-8', errors='replace')}"
     put_file(out, "check.log", unrooted(text, out))
     put_file(out, "check.json", json.dumps({"check": state}))
@@ -519,7 +523,7 @@ def read_bounded(stream, kept, out):
     """Read stream to its end into kept: its first CHECK_LOG_HEAD bytes, its last CHECK_LOG_TAIL, and the count left out.
 
     The round folder is taken out of the bytes before they are counted, so a cut never leaves a part of its path. Bytes
-    at the end of a read that may start that path wait for the next read. Space O(CHECK_LOG_HEAD + CHECK_LOG_TAIL),
+    at the end of a read that may start that path, or are all of it, wait for the next read. Space O(CHECK_LOG_HEAD + CHECK_LOG_TAIL),
     however much the stream holds.
     """
     paths = [os.fsencode(os.path.join(folder, "head")) for folder in round_folders(out)]
@@ -527,7 +531,7 @@ def read_bounded(stream, kept, out):
     while True:
         chunk = stream.read1(65536)
         data = held + chunk
-        longest = min(len(data), max(map(len, paths)) - 1) if chunk else 0
+        longest = min(len(data), max(map(len, paths))) if chunk else 0
         hold = next((size for size in range(longest, 0, -1) if any(path.startswith(data[-size:]) for path in paths)), 0)
         data, held = data[:len(data) - hold], data[len(data) - hold:]
         clean = os.fsencode(unrooted(os.fsdecode(data), out))
@@ -542,13 +546,25 @@ def read_bounded(stream, kept, out):
             return
 
 
-def round_files(folder):
+def round_files(folder, before=None):
     """Return what the round folder holds beside the check's own log, result and stop request: each name with its content.
 
-    A file is named with the hash of its bytes, a link with its target, and a folder as a folder, whose content the
-    agents and the check may change. Anything else, such as a named pipe, is never opened: reading one may never end. A
-    file that cannot be read is named as such.
+    A file is named with its size and the hash of its bytes, a link with its target, and a folder as a folder, whose
+    content the agents and the check may change. The head checkout's own .git file, which names its repository, counts
+    as a file of the round. Anything else, such as a named pipe, is never opened: reading one may never end. A file that
+    cannot be read is named as such. With before, an earlier return value, a file that is new or has another size is
+    named by its size alone, so a huge file that a check left is never read.
     """
+    def named(path, name):
+        start = f"file {os.lstat(path).st_size} "
+        if before is not None and not before.get(name, "").startswith(start):
+            return start
+        try:
+            with open(path, "rb") as file:
+                return start + hashlib.file_digest(file, "sha256").hexdigest()
+        except OSError:
+            return "unreadable"
+
     held = {}
     for entry in os.scandir(folder):
         if entry.name in ("check.log", "check.json", "check.stop"):
@@ -560,11 +576,20 @@ def round_files(folder):
         elif not entry.is_file(follow_symlinks=False):
             held[entry.name] = "other"
         else:
-            try:
-                held[entry.name] = hashlib.sha256(Path(entry.path).read_bytes()).hexdigest()
-            except OSError:
-                held[entry.name] = "unreadable"
+            held[entry.name] = named(entry.path, entry.name)
+    link = os.path.join(folder, "head", ".git")
+    if os.path.isfile(link) and not os.path.islink(link):
+        held["head/.git"] = named(link, "head/.git")
     return held
+
+
+def restore_head(folder, head):
+    """Put the head checkout back at the commit head, detached, with its tracked files as committed; tell whether it did.
+
+    Files that git does not track stay, as a build's output does. No git hook runs.
+    """
+    return git(os.path.join(folder, "head"), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--force", "--detach",
+               head, check=False).returncode == 0
 
 
 def run_check(out):
@@ -574,12 +599,15 @@ def run_check(out):
     the check passes its timeout, or when cleanup asks by writing check.stop, and once the check ends too, so no
     process of the group outlives it; a process that left the group is not reached. The group is signalled only while
     the check is not yet reaped, so its id can name no other process. The check runs the pull request's code beside the
-    round's prompts and plan, so a run that leaves any file of the round changed, added or gone ends as "tampered". The
-    plan and the round's mark are then written again, so cleanup can still remove the round.
+    round's prompts and plan, so a run that leaves any file of the round changed, added or gone, or the round folder with
+    other permissions, ends as "tampered". The plan and the round's mark are then written again, so cleanup can still
+    remove the round. Otherwise the head checkout goes back to the planned head, so the agents test the commit under
+    review; a run that cannot do that ends as "tampered" too. A result the check wrote is removed first, so the result is
+    the run's own even when the run then fails.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     check, folder = plan["check"], os.path.realpath(out)
-    before = round_files(folder)
+    before, mode = round_files(folder), os.stat(folder).st_mode
     deadline = time.monotonic() + check["timeout_minutes"] * 60
     try:
         child = subprocess.Popen(check["command"], cwd=os.path.join(folder, "head"), stdin=subprocess.DEVNULL,
@@ -605,7 +633,11 @@ def run_check(out):
         child.stdout.close()
     left_out = f"\n[{kept['left_out']} bytes left out]\n" if kept["left_out"] else ""
     output = bytes(kept["head"]) + left_out.encode() + bytes(kept["tail"])
-    if round_files(folder) != before:
+    shut = os.stat(folder).st_mode != mode
+    os.chmod(folder, stat.S_IMODE(mode))
+    if os.path.isfile(os.path.join(folder, "check.json")):
+        os.unlink(os.path.join(folder, "check.json"))
+    if shut or round_files(folder, before) != before or not restore_head(folder, plan["head"]):
         state = "tampered"
         put_file(folder, "plan.json", json.dumps(plan))
         put_file(folder, "round.json", json.dumps({"round_dir": folder}))
@@ -614,8 +646,14 @@ def run_check(out):
 
 
 def check_runs(folder):
-    """Tell whether the run that holds the lock on the round folder is still alive."""
-    held = os.open(folder, os.O_RDONLY)
+    """Tell whether the run that holds the lock on the round folder is still alive.
+
+    Raise ReviewError(2) when the folder is gone or cannot be read.
+    """
+    try:
+        held = os.open(folder, os.O_RDONLY)
+    except OSError as error:
+        raise ReviewError(2, f"cannot read the round folder: {error.strerror}: the round stops") from error
     try:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -652,8 +690,8 @@ def check(out):
     otherwise how the check ended. The run is a process of its own, so it outlives this call and the time limit of the
     shell call that made it. Before the first start, the head checkout must be a real folder at the planned head;
     otherwise this raises ReviewError(2) and nothing runs. A result is read only once the run has ended, so one the
-    check wrote itself is replaced by the run's own; a run that ended with no result is recorded as "no_result". Raise
-    ReviewError(2) when the check changed the files of the round. This is no sandbox: the check runs as the same user,
+    check wrote itself is replaced by the run's own. Raise ReviewError(2) when the check changed the files of the round,
+    or when its run ended with no result, since nothing then compared those files. This is no sandbox: the check runs as the same user,
     so one that kills its own run, or leaves a process outside its group, can still write these files.
     """
     plan = read_json(Path(out) / "plan.json", 2)
@@ -672,7 +710,9 @@ def check(out):
         if time.monotonic() >= waited:
             return {"check": "running"}
         time.sleep(CHECK_TICK_SECONDS)
-    state = read_json(result, 2) if result.is_file() else write_check(folder, plan, "no_result")
+    if not result.is_file():
+        raise ReviewError(2, "the check's run ended without a result, so nothing compared the round's files: the round stops")
+    state = read_json(result, 2)
     if state["check"] == "tampered":
         raise ReviewError(2, "the check changed the files of the round, so no agent can trust its prompt: the round stops")
     return state
