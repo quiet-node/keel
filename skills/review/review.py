@@ -73,8 +73,10 @@ CLAIM = re.compile(
 )
 RANGE = re.compile(r"(.+):(\d+)-(\d+)")
 MODEL_LINE = re.compile(r"Model:([^\n]*)(?:\n|\Z)")  # the first line of a reviewer's answer
+MODEL_FAMILIES = ("Fable", "Haiku", "Opus", "Sonnet")  # a fixed list, so no other word can pass as a model
 MODEL_NAME = re.compile(  # a display name, such as Opus 5.6, or a model id, such as claude-opus-5-6, and nothing else
-    r"(?:Claude )?[A-Z][a-z]{2,15} [0-9]{1,2}(?:\.[0-9]{1,2})?|claude-[a-z]{3,16}(?:-[0-9]{1,2}){1,2}(?:-[0-9]{8})?")
+    rf"(?:Claude )?(?:{'|'.join(MODEL_FAMILIES)}) [0-9]{{1,2}}(?:\.[0-9]{{1,2}})?"
+    rf"|claude-(?:{'|'.join(MODEL_FAMILIES).lower()})(?:-[0-9]{{1,2}}){{1,2}}(?:-[0-9]{{8}})?")
 CLAIM_ID = re.compile(r"R\d+-C\d+")
 TAG = rf"<!-- keel-defect id=({CLAIM_ID.pattern}) -->"
 TAG_AT_END = re.compile(TAG + r"\Z")
