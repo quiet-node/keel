@@ -12,7 +12,7 @@ PROMPTS = Path(__file__).resolve().parents[1] / "skills" / "review"
 SEATS = ("correctness", "security", "tests", "rules-weakening")
 
 # The fields review.py fills in a reviewer prompt, and the verifier's extra ones.
-FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round", "answer_file", "scratch", "check"}
+FIELDS = {"n", "repo", "seat", "dir", "head", "base", "diff_file", "ticket", "scope", "since", "round", "answer_file", "scratch", "check", "run_tests"}
 VERIFIER_FIELDS = (FIELDS - {"seat"}) | {"claims_file"}
 
 REMOVED = {"records", "invariants", "single_source_rules", "breaker_invariants", "lens_text", "mutation_survivors", "claims"}
@@ -49,6 +49,14 @@ class PromptTest(unittest.TestCase):
             with self.subTest(prompt=name):
                 self.assertIn("Start every shell command with `cd {dir} && `, except a git or gh command: run it on its "
                               "own, with no `cd`, and name the commit, such as `{head}`, never `HEAD`.", read(name))
+
+    def test_every_agent_runs_unittest_through_run_tests(self):
+        for name in ("shared-rules", "verifier"):
+            with self.subTest(prompt=name):
+                self.assertIn("Run Python `unittest` tests with `{run_tests}`, on its own with no `cd`", read(name))
+        for name in SEATS + ("shared-rules", "verifier"):
+            with self.subTest(prompt=name):
+                self.assertNotIn("-m unittest", read(name))
 
     def test_shared_rules_count_only_provable_findings(self):
         text = read("shared-rules")

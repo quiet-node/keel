@@ -9,6 +9,7 @@ import json
 import re
 import shlex
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -96,9 +97,17 @@ class HeadlessRecipeTest(unittest.TestCase):
 
     def test_a_command_outside_the_list_matches_no_rule(self):
         for command in ("curl https://example.com", "rm -rf x", "git push origin HEAD", "git commit -m x",
-                        "python3 x.py", "python3 -c 'print(1)'", "bash x.sh", "gh pr merge 1"):
+                        "python3 x.py", "python3 -c 'print(1)'", "python3 -I -c 'print(1)'", "bash x.sh",
+                        "python3 -m unittest", "python3 -m unittest tests.test_x", "sandbox-exec -p x true", "gh pr merge 1"):
             with self.subTest(command):
                 self.assertFalse(self.allowed(command))
+
+    def test_the_read_of_pr_json_is_the_one_of_the_skill_and_isolated(self):
+        """-I keeps a json.py planted in the current folder from replacing the standard library's."""
+        (command,) = re.findall(r"`(python3 [^`]* -c [^`]*)`", body())
+        self.assertTrue(command.startswith("python3 -I -c "))
+        self.assertTrue(self.allowed(command))
+        self.assertFalse(self.allowed(command.replace(" -I", "")))
 
     def test_the_two_thread_calls_of_a_round_run(self):
         self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" set-thread <repo> <n> '
@@ -108,7 +117,7 @@ class HeadlessRecipeTest(unittest.TestCase):
 
     def test_the_script_runs_only_its_commands_and_changes_threads_of_one_pull_request(self):
         script = 'python3 "<PR worktree>/skills/review/review.py" '
-        for name in ("plan", "check <repo>", "verify-prompt", "finish", "link", "cleanup"):
+        for name in ("plan", "check <repo>", "verify-prompt", "run-tests", "finish", "link", "cleanup"):
             with self.subTest(name):
                 self.assertTrue(self.allowed(f"{script}{name} --out /tmp/tmp.A"))
         for arguments in ("set-thread --out /tmp/tmp.A --thread t.json", "set-thread o/other <n> --out /tmp/tmp.A",
@@ -117,6 +126,12 @@ class HeadlessRecipeTest(unittest.TestCase):
                           "run-check --out /tmp/tmp.A --check {}"):
             with self.subTest(arguments):
                 self.assertFalse(self.allowed(script + arguments))
+
+    def test_keel_names_no_check_while_the_list_lets_an_agent_start_one(self):
+        """A check runs outside the sandbox of run-tests, and an agent could add a test file to a checkout before it."""
+        self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" check <repo> --out /tmp/tmp.A'))
+        config = tomllib.loads((ROOT / ".claude" / "keel.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("check", config.get("review", {}))
 
     def test_every_other_graphql_call_is_refused(self):
         query = "gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@"

@@ -4,8 +4,10 @@ import contextlib
 import io
 import json
 import os
+import pwd
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1790,7 +1792,9 @@ class Cleanup(ReviewCase):
     @unittest.skipUnless(sys.platform == "darwin", "mktemp uses the per-user temp folder only on macOS")
     def test_user_temp_folder_is_where_mktemp_goes_without_tmpdir(self):
         env = {key: value for key, value in os.environ.items() if key != "TMPDIR"}
-        made = subprocess.run(["mktemp", "-d", "-u"], env=env, capture_output=True, text=True, check=True).stdout.strip()
+        done = subprocess.run(["mktemp", "-d", "-u"], env=env, capture_output=True, text=True, check=not NO_SANDBOX)
+        # The sandbox of run-tests refuses the write, and mktemp then names the same path in its error.
+        made = re.search(r"/\S+/tmp\.\w+", done.stderr if NO_SANDBOX else done.stdout)[0]
         self.assertEqual(os.path.realpath(review.user_temp_folder()), os.path.realpath(os.path.dirname(made)))
 
     def test_a_missing_folder_is_a_no_op(self):
@@ -1871,6 +1875,319 @@ class Cleanup(ReviewCase):
             self.assertEqual(review.main(["cleanup", "--out", str(self.out)]), 0)
         self.assertEqual(json.loads(out.getvalue()), {"worktree": "removed", "folder": "removed"})
         self.assertCleaned()
+
+
+class RunTestsCase(ReviewCase):
+    """A marked round folder with a head checkout that holds one test, and a seat's scratch folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.temp = Path(os.path.realpath(tempfile.gettempdir()))
+        self.head = self.repo.commit({"tests/__init__.py": "", "tests/test_head.py": self.case("self.assertTrue(True)")})
+        self.out = self.temp / "tmp.Round1"
+        self.scratch = self.out / "scratch" / "tests-a"
+        self.scratch.mkdir(parents=True)
+        review.mark_round(self.out)
+        self.repo.git("worktree", "add", "-q", "--detach", str(self.out / "head"), self.head)
+
+    @staticmethod
+    def case(*lines):
+        """Return the text of a test file with one test, Probe.test_it, that runs lines."""
+        return "\n".join(["import unittest", "class Probe(unittest.TestCase):", "    def test_it(self):",
+                          *(f"        {line}" for line in lines), ""])
+
+
+class RunTests(RunTestsCase):
+    """run-tests runs unittest on the round's head checkout inside a sandbox, or runs nothing."""
+
+    def call(self, *names, scratch=None, start=0, exits=0, platform="darwin", sandbox=sys.executable):
+        """Run run_tests with the sandbox stubbed to exit with start on its trial and with exits on the tests.
+
+        Return the result, and keep the stub in self.run_stub.
+        """
+        ends = [subprocess.CompletedProcess([], code, stderr=b"no\n") for code in (start, exits)]
+        with mock.patch.object(sys, "platform", platform), mock.patch.object(review, "SANDBOX_EXEC", sandbox), \
+                mock.patch.object(review.subprocess, "run", side_effect=ends) as self.run_stub, \
+                mock.patch.object(review, "git", return_value=subprocess.CompletedProcess([], 0, b"/git-core\n")), \
+                mock.patch.object(review, "user_temp_folder", return_value=None):
+            return review.run_tests(self.out, scratch or self.scratch, list(names))
+
+    def assertRefused(self, reason, *names, **kwargs):
+        """Assert that run_tests stops with exit 2 and reason, and starts nothing."""
+        self.assertIn(reason, self.assertStops(2, self.call, *names, **kwargs))
+        self.run_stub.assert_not_called()
+
+    def test_the_profile_denies_by_default_and_opens_only_what_a_test_needs(self):
+        self.assertEqual(review.SANDBOX_PROFILE.split("\n"), [
+            "(version 1)",
+            "(deny default)",
+            "(allow process-exec* process-fork)",
+            '(deny process-exec* (literal "/bin/launchctl") (subpath (param "TEMP")))',
+            "(allow signal (target same-sandbox))",
+            "(allow sysctl-read)",
+            "(allow file-read*)",
+            '(deny file-read* (subpath (param "HOME")))',
+            "(allow file-read-metadata)",
+            '(allow file-read* (subpath (param "GIT_DIR")))',
+            '(allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))',
+            '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.bsd.dirhelper"))',
+        ])
+
+    def test_the_command_is_fixed_and_the_environment_is_an_allow_list(self):
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "x", "SSH_AUTH_SOCK": "x", "PYTHONPATH": "x", "PATH": "/bin"}):
+            self.assertEqual(self.call("tests.test_head", "test_scratch.Probe.test_it"), 0)
+        self.run_stub.assert_called_with(
+            [sys.executable, "-p", review.SANDBOX_PROFILE,
+             "-D", f"HOME={os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)}",
+             "-D", f"GIT_DIR={os.path.realpath(self.repo.root)}/.git", "-D", f"TEMP={self.temp}", "-D", f"SCRATCH={self.scratch}",
+             sys.executable, "-I", "-B", "-c", review.UNITTEST, str(self.out / "head"), str(self.scratch),
+             "tests.test_head", "test_scratch.Probe.test_it"],
+            cwd=str(self.out / "head"), stdin=subprocess.DEVNULL, check=False,
+            env={"PATH": "/git-core:/bin", "HOME": str(self.scratch), "TMPDIR": str(self.scratch), "PYTHONDONTWRITEBYTECODE": "1"})
+
+    def test_the_sandbox_is_the_one_of_the_system(self):
+        self.assertEqual(review.SANDBOX_EXEC, "/usr/bin/sandbox-exec")
+
+    def test_a_planted_module_never_shadows_the_standard_library(self):
+        (self.scratch / "json.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
+        (self.out / "head" / "json.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
+        (self.scratch / "test_scratch.py").write_text(self.case("import json, tests.test_head", "json.loads('1')"), encoding="utf-8")
+        self.call("test_scratch", "tests.test_head")
+        (argv,), options = self.run_stub.call_args
+        done = subprocess.run(argv[argv.index("SCRATCH=" + str(self.scratch)) + 1:], **options, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Ran 2 tests", done.stderr)
+
+    def test_a_name_never_starts_discovery(self):
+        self.call("discover", "tests.test_head")
+        (argv,), options = self.run_stub.call_args
+        done = subprocess.run(argv[argv.index("SCRATCH=" + str(self.scratch)) + 1:], **options, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("No module named 'discover'", done.stderr)
+
+    def test_a_run_that_fails_or_ends_early_exits_1(self):
+        """Only a refusal before the tests exits 2, so the code of a pull request never claims that no test ran."""
+        self.assertEqual(self.call(exits=1), 1)
+        for code in (2, 5, 65, 71, -9):
+            with self.subTest(code):
+                self.assertIn(f"exit {code}", self.assertStops(1, self.call, exits=code))
+
+    def test_a_sandbox_that_does_not_start_is_refused_with_no_test_run(self):
+        for code in (1, 65, 71, -9):
+            with self.subTest(code):
+                self.assertIn(f"exit {code}): no", self.assertStops(2, self.call, start=code))
+                self.run_stub.assert_called_once()
+                self.assertNotIn(review.UNITTEST, self.run_stub.call_args.args[0])
+
+    def test_a_platform_without_the_sandbox_is_refused(self):
+        self.assertRefused("macOS", platform="linux")
+        self.assertRefused("sandbox-exec", sandbox=str(self.temp / "sandbox-exec"))
+
+    def test_only_dotted_test_names_are_accepted(self):
+        for name in ("-v", "--locals", "discover -s /", "/tmp/test_x.py", "tests/test_head.py", "a..b", ".a", "a;b", "a\n", ""):
+            with self.subTest(name):
+                self.assertRefused("not a dotted test name", name)
+
+    def test_a_folder_that_is_no_marked_round_is_refused(self):
+        (self.out / "round.json").unlink()
+        self.assertRefused("did not mark")
+        self.out = self.temp / "round"
+        self.assertRefused("not a mktemp -d folder")
+
+    def test_a_scratch_outside_the_scratch_root_is_refused(self):
+        outside = self.temp / "outside"
+        outside.mkdir()
+        link = self.out / "scratch" / "link"
+        link.symlink_to(outside, target_is_directory=True)
+        for scratch in (outside, link, self.out, self.out / "head", self.out / "scratch", self.out / "scratch" / "none",
+                        f"{self.scratch}/../../head"):
+            with self.subTest(scratch):
+                self.assertRefused("scratch", scratch=scratch)
+
+    def test_a_scratch_root_that_is_a_symlink_is_refused(self):
+        outside = self.temp / "outside"
+        self.scratch.parent.rename(outside)
+        self.scratch.parent.symlink_to(outside, target_is_directory=True)
+        self.assertRefused("scratch")
+
+    def test_a_worktree_with_relative_paths_is_accepted(self):
+        """git writes them when worktree.useRelativePaths is true."""
+        head = self.out / "head"
+        admin = Path((head / ".git").read_text().removeprefix("gitdir: ").strip())
+        (head / ".git").write_text(f"gitdir: {os.path.relpath(admin, head)}\n", encoding="utf-8")
+        (admin / "gitdir").write_text(f"{os.path.relpath(head / '.git', admin)}\n", encoding="utf-8")
+        self.assertEqual(self.call(), 0)
+
+    def test_a_head_that_is_no_worktree_of_a_repository_is_refused(self):
+        head, moved = self.out / "head", self.temp / "moved"
+        link = (head / ".git").read_text()
+        fake = self.temp / "secret" / "worktrees" / "head"
+        fake.mkdir(parents=True)
+        for text in (f"gitdir: {fake}\n", f"gitdir: {self.temp}\n", "x\n"):
+            with self.subTest(text):
+                (head / ".git").write_text(text, encoding="utf-8")
+                self.assertRefused("head")
+        (head / ".git").unlink()
+        self.assertRefused("head")
+        (moved / "x").mkdir(parents=True)
+        (moved / ".git").write_text(link, encoding="utf-8")
+        (head / ".git").symlink_to(moved / ".git")
+        admin = Path(link.removeprefix("gitdir: ").strip())
+        (admin / "gitdir").write_text(f"{moved / '.git'}\n", encoding="utf-8")
+        self.assertRefused("head")
+        shutil.rmtree(head)
+        self.assertRefused("head")
+        head.symlink_to(moved, target_is_directory=True)
+        self.assertRefused("head")
+
+    def test_the_prompts_name_the_command_with_their_own_scratch_folder(self):
+        self.plan()
+        for seat in review.REVIEWERS:
+            (self.out / f"answer-{seat}.md").write_text("No claims.", encoding="utf-8")
+        review.verify_prompt(self.out, self.repo.root)
+        for seat in (*review.REVIEWERS, "verifier"):
+            with self.subTest(seat):
+                text = (self.out / f"prompt-{seat}.md").read_text()
+                scratch = re.search(r"Your scratch folder is `([^`]+)`", text)[1]
+                self.assertIn(f'`python3 "{review.__file__}" run-tests --out {self.out} --scratch {scratch}`', text)
+
+    def test_a_posted_proof_names_plain_unittest(self):
+        command = review.run_tests_command(self.out, self.scratch)
+        proof = {"kind": "command", "command": f"cd {self.out}/head && {command} tests.test_head"}
+        self.assertEqual(review.scrubbed(proof, self.out)["command"], "python3 -m unittest tests.test_head")
+        self.assertEqual(review.unrooted(f"run `{command}`.", self.out), "run `python3 -m unittest`.")
+
+    def test_every_form_of_the_command_is_posted_without_a_local_path(self):
+        script, out, scratch = review.__file__, self.out, self.scratch
+        for start in (f'python3 "{script}"', f"python3 '{script}'", f"python3 {script}"):
+            for words in (f"--scratch {scratch} --out {out} tests.test_x", f"--out={out} --scratch={scratch} tests.test_x",
+                          f'--out "{out}" --scratch \'{scratch}\' tests.test_x', f"tests.test_x --out {out} --scratch {scratch}",
+                          f"--o {out} --scr={scratch} tests.test_x", f"--out  {out} tests.test_x --scratch {scratch}"):
+                with self.subTest(start=start, words=words):
+                    self.assertEqual(review.unrooted(f"{start} run-tests {words} 2>&1 | tail --bytes 9", out),
+                                     "python3 -m unittest tests.test_x 2>&1 | tail --bytes 9")
+        self.assertEqual(review.unrooted(f'python3 "{script}" plan, in {script}:9', out), 'python3 "review.py" plan, in review.py:9')
+
+
+def sandbox_reason():
+    """Return why a sandbox cannot start here, or None when it can."""
+    if sys.platform != "darwin":
+        return "sandbox-exec exists only on macOS"
+    probe = subprocess.run(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"], capture_output=True)
+    return "a sandbox cannot start inside another one, as in a review round" if probe.returncode else None
+
+
+NO_SANDBOX = sandbox_reason()
+
+
+@unittest.skipIf(NO_SANDBOX, NO_SANDBOX)
+class RunTestsLive(RunTestsCase):
+    """The real sandbox refuses what a test of a misled agent could try. Each probe is a scratch test run by the command."""
+
+    def command(self, *names):
+        """Run the real command on names and return the CompletedProcess."""
+        return subprocess.run([sys.executable, review.__file__, "run-tests", "--out", str(self.out), "--scratch", str(self.scratch),
+                               *names], env={**os.environ, "TMPDIR": str(self.temp)}, capture_output=True, text=True)
+
+    def probe(self, *lines):
+        """Run a scratch test holding lines with the real command, and assert that it passes."""
+        (self.scratch / "test_probe.py").write_text(self.case(*lines), encoding="utf-8")
+        done = self.command("test_probe")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Ran 1 test", done.stderr)
+
+    def assertProbeRefused(self, *lines):
+        """Assert that the last of lines raises PermissionError inside the sandbox."""
+        self.probe(*lines[:-1], "with self.assertRaises(PermissionError):", f"    {lines[-1]}")
+
+    def test_the_suite_of_the_head_runs(self):
+        done = self.command()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Ran 1 test", done.stderr)
+
+    def test_a_failing_test_exits_1(self):
+        (self.scratch / "test_probe.py").write_text(self.case("self.fail('no')"), encoding="utf-8")
+        self.assertEqual(self.command("test_probe").returncode, 1)
+
+    def test_a_test_that_ends_the_run_early_exits_1(self):
+        (self.scratch / "test_probe.py").write_text(self.case("import os", "os._exit(2)"), encoding="utf-8")
+        self.assertEqual(self.command("test_probe").returncode, 1)
+
+    def test_a_profile_that_does_not_load_runs_nothing(self):
+        ran = self.scratch / "ran"
+        (self.scratch / "test_probe.py").write_text(self.case(f"open({str(ran)!r}, 'w').close()"), encoding="utf-8")
+        with mock.patch.object(review, "SANDBOX_PROFILE", "(version 1)(deny default"), \
+                mock.patch.object(review, "user_temp_folder", return_value=None):
+            self.assertIn("exit", self.assertStops(2, review.run_tests, self.out, self.scratch, ["test_probe"]))
+        self.assertFalse(ran.exists())
+
+    def test_a_write_goes_only_to_the_scratch_folder(self):
+        self.probe("import tempfile", "tempfile.TemporaryDirectory().cleanup()", "open('/dev/null', 'w').close()")
+        for path in (self.temp / "x", self.out / "x", self.out / "head" / "x", self.out / "scratch" / "x",
+                     Path(self.repo.root) / ".git" / "x"):
+            with self.subTest(path):
+                self.assertProbeRefused(f"open({str(path)!r}, 'w')")
+                self.assertFalse(path.exists())
+
+    def test_a_write_through_a_symlink_is_refused(self):
+        (self.scratch / "link").symlink_to(self.temp, target_is_directory=True)
+        self.assertProbeRefused(f"open({str(self.scratch / 'link' / 'x')!r}, 'w')")
+
+    def test_a_hard_link_to_an_outside_file_is_refused(self):
+        """A hard link in the scratch folder would let a write there change the outside file."""
+        (self.temp / "keep.txt").write_text("keep", encoding="utf-8")
+        self.assertProbeRefused("import os", f"os.link({str(self.temp / 'keep.txt')!r}, {str(self.scratch / 'x')!r})")
+
+    def test_the_home_folder_is_unreadable(self):
+        home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+        for path in (home, f"/System/Volumes/Data{home}"):
+            with self.subTest(path):
+                self.assertProbeRefused("import os", f"os.listdir({path!r})")
+
+    def test_a_connection_is_refused(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        self.assertProbeRefused("import socket", f"socket.create_connection({server.getsockname()!r}, 5)")
+        self.probe("import socket", "with self.assertRaises(OSError):", "    socket.getaddrinfo('api.github.com', 443)")
+
+    def test_a_unix_socket_is_refused(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder, socket.socket(socket.AF_UNIX) as server:
+            server.bind(f"{folder}/s")
+            server.listen()
+            self.assertProbeRefused("import socket", f"socket.socket(socket.AF_UNIX).connect({folder + '/s'!r})")
+
+    def test_a_process_outside_gets_no_signal(self):
+        self.assertProbeRefused("import os", f"os.kill({os.getpid()}, 0)")
+
+    def test_launchctl_is_refused(self):
+        """It could stop the owner's services: launchd, not the sandbox, acts on its requests."""
+        self.assertProbeRefused("import subprocess", "subprocess.run(['/bin/launchctl', 'version'])")
+
+    def test_a_program_in_the_temp_folder_is_refused(self):
+        """No test runs a program that this run, another run or the pull request wrote, such as a copy of launchctl signed again."""
+        self.scratch = self.scratch / "sub"
+        self.scratch.mkdir()
+        for folder in (self.scratch.parent, self.out / "scratch" / "tests-b", self.out / "head", self.temp / "tmp.Round2"):
+            folder.mkdir(exist_ok=True)
+            program = folder / "program"
+            program.write_text("#!/bin/sh\n", encoding="utf-8")
+            program.chmod(0o755)
+            with self.subTest(folder):
+                self.assertProbeRefused("import subprocess", f"subprocess.run([{str(program)!r}])")
+        self.probe("import os, shutil, subprocess", "copy = os.path.join(os.path.dirname(__file__), 'copy')",
+                   "shutil.copyfile('/bin/launchctl', copy)", "os.chmod(copy, 0o755)",
+                   "subprocess.run(['/usr/bin/codesign', '-f', '-s', '-', copy], check=True)",
+                   "with self.assertRaises(PermissionError):", "    subprocess.run([copy, 'version'])")
+
+    def test_git_is_the_program_itself_and_not_the_launcher_of_macos(self):
+        """The launcher looks git up again on each call, since it cannot write its cache: about half a second a call."""
+        folder = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip()
+        self.probe("import shutil, subprocess", f"self.assertEqual(shutil.which('git'), {folder + '/git'!r})",
+                   "subprocess.run(['git', 'init', '-q', 'x'], cwd=__file__.rpartition('/')[0], check=True)")
+
+    def test_no_credential_of_the_caller_is_in_the_environment(self):
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "harmless"}):
+            self.probe("import os", "self.assertNotIn('GH_TOKEN', os.environ)")
 
 
 class Main(ReviewCase):

@@ -25,6 +25,18 @@ def python(code, *args):
     return shlex.join([sys.executable, "-c", code, *args])
 
 
+# review.py check as a process of its own, whose keel.toml is a file and not GitHub's: arguments are its folder, that file,
+# the repository, and the round folder.
+CHECK_PROCESS = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import review
+review.gh_api = lambda *args: open(sys.argv[2], "rb").read()
+review.user_temp_folder = lambda: None
+sys.exit(review.main(["check", sys.argv[3], "--out", sys.argv[4]]))
+"""
+
+
 def gone(pid):
     """Tell whether the process pid ends within 5 seconds."""
     for _ in range(50):
@@ -49,27 +61,30 @@ class CheckCase(base.ReviewCase):
     """A round folder that cleanup accepts, with a head worktree and a planned check.
 
     A stand-in gh answers one call only, the read of keel.toml on GitHub's default branch, and the temp folder is one
-    that does not hold the repository. Both hold for a review.py that a test starts as a process too.
+    that does not hold the repository. The stand-in is a function: the sandbox of run-tests runs no program a test writes.
     """
 
     def setUp(self):
         super().setUp()
         root = Path(self.repo.root).parent
-        self.temp, self.default, tools = root / "temp", root / "default.toml", root / "tools"
+        self.temp, self.default, self.real_run = root / "temp", root / "default.toml", subprocess.run
         self.temp.mkdir()
-        tools.mkdir()
-        call = f"api repos/{base.REPO}/contents/.claude/keel.toml -H Accept: application/vnd.github.raw+json"
-        for name, body in (("gh", f'[ "$*" = "{call}" ] && exec cat {shlex.quote(str(self.default))}\nexit 1'),
-                           ("getconf", "exit 1")):
-            (tools / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-            (tools / name).chmod(0o755)
-        path = f"{tools}{os.pathsep}{os.environ['PATH']}"
-        for patch in (mock.patch.dict(os.environ, {"PATH": path, "TMPDIR": str(self.temp)}),
+        for patch in (mock.patch.dict(os.environ, {"TMPDIR": str(self.temp)}),
+                      mock.patch.object(review.subprocess, "run", self.run_program),
                       mock.patch.object(tempfile, "tempdir", str(self.temp))):
             patch.start()
             self.addCleanup(patch.stop)
         self.out = self.temp / "tmp.RoundC"
         self.out.mkdir()
+
+    def run_program(self, command, **options):
+        """Run command, but answer gh from self.default, and let getconf name no temp folder."""
+        if command[0] not in ("gh", "getconf"):
+            return self.real_run(command, **options)
+        known = command == ["gh", "api", f"repos/{base.REPO}/contents/.claude/keel.toml",
+                            "-H", "Accept: application/vnd.github.raw+json"]
+        found = known and self.default.exists()
+        return subprocess.CompletedProcess(command, 0 if found else 1, self.default.read_bytes() if found else b"", b"")
 
     def set_default(self, table):
         """Make a keel.toml with table as its [review] table the one GitHub holds on the default branch."""
@@ -725,7 +740,7 @@ class Check(CheckCase):
         started, go = self.out / "scratch" / "started", self.out / "scratch" / "go"
         self.start(python("import os, sys, time; open(sys.argv[1], 'w').close()\n"
                           "while not os.path.exists(sys.argv[2]): time.sleep(0.1)", str(started), str(go)))
-        call = subprocess.Popen([sys.executable, review.__file__, "check", base.REPO, "--out", str(self.out)],
+        call = subprocess.Popen([sys.executable, "-c", CHECK_PROCESS, os.path.dirname(review.__file__), str(self.default), base.REPO, str(self.out)],
                                 cwd=self.repo.root, stdout=subprocess.DEVNULL, start_new_session=True)
         while not started.exists() and call.poll() is None:
             time.sleep(0.1)

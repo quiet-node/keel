@@ -26,7 +26,7 @@ Run one round of Keel review on pull request `<n>`, as `/keel:review <n>`, or as
    gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@${CLAUDE_PLUGIN_ROOT}/skills/review/threads.graphql > <tmp>/threads.json
    ```
 
-   Read only `baseRefName` and `headRefOid` from `<tmp>/pr.json`, never by fetching again, so they match what `plan` reads: `python3 -c 'import json, sys; pr = json.load(open(sys.argv[1])); print(pr["baseRefName"], pr["headRefOid"])' <tmp>/pr.json`. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `<base>` is `git rev-parse origin/<baseRefName>`, never the pull request's `baseRefOid`, which can lag behind. `<head>` is `headRefOid`.
+   Read only `baseRefName` and `headRefOid` from `<tmp>/pr.json`, never by fetching again, so they match what `plan` reads: `python3 -I -c 'import json, sys; pr = json.load(open(sys.argv[1])); print(pr["baseRefName"], pr["headRefOid"])' <tmp>/pr.json`. Run `git fetch origin <baseRefName> "pull/<n>/head"`. `<base>` is `git rev-parse origin/<baseRefName>`, never the pull request's `baseRefOid`, which can lag behind. `<head>` is `headRefOid`.
 
 3. **Plan.** Run this.
 

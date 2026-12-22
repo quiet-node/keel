@@ -839,9 +839,8 @@ class OpenTest(UpgradeCase):
     def test_a_push_that_fails_closes_the_new_ticket(self):
         routes = self.routes()
         routes[("issue", "close")] = (0, "", "")
-        hook = self.origin / "hooks" / "pre-receive"
-        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        hook.chmod(0o755)
+        # A setting and not a hook: the sandbox of review.py run-tests runs no program that a test writes.
+        subprocess.run(["git", "config", "receive.hideRefs", "refs/heads"], cwd=self.origin, check=True)
         code, out, fake = self.run_yes(routes)
         self.assertEqual(code, 2, out)
         self.assertIn(("issue", "close"), fake.keys())
