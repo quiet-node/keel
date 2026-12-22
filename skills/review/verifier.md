@@ -43,7 +43,7 @@ A blocking defect that is `owned` must be fixed before the pull request merges:
 - `B5`: a break of a rule in `CLAUDE.md` or `AGENTS.md`, or a check the change weakens without the ticket asking for it.
 - `B6`: user-facing text that says something false about what the program does.
 
-A non-blocking defect is listed in the summary only. It opens no thread and never fails a round:
+A non-blocking defect that the pull request causes is listed in the summary only. It opens no thread and never fails a round:
 
 - `N1`: a typo, or wording that is not false about what the program does.
 - `N2`: a comment or docstring that is imprecise or contradicts the code, and that no user or caller relies on.
