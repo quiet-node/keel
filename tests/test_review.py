@@ -1734,6 +1734,7 @@ class RunTests(RunTestsCase):
         """Run run_tests with the sandbox stubbed to exit with exits; return its result, and keep the stub in self.run_stub."""
         with mock.patch.object(sys, "platform", platform), mock.patch.object(review, "SANDBOX_EXEC", sandbox), \
                 mock.patch.object(review.subprocess, "run", return_value=subprocess.CompletedProcess([], exits)) as self.run_stub, \
+                mock.patch.object(review, "git", return_value=subprocess.CompletedProcess([], 0, b"/git-core\n")), \
                 mock.patch.object(review, "user_temp_folder", return_value=None):
             return review.run_tests(self.out, scratch or self.scratch, list(names))
 
@@ -1767,7 +1768,7 @@ class RunTests(RunTestsCase):
              sys.executable, "-I", "-c", review.UNITTEST, str(self.out / "head"), str(self.scratch),
              "tests.test_head", "test_scratch.Probe.test_it"],
             cwd=str(self.out / "head"), stdin=subprocess.DEVNULL, check=False,
-            env={"PATH": "/bin", "HOME": str(self.scratch), "TMPDIR": str(self.scratch), "PYTHONDONTWRITEBYTECODE": "1"})
+            env={"PATH": "/git-core:/bin", "HOME": str(self.scratch), "TMPDIR": str(self.scratch), "PYTHONDONTWRITEBYTECODE": "1"})
 
     def test_the_sandbox_is_the_one_of_the_system(self):
         self.assertEqual(review.SANDBOX_EXEC, "/usr/bin/sandbox-exec")
@@ -1944,6 +1945,12 @@ class RunTestsLive(RunTestsCase):
 
     def test_a_process_outside_gets_no_signal(self):
         self.assertProbeRefused("import os", f"os.kill({os.getpid()}, 0)")
+
+    def test_git_is_the_program_itself_and_not_the_launcher_of_macos(self):
+        """The launcher looks git up again on each call, since it cannot write its cache: about half a second a call."""
+        folder = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip()
+        self.probe("import shutil, subprocess", f"self.assertEqual(shutil.which('git'), {folder + '/git'!r})",
+                   "subprocess.run(['git', 'init', '-q', 'x'], cwd=__file__.rpartition('/')[0], check=True)")
 
     def test_no_credential_of_the_caller_is_in_the_environment(self):
         with mock.patch.dict(os.environ, {"GH_TOKEN": "harmless"}):
