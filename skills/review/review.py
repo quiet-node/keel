@@ -488,18 +488,30 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
     return plan
 
 
+def put_file(folder, name, text):
+    """Write text to a new file and move it over folder/name in one step, so what a check left at that name is never opened.
+
+    Raise ReviewError(2) when it cannot, as when a folder holds the name.
+    """
+    handle, part = tempfile.mkstemp(prefix="check.", dir=folder)
+    with os.fdopen(handle, "w", encoding="utf-8") as file:
+        file.write(text)
+    try:
+        os.replace(part, Path(folder) / name)
+    except OSError as error:
+        raise ReviewError(2, f"cannot write the round's {name}: {error.strerror}") from error
+
+
 def write_check(out, plan, state, output=b"", **details):
     """Write the check's log and then, in one step, its result; return the result, {"check": state}.
 
     The log's first lines are how the check ended, its command, and its commit; the rest is its output. The round
     folder is taken out of every line, so no seat can quote a local temp path from the log.
     """
-    folder = Path(out)
     header = f"check: {CHECK_ENDINGS[state].format(**details)}\ncommand: {shlex.join(plan['check']['command'])}\n"
     text = f"{header}commit: {plan['head']}\n\n{output.decode('utf-8', errors='replace')}"
-    (folder / "check.log").write_text(unrooted(text, out), encoding="utf-8")
-    write_json(folder / "check.json.part", {"check": state})
-    os.replace(folder / "check.json.part", folder / "check.json")
+    put_file(out, "check.log", unrooted(text, out))
+    put_file(out, "check.json", json.dumps({"check": state}))
     return {"check": state}
 
 
@@ -534,11 +546,12 @@ def round_files(folder):
     """Return what the round folder holds beside the check's own log, result and stop request: each name with its content.
 
     A file is named with the hash of its bytes, a link with its target, and a folder as a folder, whose content the
-    agents and the check may change. Anything else, such as a named pipe, is never opened: reading one may never end.
+    agents and the check may change. Anything else, such as a named pipe, is never opened: reading one may never end. A
+    file that cannot be read is named as such.
     """
     held = {}
     for entry in os.scandir(folder):
-        if entry.name in ("check.log", "check.json", "check.json.part", "check.stop"):
+        if entry.name in ("check.log", "check.json", "check.stop"):
             continue
         if entry.is_symlink():
             held[entry.name] = "link " + os.readlink(entry.path)
@@ -547,7 +560,10 @@ def round_files(folder):
         elif not entry.is_file(follow_symlinks=False):
             held[entry.name] = "other"
         else:
-            held[entry.name] = hashlib.sha256(Path(entry.path).read_bytes()).hexdigest()
+            try:
+                held[entry.name] = hashlib.sha256(Path(entry.path).read_bytes()).hexdigest()
+            except OSError:
+                held[entry.name] = "unreadable"
     return held
 
 
@@ -558,7 +574,8 @@ def run_check(out):
     the check passes its timeout, or when cleanup asks by writing check.stop, and once the check ends too, so no
     process of the group outlives it; a process that left the group is not reached. The group is signalled only while
     the check is not yet reaped, so its id can name no other process. The check runs the pull request's code beside the
-    round's prompts and plan, so a run that leaves any file of the round changed, added or gone ends as "tampered".
+    round's prompts and plan, so a run that leaves any file of the round changed, added or gone ends as "tampered". The plan and the round's mark
+    are then written again, so cleanup can still remove the round.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     check, folder = plan["check"], os.path.realpath(out)
@@ -590,38 +607,42 @@ def run_check(out):
     output = bytes(kept["head"]) + left_out.encode() + bytes(kept["tail"])
     if round_files(folder) != before:
         state = "tampered"
+        put_file(folder, "plan.json", json.dumps(plan))
+        put_file(folder, "round.json", json.dumps({"round_dir": folder}))
     return write_check(out, plan, state or ("failed" if exit_code else "passed"), output, code=exit_code,
                        minutes=check["timeout_minutes"])
 
 
-def check_runs(started):
-    """Tell whether the run that holds the lock on the file started is still alive."""
-    with open(started, "rb") as file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
+def check_runs(folder):
+    """Tell whether the run that holds the lock on the round folder is still alive."""
+    held = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(held)
     return False
 
 
-def start_check(folder, started):
-    """Start the check's run as a process of its own that holds a lock on the file started for as long as it lives.
+def start_check(folder):
+    """Start the check's run as a process of its own that holds a lock on the round folder for as long as it lives.
 
-    The lock is taken before the file gets its name, and the run inherits it, so check_runs never sees a started run
-    without it. When another call named the file first, nothing starts.
+    The lock is on the folder and not on a file in it, so a check that replaces or deletes a file cannot release it. It
+    is taken before check.started is made, and the run inherits it. When another call holds it, or made the file first,
+    nothing starts.
     """
-    own = f"{started}.{os.getpid()}"
-    with open(own, "xb") as file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX)
-            os.link(own, started)
-        except FileExistsError:
-            return
-        finally:
-            os.unlink(own)
+    held = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (folder / "check.started").touch(exist_ok=False)
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run-check", "--out", str(folder)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, pass_fds=[file.fileno()])
+                         start_new_session=True, pass_fds=[held])
+    except (BlockingIOError, FileExistsError):
+        return
+    finally:
+        os.close(held)
 
 
 def check(out):
@@ -639,15 +660,15 @@ def check(out):
     if not plan.get("check"):
         return {"check": "none"}
     folder = Path(os.path.abspath(out))
-    result, started, head = folder / "check.json", folder / "check.started", folder / "head"
-    if not started.is_file():
+    result, head = folder / "check.json", folder / "head"
+    if not any(os.path.lexists(folder / name) for name in ("check.started", "check.json")):
         if head.is_symlink() or not head.is_dir():
             raise ReviewError(2, "the head checkout is missing: add it before the check runs")
         if git(head, "rev-parse", "HEAD").stdout.decode().strip() != plan["head"]:
             raise ReviewError(2, "the head checkout is not at the planned head, so its check would judge another commit")
-        start_check(folder, started)
+        start_check(folder)
     waited = time.monotonic() + CHECK_POLL_SECONDS
-    while check_runs(started):
+    while check_runs(folder):
         if time.monotonic() >= waited:
             return {"check": "running"}
         time.sleep(CHECK_TICK_SECONDS)
@@ -659,12 +680,11 @@ def check(out):
 
 def stop_check(folder):
     """Tell a check still running in the round folder to stop, and wait up to CHECK_STOP_SECONDS for its run to end."""
-    started = os.path.join(folder, "check.started")
-    if not os.path.isfile(started) or not check_runs(started):
+    if not check_runs(folder):
         return
     Path(folder, "check.stop").touch()
     waited = time.monotonic() + CHECK_STOP_SECONDS
-    while check_runs(started) and time.monotonic() < waited:
+    while check_runs(folder) and time.monotonic() < waited:
         time.sleep(CHECK_TICK_SECONDS)
 
 
@@ -734,9 +754,9 @@ def cleanup(out, repo_dir):
     head, scratch = os.path.join(folder, "head"), os.path.join(folder, "scratch")
     if os.path.islink(head):
         raise ReviewError(2, f"refusing to clean up {escaped(folder)}: {head} is a symlink")
+    stop_check(folder)
     plan_file = Path(folder) / "plan.json"
     planned = read_json(plan_file, 2).get("head") if plan_file.is_file() else None
-    stop_check(folder)
     try:
         worktree = remove_worktree(repo_dir, head, planned)
         if os.path.lexists(head):
