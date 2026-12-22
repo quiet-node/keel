@@ -222,12 +222,12 @@ class Load(unittest.TestCase):
         self.assertEqual(config["review"], {"check": "cargo test", "timeout_minutes": 120})
         self.assertEqual(keel_config.loads((VALID + '\n[review]\ncheck = "make"\n').encode(), "x")["review"], {"check": "make"})
         for table, problem in (
-            ("timeout_minutes = 5", "review.check: required key missing"),
+            ("timeout_minutes = 5", "review.check: missing required key"),
             ('check = ""', "review.check: expected at least 1 character(s)"),
             ('check = ["cargo", "test"]', "review.check: expected string, got array"),
             ('check = "make"\ntimeout_minutes = 0', "review.timeout_minutes: expected at least 1, got 0"),
             ('check = "make"\ntimeout_minutes = 121', "review.timeout_minutes: expected at most 120, got 121"),
-            ('check = "make"\ntimeout_minutes = 1.5', "review.timeout_minutes: expected integer, got float"),
+            ('check = "make"\ntimeout_minutes = 1.5', "review.timeout_minutes: expected integer, got number"),
             ('check = "make"\nshell = true', "review.shell: unknown key"),
         ):
             with self.subTest(table=table):

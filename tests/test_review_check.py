@@ -107,6 +107,10 @@ class PlanCheck(CheckCase):
                 message = self.assertStops(2, self.plan, config={**base.CONFIG, "review": {"check": check}})
                 self.assertIn("review.check", message)
 
+    def test_a_command_with_a_nul_byte_stops_the_plan(self):
+        review.mark_round(self.out)
+        self.assertIn("review.check", self.assertStops(2, self.plan, config={**base.CONFIG, "review": {"check": "make\0 x"}}))
+
     def test_a_brace_in_the_command_is_never_filled_as_a_prompt_field(self):
         self.start("make check ARGS={head}")
         text = (self.out / "prompt-correctness.md").read_text(encoding="utf-8")
@@ -178,6 +182,15 @@ class RunCheck(CheckCase):
         self.assertTrue(text.endswith("xxx\nlast\n"))
         self.assertIn(f"\n[{1_000_000 + 12 - 300} bytes left out]\n", text)
 
+    def test_a_long_output_cut_inside_a_path_still_holds_no_part_of_the_round_folder(self):
+        self.start(python("import os, sys; print((os.getcwd() + ' ' + sys.argv[1] + ' ') * 400)", str(self.out)))
+        with mock.patch.object(review, "CHECK_LOG_HEAD", 1001), mock.patch.object(review, "CHECK_LOG_TAIL", 1003):
+            review.run_check(self.out)
+        text = self.log()
+        self.assertIn("bytes left out]", text)
+        self.assertNotIn("RoundC", text)
+        self.assertNotIn(os.path.basename(os.path.dirname(self.out)), text)
+
     def test_a_command_that_cannot_start_is_recorded_without_a_local_path(self):
         self.start("keel-no-such-command --flag")
         self.assertEqual(review.run_check(self.out), {"check": "not_started"})
@@ -232,17 +245,36 @@ class Check(CheckCase):
         self.assertTrue(gone(pid))
         self.assertFalse(self.out.exists())
 
-    def test_a_check_that_ended_with_no_result_is_reported_and_never_waited_for_again(self):
-        self.start("true", minutes=1)
-        started = self.out / "check.started"
-        started.touch()
-        late = time.time() - 60 - review.CHECK_GRACE_SECONDS - 5
-        os.utime(started, (late, late))
+    def test_a_check_whose_run_ended_with_no_result_is_reported_at_once_and_never_waited_for_again(self):
+        self.start("true")
+        (self.out / "check.started").touch()
         began = time.monotonic()
         self.assertEqual(review.check(self.out), {"check": "no_result"})
         self.assertLess(time.monotonic() - began, 5)
         self.assertEqual(self.log().split("\n")[0], "check: no result (its run ended without one)")
         self.assertEqual(review.check(self.out), {"check": "no_result"})
+
+    def test_a_result_the_check_wrote_itself_is_not_believed_while_it_runs(self):
+        forged = json.dumps({"check": "passed"})
+        self.start(python("import sys, time; open(sys.argv[1], 'w').write(sys.argv[2]); time.sleep(3); sys.exit(1)",
+                          str(self.out / "check.json"), forged))
+        self.assertEqual(review.check(self.out), {"check": "failed"})
+        self.assertEqual(self.log().split("\n")[0], "check: failed (exit code 1)")
+
+    def test_a_check_that_changes_a_file_of_the_round_stops_the_round(self):
+        for name, mode in (("prompt-security.md", "w"), ("plan.json", "a"), ("diff.patch", "a"), ("prompt-new.md", "w")):
+            with self.subTest(name=name):
+                self.start(python("import sys; open(sys.argv[1], sys.argv[2]).write(' ')", str(self.out / name), mode))
+                self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+                self.assertIn("files of the round", self.assertStops(2, review.check, self.out))
+                self.assertEqual(self.log().split("\n")[0], "check: changed the files of the round, so the round stops")
+                review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
+
+    def test_the_log_of_a_started_check_holds_neither_form_of_the_round_folder(self):
+        self.start(python("import os, sys; print(sys.argv[1], os.path.realpath(sys.argv[1]))", str(self.out / "scratch")))
+        self.assertEqual(review.check(self.out), {"check": "passed"})
+        self.assertIn("\n<tmp>/scratch <tmp>/scratch\n", self.log())
 
     def test_cleanup_does_not_wait_for_a_check_that_already_ended(self):
         self.start(python("print('done')"))
