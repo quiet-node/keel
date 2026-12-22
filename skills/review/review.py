@@ -110,12 +110,14 @@ THREAD_PLACE = ("query($threadId: ID!) { node(id: $threadId) { ... on PullReques
                 "{ pullRequest { number repository { nameWithOwner } } } } }")
 GH_TIMEOUT = 60  # seconds
 TEST_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")  # a dotted unittest name, so never an option or a path
+RUN_TESTS_FOLDER = re.compile(  # --out or --scratch with its value, in each form argparse accepts
+    r""" +--(?:o|s)[a-z]*(?:=| +)(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 SANDBOX_PROFILE = """\
 (version 1)
 (deny default)
 (allow process-exec* process-fork)
-(deny process-exec* (literal "/bin/launchctl"))
+(deny process-exec* (literal "/bin/launchctl") (subpath (param "SCRATCH")))
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow file-read*)
@@ -562,7 +564,7 @@ def run_tests(out, scratch, names):
     # git's own folder goes first: /usr/bin/git is a launcher that cannot write its cache in the sandbox, so each call is slow
     path = git(head, "--exec-path").stdout.decode().strip() + os.pathsep + os.environ.get("PATH", os.defpath)
     env = {"PATH": path, "HOME": scratch, "TMPDIR": scratch, "PYTHONDONTWRITEBYTECODE": "1"}
-    python = [SANDBOX_EXEC, "-p", SANDBOX_PROFILE, *parameters, sys.executable, "-I", "-c"]
+    python = [SANDBOX_EXEC, "-p", SANDBOX_PROFILE, *parameters, sys.executable, "-I", "-B", "-c"]
     trial = subprocess.run([*python, ""], cwd=head, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False)
     if trial.returncode:
         reason = escaped(trial.stderr.decode(errors="replace").strip())
@@ -921,9 +923,12 @@ def unrooted(text, out):
     """Return text with the round folder replaced in both its forms: its head checkout by ., the rest by <tmp>.
 
     A run-tests command becomes python3 -m unittest, which a reader can run in a checkout of the head.
+    Any other mention of this script keeps only its file name.
     """
-    start = re.escape(run_tests_command("", "").partition(" --out ")[0])
-    text = re.sub(start + r" --out [^\s`]+ --scratch [^\s`]+", "python3 -m unittest", text)
+    script = os.path.abspath(__file__)
+    text = re.sub(rf"python3 +([\"']?){re.escape(script)}\1 +run-tests([^`\n|;&]*)",
+                  lambda found: "python3 -m unittest" + RUN_TESTS_FOLDER.sub("", found[2]), text)
+    text = text.replace(script, os.path.basename(script))
     for folder in round_folders(out):
         text = text.replace(os.path.join(folder, "head"), ".").replace(folder, "<tmp>")
     return text
