@@ -197,6 +197,18 @@ class RunCheck(CheckCase):
         self.run_check()
         self.assertIn("a = 2\n ''\n", self.log())
 
+    def test_the_check_gets_the_named_variables_and_no_other_of_the_caller(self):
+        for name, unset in (("all set", ()), ("no TMPDIR", ("TMPDIR",))):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {"GH_TOKEN": "planted", "PLAIN_NAME": "planted"}):
+                for key in unset:
+                    del os.environ[key]
+                self.start("env")
+                self.assertEqual(self.run_check(), {"check": "passed"})
+                given = dict(line.split("=", 1) for line in self.log().split("\n")[4:] if line)
+                self.assertEqual(given, {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR") if key not in unset})
+            review.cleanup(self.out, self.repo.root)
+            self.out.mkdir()
+
     def test_the_log_never_holds_the_round_folder(self):
         self.start(python("import os, sys; print(os.getcwd(), sys.argv[1])", str(self.out / "scratch")))
         self.run_check()
@@ -436,6 +448,37 @@ class Check(CheckCase):
         (self.out / "head" / ".git").write_bytes((other / ".git").read_bytes())
         self.assertIn("not this repository's", self.assertStops(2, self.check))
 
+    def test_a_head_checkout_whose_git_entry_is_no_file_of_its_own_is_refused_and_nothing_runs(self):
+        plan, other = self.start("true"), self.repo.root.parent / "other"
+        self.repo.git("worktree", "add", "-q", "--detach", str(other), plan["head"])
+        entry = self.out / "head" / ".git"
+        own = entry.rename(self.out / "scratch" / "own")
+        for name, target in (("another worktree", other / ".git"),
+                             ("another worktree, relative", os.path.relpath(other / ".git", os.path.realpath(entry.parent))),
+                             ("its own file, moved", own), ("nothing", "missing"),
+                             ("a repository", Path(self.repo.root) / ".git")):
+            with self.subTest(name=name):
+                entry.symlink_to(target)
+                self.assertIn("not this repository's", self.assertStops(2, self.check))
+                entry.unlink()
+        with self.subTest(name="no entry"):
+            self.assertIn("not this repository's", self.assertStops(2, self.check))
+        with self.subTest(name="a folder"):
+            entry.mkdir()
+            self.assertIn("not this repository's", self.assertStops(2, self.check))
+            entry.rmdir()
+        self.assertFalse((self.out / "check.started").exists())
+        own.rename(entry)
+        self.assertEqual(self.check(), {"check": "passed"})
+
+    def test_the_run_of_the_check_is_started_with_the_variables_of_the_check(self):
+        self.start("true")
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "planted"}), \
+                mock.patch.object(review.subprocess, "Popen", wraps=subprocess.Popen) as popen:
+            self.assertEqual(self.check(), {"check": "passed"})
+        given = [call.kwargs["env"] for call in popen.call_args_list if "run-check" in call.args[0]]
+        self.assertEqual(given, [{key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR")}])
+
     def test_the_check_runs_once_however_often_the_command_is_called(self):
         counter = self.out / "scratch" / "runs"
         self.start(python("import sys; open(sys.argv[1], 'a').write('run\\n')", str(counter)))
@@ -526,7 +569,7 @@ class Check(CheckCase):
             return done
 
         with mock.patch.object(review, "git", forging):
-            self.assertEqual(self.run_check(), {"check": "tampered"})
+            self.assertEqual(self.run_check(), {"check": "not_restored"})
 
     def finish_with(self, command, text="a = 2\n"):
         """Run command as the round's check, and return its result once src/acme.py holds text again; then clean up."""
@@ -603,7 +646,7 @@ class Check(CheckCase):
         for name, code in self.CONVERSIONS:
             with self.subTest(name=name):
                 self.start(python(f"{self.CONVERT}{code}\nopen('src/acme.py', 'w').write('changed')"))
-                self.assertIn("files of the round", self.assertStops(2, self.check))
+                self.assertIn("could not put the head checkout back", self.assertStops(2, self.check))
                 self.undo_conversions()
                 review.cleanup(self.out, self.repo.root)
                 self.out.mkdir()
@@ -645,10 +688,39 @@ class Check(CheckCase):
         self.assertIn("files of the round", self.assertStops(2, self.check))
         self.assertEqual(review.git(self.repo.root, "rev-parse", "--symbolic-full-name", "HEAD").stdout, before)
 
-    def test_a_head_checkout_that_cannot_be_restored_stops_the_round(self):
-        self.start(python("import subprocess; from pathlib import Path; "
-                          "Path(subprocess.check_output(['git', 'rev-parse', '--git-path', 'index.lock'], text=True).strip()).touch()"))
-        self.assertIn("files of the round", self.assertStops(2, self.check))
+    # Leaves each lock file named by an argument, as a git that was killed does, in the head checkout's own git folder.
+    LOCK = ("import os, subprocess, sys, time\n"
+            "for name in sys.argv[1:]:\n"
+            "    open(subprocess.check_output(['git', 'rev-parse', '--git-path', name], text=True).strip(), 'x').close()\n")
+
+    def test_a_lock_that_git_left_in_a_check_never_stops_the_round(self):
+        change = "open('src/acme.py', 'w').write('changed')\n"
+        for locks in (("index.lock",), ("HEAD.lock",), ("index.lock", "HEAD.lock")):
+            for ending, code in (("passed", ""), ("passed", change), ("failed", change + "sys.exit(1)")):
+                with self.subTest(locks=locks, ending=ending, changed=bool(code)):
+                    self.start(python(self.LOCK + code, *locks))
+                    self.assertEqual(self.check(), {"check": ending})
+                    self.assertEqual((self.out / "head" / "src" / "acme.py").read_text(encoding="utf-8"), "a = 2\n")
+                    self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+                    self.out.mkdir()
+
+    def test_a_lock_left_by_a_check_that_was_killed_never_stops_the_round(self):
+        ready, clock = self.out / "scratch" / "ready", time.monotonic
+        self.start(python(self.LOCK + "open('src/acme.py', 'w').write('changed')\nos.mkdir('../scratch/ready')\ntime.sleep(60)",
+                          "index.lock", "HEAD.lock"), 2)
+        with mock.patch.object(review.time, "monotonic", lambda: clock() + (120 if ready.exists() else 0)):
+            self.assertEqual(self.run_check(), {"check": "timed_out"})
+        self.assertEqual((self.out / "head" / "src" / "acme.py").read_text(encoding="utf-8"), "a = 2\n")
+
+    def test_a_head_checkout_that_cannot_be_restored_stops_the_round_and_is_named_as_the_reason(self):
+        for name in ("index.lock", "HEAD.lock"):  # a folder at a lock's place is no lock that git left, so it stays
+            with self.subTest(name=name):
+                self.start(python(self.LOCK.replace("open(", "os.mkdir(").replace(", 'x').close()", ")"), name))
+                self.assertIn("could not put the head checkout back", self.assertStops(2, self.check))
+                self.assertEqual(self.log().split("\n")[0],
+                                 "check: left a head checkout that git could not put back, so the round stops")
+                review.cleanup(self.out, self.repo.root)
+                self.out.mkdir()
 
     def test_a_file_the_check_adds_or_resizes_is_never_read(self):
         for name in ("big", "prompt-security.md"):
