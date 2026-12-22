@@ -133,6 +133,14 @@ class HeadlessRecipeTest(unittest.TestCase):
         config = tomllib.loads((ROOT / ".claude" / "keel.toml").read_text(encoding="utf-8"))
         self.assertNotIn("check", config.get("review", {}))
 
+    def test_the_check_refuses_a_repository_in_every_folder_the_list_lets_an_agent_write(self):
+        written = [rule[len("Edit(/"):-len("/**)")] for rule in self.words if rule.startswith("Edit(")]
+        self.assertTrue(written)
+        roots = [Path(root).resolve() for root in review.TEMP_ROOTS]
+        for folder in (*written, *self.settings["permissions"]["additionalDirectories"], "/tmp", "/var/tmp"):
+            with self.subTest(folder):
+                self.assertTrue(any(Path(folder).resolve().is_relative_to(root) for root in roots))
+
     def test_every_other_graphql_call_is_refused(self):
         query = "gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@"
         for command in ("gh api graphql --input /tmp/tmp.A/thread-1.json", "gh api graphql --input -",

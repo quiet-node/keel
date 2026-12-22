@@ -33,6 +33,7 @@ sys.path.insert(0, sys.argv[1])
 import review
 review.gh_api = lambda *args: open(sys.argv[2], "rb").read()
 review.user_temp_folder = lambda: None
+review.TEMP_ROOTS = ()
 sys.exit(review.main(["check", sys.argv[3], "--out", sys.argv[4]]))
 """
 
@@ -61,7 +62,7 @@ class CheckCase(base.ReviewCase):
     """A round folder that cleanup accepts, with a head worktree and a planned check.
 
     A stand-in gh answers one call only, the read of keel.toml on GitHub's default branch, and the temp folder is one
-    that does not hold the repository. The stand-in is a function: the sandbox of run-tests runs no program a test writes.
+    that does not hold the repository, which the real temp roots of the system would. The stand-in is a function: the sandbox of run-tests runs no program a test writes.
     """
 
     def setUp(self):
@@ -71,6 +72,7 @@ class CheckCase(base.ReviewCase):
         self.temp.mkdir()
         for patch in (mock.patch.dict(os.environ, {"TMPDIR": str(self.temp)}),
                       mock.patch.object(review.subprocess, "run", self.run_program),
+                      mock.patch.object(review, "TEMP_ROOTS", ()),
                       mock.patch.object(tempfile, "tempdir", str(self.temp))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -365,6 +367,29 @@ class Check(CheckCase):
                              ("the head checkout", self.out / "head")):
             with self.subTest(name=name):
                 self.assertIn("temp folder", self.assertStops(2, review.check, base.REPO, self.out, folder))
+        self.assertFalse((self.out / "check.started").exists())
+
+    def test_a_repository_beside_the_round_folder_in_a_temp_root_is_refused_and_nothing_runs(self):
+        root = self.repo.root.parent / "folders"
+        planted = root / "other" / "planted"
+        planted.parent.mkdir(parents=True)
+        self.start("true")
+        self.repo.git("clone", "-q", str(self.repo.root), str(planted))
+        link = self.repo.root.parent / "link"
+        link.symlink_to(root)
+        for name, listed, folder in (("the root itself", root, planted), ("a root that is a link", link, planted),
+                                     ("a path through the link", root, link / "other" / "planted")):
+            with self.subTest(name=name), mock.patch.object(review, "TEMP_ROOTS", (str(listed),)):
+                self.assertIn("temp folder", self.assertStops(2, review.check, base.REPO, self.out, folder))
+        self.assertFalse((self.out / "check.started").exists())
+
+    def test_a_project_with_no_check_is_reviewed_from_any_folder(self):
+        self.start()
+        planted = self.out / "scratch" / "planted"
+        self.repo.git("clone", "-q", str(self.repo.root), str(planted))
+        self.assertEqual(review.check(base.REPO, self.out, planted), {"check": "none"})
+        with mock.patch.object(review, "TEMP_ROOTS", (str(self.repo.root.parent),)):
+            self.assertEqual(self.check(), {"check": "none"})
         self.assertFalse((self.out / "check.started").exists())
 
     def test_a_head_checkout_whose_worktree_paths_are_relative_is_accepted(self):
