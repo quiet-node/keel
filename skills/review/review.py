@@ -515,8 +515,9 @@ def round_folder(out, action):
 def git_folder(head):
     """Return the git folder of the repository that head is a worktree of; raise ReviewError(2) when it is none.
 
-    An agent can change head/.git, so the repository must name head as its
-    worktree in return, in a file that no agent of a round can write.
+    An agent can change head/.git to name any folder, and tests may read the
+    folder returned here, so that folder must name head as its worktree in
+    return: outside the temp folders, only git writes that.
     """
     link = os.path.join(head, ".git")
     entry = os.path.realpath(read_text(link, 2).removeprefix("gitdir: ").strip())
@@ -588,9 +589,9 @@ def cleanup(out, repo_dir):
     """Remove the round's head worktree and then its folder, on any outcome; return what each step did.
 
     A folder that round_folder refuses raises ReviewError(2) and nothing is
-    removed. A head that is a symlink is refused,
-    and a worktree there must be detached at the head plan.json records. When
-    the worktree cannot go, only the scratch root inside the folder is removed.
+    removed. A head that is a symlink is refused, and a worktree there must be
+    detached at the head plan.json records. When the worktree cannot go, only
+    the scratch root inside the folder is removed.
     """
     folder = round_folder(out, "clean up")
     if not os.path.lexists(folder):
