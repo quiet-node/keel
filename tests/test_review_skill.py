@@ -87,6 +87,18 @@ class HeadlessRecipeTest(unittest.TestCase):
         self.assertEqual(self.words[self.words.index("--permission-mode") + 1], "default")
         self.assertIs(self.settings["disableAllHooks"], True)
 
+    def test_the_settings_grant_the_temp_folders_and_one_command(self):
+        permissions = self.settings["permissions"]
+        self.assertEqual(set(permissions), {"additionalDirectories", "allow"})
+        self.assertEqual(permissions["additionalDirectories"], ["/private/var/folders"])
+        self.assertEqual(len(permissions["allow"]), 1)
+
+    def test_a_command_outside_the_list_matches_no_rule(self):
+        for command in ("curl https://example.com", "rm -rf x", "git push origin HEAD", "git commit -m x",
+                        "python3 x.py", "python3 -c 'print(1)'", "bash x.sh", "gh pr merge 1"):
+            with self.subTest(command):
+                self.assertFalse(self.allowed(command))
+
     def test_the_two_thread_calls_of_a_round_run(self):
         self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" set-thread --out /tmp/tmp.A '
                                      "--thread thread-1.json"))
