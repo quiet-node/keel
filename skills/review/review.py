@@ -574,8 +574,8 @@ def run_check(out):
     the check passes its timeout, or when cleanup asks by writing check.stop, and once the check ends too, so no
     process of the group outlives it; a process that left the group is not reached. The group is signalled only while
     the check is not yet reaped, so its id can name no other process. The check runs the pull request's code beside the
-    round's prompts and plan, so a run that leaves any file of the round changed, added or gone ends as "tampered". The plan and the round's mark
-    are then written again, so cleanup can still remove the round.
+    round's prompts and plan, so a run that leaves any file of the round changed, added or gone ends as "tampered". The
+    plan and the round's mark are then written again, so cleanup can still remove the round.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     check, folder = plan["check"], os.path.realpath(out)
