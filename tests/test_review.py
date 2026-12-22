@@ -1232,6 +1232,64 @@ class Finish(unittest.TestCase):
         return caught.exception
 
 
+class SetThread(unittest.TestCase):
+    """set-thread sends the resolve or reopen request of one of the round's own threads to GitHub, and nothing else."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.out = Path(folder.name)
+        prior_defects = [prior("R1-C1", thread_id="PRRT_a"), prior("R1-C2", comment=None, thread_id=None)]
+        (self.out / "plan.json").write_text(json.dumps({"prior_defects": prior_defects}), encoding="utf-8")
+
+    def run_main(self, request, returncode=0, stderr=b"", error=None):
+        """Run set-thread on request with gh stubbed; return the exit code, stdout, stderr, and the gh calls."""
+        (self.out / "thread-1.json").write_text(json.dumps(request), encoding="utf-8")
+        done = subprocess.CompletedProcess([], returncode, b"", stderr)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(review.subprocess, "run", return_value=done, side_effect=error) as run, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = review.main(["set-thread", "--out", str(self.out), "--thread", "thread-1.json"])
+        return code, out.getvalue(), err.getvalue(), run.call_args_list
+
+    def test_sends_the_resolve_and_the_reopen_request(self):
+        for query in (RESOLVE, UNRESOLVE):
+            with self.subTest(query=query):
+                request = {"query": query, "variables": {"threadId": "PRRT_a"}}
+                code, out, _, calls = self.run_main(request)
+                self.assertEqual((code, json.loads(out)), (0, {"thread": "PRRT_a"}))
+                (call,) = calls
+                self.assertEqual(call.args, (["gh", "api", "graphql", "--input", "-"],))
+                self.assertEqual(json.loads(call.kwargs["input"]), request)
+
+    def test_refuses_any_other_request(self):
+        good = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
+        merge = "mutation($threadId: ID!) { mergePullRequest(input: {pullRequestId: $threadId}) { clientMutationId } }"
+        for name, request in {
+            "another mutation": {**good, "query": merge},
+            "a second mutation": {**good, "query": f"{RESOLVE} {merge}"},
+            "a thread of no prior problem": {**good, "variables": {"threadId": "PRRT_z"}},
+            "the missing thread of a prior problem": {**good, "variables": {"threadId": None}},
+            "an extra variable": {**good, "variables": {"threadId": "PRRT_a", "x": 1}},
+            "an extra field": {**good, "operationName": "x"},
+            "no object": [good],
+        }.items():
+            with self.subTest(name):
+                code, out, err, calls = self.run_main(request)
+                self.assertEqual((code, out, calls), (2, "", []))
+                self.assertIn("thread-1.json: not a request to resolve or reopen a thread of this round", err)
+
+    def test_a_failed_call_exits_2_with_the_message_of_gh(self):
+        request = {"query": RESOLVE, "variables": {"threadId": "PRRT_a"}}
+        for wanted, stub in (("HTTP 502", {"returncode": 1, "stderr": b"gh: HTTP 502"}),
+                             ("No such file", {"error": FileNotFoundError(2, "No such file or directory", "gh")}),
+                             ("timed out", {"error": subprocess.TimeoutExpired(["gh"], 60)})):
+            with self.subTest(wanted):
+                code, out, err, _ = self.run_main(request, **stub)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(wanted, err)
+
+
 class SummaryRoundTrip(ReviewCase):
     def test_a_backslash_before_a_pipe_reads_back(self):
         self.plan()

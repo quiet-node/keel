@@ -36,7 +36,7 @@ STEPS_IN_ORDER = (
     'review.py" link',
     "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
     "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
-    "gh api graphql --input <tmp>/<thread>",
+    'review.py" set-thread --out <tmp> --thread <thread>',
     "review.py\" cleanup --out <tmp>",
     "`pre_existing`",
 )
@@ -63,6 +63,32 @@ def command_blocks(text, script):
 
 
 CLEANUP_TOOL = 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/review.py" cleanup --out *)'
+
+
+class HeadlessRecipeTest(unittest.TestCase):
+    """The allowlist of the headless review in CLAUDE.md, matched as Claude Code matches a Bash rule."""
+
+    def allowed(self, command):
+        """Return whether a Bash rule of --allowedTools matches command."""
+        line = next(line for line in (ROOT / "CLAUDE.md").read_text(encoding="utf-8").splitlines()
+                    if line.lstrip().startswith("--allowedTools"))
+        rules = re.findall(r'"Bash\(((?:\\.|[^"\\])*)\)"', line)
+        return any(re.fullmatch(".*".join(map(re.escape, rule.replace('\\"', '"').split("*"))), command, re.S)
+                   for rule in rules)
+
+    def test_the_two_thread_calls_of_a_round_run(self):
+        self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" set-thread --out /tmp/tmp.A '
+                                     "--thread thread-1.json"))
+        self.assertTrue(self.allowed("gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> "
+                                     "-F query=@<PR worktree>/skills/review/threads.graphql"))
+
+    def test_every_other_graphql_call_is_refused(self):
+        query = "gh api graphql --paginate --slurp -f owner=<owner> -f name=<name> -F number=<n> -F query=@"
+        for command in ("gh api graphql --input /tmp/tmp.A/thread-1.json", "gh api graphql --input -",
+                        "gh api graphql -f query=mutation{x}", f"{query}/tmp/tmp.A/other.graphql",
+                        f"{query}<PR worktree>/skills/review/threads.graphql -f query=mutation{{x}}"):
+            with self.subTest(command):
+                self.assertFalse(self.allowed(command))
 
 
 class SkillTest(unittest.TestCase):
@@ -136,7 +162,6 @@ class SkillTest(unittest.TestCase):
             "gh api --method POST repos/<repo>/pulls/<n>/reviews --input <tmp>/review.json --jq .id",
             "gh api --method PUT repos/<repo>/pulls/<n>/reviews/<review> --input <tmp>/review-body.json",
             "gh api --method POST repos/<repo>/pulls/<n>/comments/<comment>/replies --input <tmp>/<reply>",
-            "gh api graphql --input <tmp>/<thread>",
         ])
         self.assertNotRegex(text, r"gh [^`]*(?:--body|-f body|--raw-field|-F body)")
 
@@ -176,7 +201,7 @@ class SkillTest(unittest.TestCase):
     def test_commands_exist(self):
         commands = set(re.search(r"\{([a-z,-]+)\}", help_text(["--help"])).group(1).split(","))
         used = set(re.findall(r'review\.py" ([a-z-]+)', body()))
-        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link", "cleanup"})
+        self.assertEqual(used, {"plan", "verify-prompt", "finish", "link", "set-thread", "cleanup"})
         self.assertLessEqual(used, commands)
 
     def test_plugin_paths_exist(self):
