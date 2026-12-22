@@ -377,11 +377,22 @@ class Check(CheckCase):
         self.repo.git("clone", "-q", str(self.repo.root), str(planted))
         link = self.repo.root.parent / "link"
         link.symlink_to(root)
+        outside, inner = self.repo.root.parent / "outside", self.repo.root.parent / "inner"
+        outside.symlink_to(planted)
+        inner.symlink_to(planted / "src")
         for name, listed, folder in (("the root itself", root, planted), ("a root that is a link", link, planted),
-                                     ("a path through the link", root, link / "other" / "planted")):
+                                     ("a path through the link", root, link / "other" / "planted"),
+                                     ("a link to the repository", root, outside), ("a link into it", root, inner)):
             with self.subTest(name=name), mock.patch.object(review, "TEMP_ROOTS", (str(listed),)):
                 self.assertIn("temp folder", self.assertStops(2, review.check, base.REPO, self.out, folder))
         self.assertFalse((self.out / "check.started").exists())
+
+    def test_a_temp_root_that_does_not_exist_is_passed_over(self):
+        root = self.repo.root.parent / "folders"
+        root.mkdir()
+        with mock.patch.object(review, "TEMP_ROOTS", (str(root / "missing"), str(root))):
+            self.assertFalse(review.in_temp_folder(self.repo.root))
+            self.assertTrue(review.in_temp_folder(root))
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS alone gives one folder several real paths")
     def test_every_other_name_of_a_temp_root_is_a_temp_folder(self):

@@ -127,6 +127,10 @@ class HeadlessRecipeTest(unittest.TestCase):
             with self.subTest(arguments):
                 self.assertFalse(self.allowed(script + arguments))
 
+    def test_no_rule_lets_an_agent_start_run_check_itself(self):
+        """run-check runs the command that its own arguments name."""
+        self.assertFalse(self.allowed('python3 "<PR worktree>/skills/review/review.py" run-check --out /tmp/tmp.A'))
+
     def test_keel_names_no_check_while_the_list_lets_an_agent_start_one(self):
         """A check runs outside the sandbox of run-tests, and an agent could add a test file to a checkout before it."""
         self.assertTrue(self.allowed('python3 "<PR worktree>/skills/review/review.py" check <repo> --out /tmp/tmp.A'))

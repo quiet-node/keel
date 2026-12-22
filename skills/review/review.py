@@ -574,8 +574,8 @@ def write_check(out, plan, state, output=b"", **details):
     """Write the check's log and then, in one step, its result; return the result, {"check": state}.
 
     The log's first lines are how the check ended, its command, and its commit; the rest is its output. The round
-    folder is taken out of every line, so no seat can quote that folder's path from the log. Any
-    other local path that the check prints stays.
+    folder and this script's path are taken out of every line, as unrooted does, so no seat can quote them from the log.
+    Any other local path that the check prints stays.
     """
     ending = CHECK_ENDINGS[state].format(**details, plural="" if details.get("minutes") == 1 else "s")
     header = f"check: {ending}\ncommand: {shlex.join(plan['check']['command'])}\n"
