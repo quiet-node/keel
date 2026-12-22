@@ -431,16 +431,13 @@ def check_of(config):
     return {"command": command, "timeout_minutes": table.get("timeout_minutes", CHECK_TIMEOUT_MINUTES)}
 
 
-def default_check(repo_dir):
-    """Return check_of the keel.toml on origin's default branch, as last fetched in repo_dir.
+def default_check(repo):
+    """Return check_of the keel.toml that GitHub holds on the default branch of repo.
 
-    origin itself names the branch, and no file of the round folder is read. Raise ReviewError(2) when it names none.
+    No local file or ref is read: an agent can write in the round folder, and a fetch can move any local ref.
     """
-    named = re.match(rb"ref: refs/heads/(.+)\tHEAD\n", git(repo_dir, "ls-remote", "--symref", "origin", "HEAD").stdout)
-    if not named:
-        raise ReviewError(2, "origin names no default branch, so no check can be read from it")
-    source = f"refs/remotes/origin/{os.fsdecode(named[1])}:.claude/keel.toml"
-    return check_of(keel_config.loads(git(repo_dir, "show", source).stdout, source))
+    source = f"repos/{repo}/contents/.claude/keel.toml"
+    return check_of(keel_config.loads(gh_api(source, "-H", "Accept: application/vnd.github.raw+json"), source))
 
 
 def check_rules(plan, out):
@@ -571,41 +568,54 @@ def read_bounded(stream, kept, out):
             return
 
 
-def round_files(folder, before=None):
-    """Return what the round folder holds beside the check's own log, result and stop request: each name with its content.
+def fingerprint(path, before=None):
+    """Return what is at path, as text that is the same only while its kind, its content, and its execute bit are.
 
-    A file is named with its size and the hash of its bytes, a link with its target, and a folder as a folder, whose
-    content the agents and the check may change. The head checkout's own .git file, which names its repository, counts
-    as a file of the round. Anything else, such as a named pipe, is never opened: reading one may never end. A file that
-    cannot be read is named as such. With before, an earlier return value, a file that is new or has another size is
-    named by its size alone, so a huge file that a check left is never read.
+    Anything but a file, a link, or a folder, such as a named pipe, is never opened: reading one may never end. With
+    before, an earlier return value, a file of another size is named by its size alone, so a huge file that a check
+    left is never read.
     """
-    def named(path, name):
-        start = f"file {os.lstat(path).st_size} "
-        if before is not None and not before.get(name, "").startswith(start):
+    try:
+        held = os.lstat(path)
+        if stat.S_ISLNK(held.st_mode):
+            return "link " + os.readlink(path)
+        if stat.S_ISDIR(held.st_mode):
+            return "folder"
+        if not stat.S_ISREG(held.st_mode):
+            return "other"
+        start = f"file {bool(held.st_mode & stat.S_IXUSR)} {held.st_size} "
+        if before is not None and not before.startswith(start):
             return start
-        try:
-            with open(path, "rb") as file:
-                return start + hashlib.file_digest(file, "sha256").hexdigest()
-        except OSError:
-            return "unreadable"
+        with open(path, "rb") as file:
+            return start + hashlib.file_digest(file, "sha256").hexdigest()
+    except OSError as error:
+        return f"unreadable: {error.strerror}"
 
-    held = {}
-    for entry in os.scandir(folder):
-        if entry.name in ("check.log", "check.json", "check.stop"):
-            continue
-        if entry.is_symlink():
-            held[entry.name] = "link " + os.readlink(entry.path)
-        elif entry.is_dir(follow_symlinks=False):
-            held[entry.name] = "folder"
-        elif not entry.is_file(follow_symlinks=False):
-            held[entry.name] = "other"
-        else:
-            held[entry.name] = named(entry.path, entry.name)
-    link = os.path.join(folder, "head", ".git")
-    if os.path.isfile(link) and not os.path.islink(link):
-        held["head/.git"] = named(link, "head/.git")
+
+def round_files(folder, before=None):
+    """Return the fingerprint of each entry of the round folder beside the check's own log, result and stop request.
+
+    The agents and the check may change what a folder in it holds, except the head checkout's own .git file, which names
+    its repository and counts as a file of the round. With before, an earlier return value, a new file is never read.
+    """
+    held = {entry.name: fingerprint(entry.path, None if before is None else before.get(entry.name, ""))
+            for entry in os.scandir(folder) if entry.name not in ("check.log", "check.json", "check.stop")}
+    held["head/.git"] = fingerprint(os.path.join(folder, "head", ".git"), before and before["head/.git"])
     return held
+
+
+def tracked_files(head, commit, before=None):
+    """Return the fingerprint of each file that commit tracks, and of each folder that holds one, in the checkout head.
+
+    The bytes on disk are compared, never what git says of them: its answer depends on settings that a check can write,
+    and git shows some files as modified in every checkout. With before, an earlier return value, its paths are used.
+    """
+    if before is None:
+        listed = git(head, "--no-replace-objects", "ls-tree", "-r", "-z", "--name-only", commit).stdout
+        files = [os.fsdecode(name) for name in listed.split(b"\0") if name]
+        paths = {*files, *(str(folder) for name in files for folder in Path(name).parents)}
+        return {path: fingerprint(os.path.join(head, path)) for path in paths}
+    return {path: fingerprint(os.path.join(head, path), held) for path, held in before.items()}
 
 
 def own_worktree(repo_dir, head):
@@ -618,19 +628,25 @@ def own_worktree(repo_dir, head):
     common = git(repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout
     if os.path.dirname(entry) != os.path.join(os.path.realpath(os.fsdecode(common).rstrip("\n")), "worktrees"):
         return False
-    return os.path.realpath(read_text(Path(entry, "gitdir"), 2).rstrip("\n")) == os.path.realpath(Path(head, ".git"))
+    link = os.path.join(entry, read_text(Path(entry, "gitdir"), 2).rstrip("\n"))  # git may write it relative to entry
+    return os.path.realpath(link) == os.path.realpath(Path(head, ".git"))
 
 
-def restore_head(folder, head):
-    """Put the head checkout back at the commit head, detached, with its tracked files as committed; tell whether it did.
+def restore_head(head, commit, before=None):
+    """Put the checkout head at commit, detached, with its tracked files as committed; tell whether it did.
 
-    The index is built again from head first, so a file that the check told git to skip is restored too, and the tracked
-    files are compared with head last. Files that git does not track stay, as a build's output does. No git hook runs.
+    With before, what tracked_files gave when they were, the files are written again only when one differs, so a build
+    made since is not stale, and they must then be the same as before. The index is built again from commit first, so a
+    file that git was told to skip is restored too. Files that git does not track stay, as a build's output does. No
+    git hook runs.
     """
-    safe = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false")
-    steps = (("read-tree", head), ("checkout", "--quiet", "--force", "--detach", head),
-             ("diff-index", "--quiet", "--ignore-submodules=all", head, "--"))
-    return all(git(os.path.join(folder, "head"), *safe, *step, check=False).returncode == 0 for step in steps)
+    safe = ("--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+            "-c", "core.sparseCheckout=false")
+    same = before is not None and tracked_files(head, commit, before) == before
+    place = ("update-ref", "--no-deref", "HEAD", commit) if same else ("checkout", "--quiet", "--force", "--detach", commit)
+    if any(git(head, *safe, *step, check=False).returncode for step in (("read-tree", commit), place)):
+        return False
+    return same or before is None or tracked_files(head, commit, before) == before
 
 
 def run_check(out, check):
@@ -647,10 +663,11 @@ def run_check(out, check):
     the run's own even when the run then fails.
     """
     plan, folder = {**read_json(Path(out) / "plan.json", 2), "check": check}, os.path.realpath(out)
-    before, mode = round_files(folder), os.stat(folder).st_mode
+    head = os.path.join(folder, "head")
+    before, tracked, mode = round_files(folder), tracked_files(head, plan["head"]), os.stat(folder).st_mode
     deadline = time.monotonic() + check["timeout_minutes"] * 60
     try:
-        child = subprocess.Popen(check["command"], cwd=os.path.join(folder, "head"), stdin=subprocess.DEVNULL,
+        child = subprocess.Popen(check["command"], cwd=head, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as error:
         return write_check(out, plan, "not_started", reason=error.strerror)
@@ -677,7 +694,7 @@ def run_check(out, check):
     os.chmod(folder, stat.S_IMODE(mode))
     if os.path.isfile(os.path.join(folder, "check.json")):
         os.unlink(os.path.join(folder, "check.json"))
-    if shut or round_files(folder, before) != before or not restore_head(folder, plan["head"]):
+    if shut or round_files(folder, before) != before or not restore_head(head, plan["head"], tracked):
         state = "tampered"
         put_file(folder, "plan.json", json.dumps(plan))
         put_file(folder, "round.json", json.dumps({"round_dir": folder}))
@@ -724,16 +741,18 @@ def start_check(folder, check):
         os.close(held)
 
 
-def check(out, repo_dir):
+def check(repo, out, repo_dir):
     """Start the project's check once, wait up to CHECK_POLL_SECONDS for its run to end, and return {"check": state}.
 
     The state is "none" when the plan has no check, "running" when the wait ended first, so the lead calls again, and
     otherwise how the check ended. The run is a process of its own, so it outlives this call and the time limit of the
     shell call that made it. Before the first start, the head checkout must be a real folder at the planned head;
     otherwise this raises ReviewError(2) and nothing runs. The command and its timeout come from the default branch of
-    the repository at repo_dir, never from the round folder, where an agent can write: a plan that holds another check
-    raises too, and so does a head checkout whose .git file names anything but its own worktree. A result is read only once the run has ended, so one the
-    check wrote itself is replaced by the run's own. Raise ReviewError(2) when the check changed the files of the round,
+    repo on GitHub, never from the round folder, where an agent can write: a plan that holds another check raises too,
+    and so does a repo_dir inside a temp folder, where an agent could have made a repository, or a head checkout whose
+    .git file names anything but its own worktree of repo_dir. Every tracked file is then written once, so a sparse
+    repository gets a whole checkout. A result is read only once the run has ended, so one the check wrote itself is
+    replaced by the run's own. Raise ReviewError(2) when the check changed the files of the round,
     when its run was told to stop, which only the check itself or a cleanup does, or when its run ended with no result,
     since nothing then compared those files. This is no sandbox: the check runs as the same user, so one that kills its
     own run, or leaves a process outside its group, can still write these files.
@@ -742,7 +761,9 @@ def check(out, repo_dir):
     folder = Path(os.path.abspath(out))
     result, head = folder / "check.json", folder / "head"
     if not any(os.path.lexists(folder / name) for name in ("check.started", "check.json")):
-        current = default_check(repo_dir)
+        if any(Path(os.path.realpath(repo_dir)).is_relative_to(parent) for parent in temp_folders()):
+            raise ReviewError(2, "the check never runs from a repository inside a temp folder: run it from the project's checkout")
+        current = default_check(repo)
         if plan.get("check") != current:
             raise ReviewError(2, "the plan's check is not the one keel.toml names on the default branch: the round stops")
         if not current:
@@ -753,6 +774,8 @@ def check(out, repo_dir):
             raise ReviewError(2, "the head checkout is not this repository's own worktree: the round stops")
         if git(head, "rev-parse", "HEAD").stdout.decode().strip() != plan["head"]:
             raise ReviewError(2, "the head checkout is not at the planned head, so its check would judge another commit")
+        if not restore_head(head, plan["head"]):
+            raise ReviewError(2, "git cannot write the head checkout's tracked files: the round stops")
         start_check(folder, current)
     waited = time.monotonic() + CHECK_POLL_SECONDS
     while check_runs(folder):
@@ -772,11 +795,15 @@ def check(out, repo_dir):
 def stop_check(folder):
     """Tell a check still running in the round folder to stop, and wait up to CHECK_STOP_SECONDS for its run to end.
 
-    The folder is made writable first, since the check may have shut it.
+    The folder is opened to this user first, since the check may have shut it.
     """
+    if os.path.isdir(folder) and not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+        try:
+            os.chmod(folder, 0o700)
+        except OSError as error:
+            raise ReviewError(2, f"cannot open the round folder: {error.strerror}") from error
     if not check_runs(folder):
         return
-    os.chmod(folder, 0o700)
     Path(folder, "check.stop").touch()
     waited = time.monotonic() + CHECK_STOP_SECONDS
     while check_runs(folder) and time.monotonic() < waited:
@@ -794,6 +821,11 @@ def user_temp_folder():
         return None
     done = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True, check=False)
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def temp_folders():
+    """Return the real path of each folder in which mktemp -d makes a round folder."""
+    return {os.path.realpath(path) for path in (tempfile.gettempdir(), user_temp_folder()) if path}
 
 
 def remove_worktree(repo_dir, path, head):
@@ -832,8 +864,7 @@ def cleanup(out, repo_dir):
     the worktree cannot go, only the scratch root inside the folder is removed.
     """
     folder = os.path.realpath(out)
-    parents = {os.path.realpath(path) for path in (tempfile.gettempdir(), user_temp_folder()) if path}
-    if os.path.dirname(folder) not in parents or not ROUND_FOLDER.fullmatch(os.path.basename(folder)):
+    if os.path.dirname(folder) not in temp_folders() or not ROUND_FOLDER.fullmatch(os.path.basename(folder)):
         raise ReviewError(2, f"refusing to clean up {escaped(folder)}: not a mktemp -d folder of a temp folder")
     if not os.path.lexists(folder):
         return {"worktree": "missing", "folder": "missing"}
@@ -1050,16 +1081,21 @@ def link(out, comments_file):
     return count
 
 
-def gh_graphql(request):
-    """Send request to GitHub's GraphQL API with gh and return the bytes it prints; ReviewError(2) when gh fails."""
+def gh_api(path, *args, request=None):
+    """Run gh api on path with args, request as JSON on its input, and return the bytes it prints; ReviewError(2) when gh fails."""
     try:
-        done = subprocess.run(["gh", "api", "graphql", "--input", "-"], input=json.dumps(request).encode(),
+        done = subprocess.run(["gh", "api", path, *args], input=json.dumps(request).encode() if request else None,
                               capture_output=True, check=False, timeout=GH_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise ReviewError(2, f"gh api graphql: {error}") from error
+        raise ReviewError(2, f"gh api {path}: {error}") from error
     if done.returncode:
-        raise ReviewError(2, f"gh api graphql: {done.stderr.decode(errors='replace').strip()}")
+        raise ReviewError(2, f"gh api {path}: {done.stderr.decode(errors='replace').strip()}")
     return done.stdout
+
+
+def gh_graphql(request):
+    """Send request to GitHub's GraphQL API and return the bytes gh prints."""
+    return gh_api("graphql", "--input", "-", request=request)
 
 
 def set_thread(repo, number, out, name):
@@ -1443,6 +1479,7 @@ def main(argv=None):
                        ("set-thread", "resolve or reopen the thread of one problem of the round before"),
                        ("cleanup", "remove the round's worktree and folder, on any outcome")):
         commands.add_parser(name, help=text).add_argument("--out", required=True, help="the round's folder")
+    commands.choices["check"].add_argument("repo", help="owner/name of the repository whose default branch names the check")
     commands.choices["run-check"].add_argument("--check", required=True, help="the check to run, as JSON")
     commands.choices["link"].add_argument("--comments", required=True,
                                           help="gh api --paginate --slurp output of the posted review's comments")
@@ -1460,7 +1497,7 @@ def main(argv=None):
                                  args.recheck)
             shown = {key: planned[key] for key in ("done", "round", "recheck", "scope", "head", "seats") if key in planned}
         elif args.command == "check":
-            shown = check(args.out, Path.cwd())
+            shown = check(args.repo, args.out, Path.cwd())
         elif args.command == "run-check":
             shown = run_check(args.out, json.loads(args.check))
         elif args.command == "verify-prompt":
