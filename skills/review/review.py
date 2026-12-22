@@ -80,7 +80,13 @@ CHECK_DRAIN_SECONDS = 5  # a run waits this long for the output of a check that 
 CHECK_TICK_SECONDS = 0.2  # how often a wait looks again
 CHECK_ENDINGS = {"passed": "passed", "failed": "failed (exit code {code})", "timed_out": "timed out after {minutes} minute{plural}",
                  "not_started": "could not start ({reason})", "stopped": "told to stop before it ended",
-                 "tampered": "changed the files of the round, so the round stops"}  # the first line of check.log, by state
+                 "tampered": "changed the files of the round, so the round stops",
+                 "not_restored": "left a head checkout that git could not put back, so the round stops"}  # line 1 of check.log
+CHECK_ENVIRONMENT = (  # the only variables of the caller that the check gets, so no credential in another one reaches its log
+    "PATH",  # finds the check's program and the tools that it starts
+    "HOME",  # where toolchains such as rustup, cargo and npm keep what they installed
+    "TMPDIR",  # where build tools write their temporary files
+)
 ROUND_FOLDER = re.compile(r"tmp\.[A-Za-z0-9]+")  # the name mktemp -d gives the round's folder
 CLAIM_TEXT = ("subject", "claim", "why", "fix", "text")  # the words of a claim or prior defect a round posts
 HASH = re.compile(r"[0-9a-f]{40}")
@@ -666,14 +672,18 @@ def own_worktree(repo_dir, head):
     """Tell whether the .git file of the head checkout names the entry that the repository at repo_dir keeps for it.
 
     An agent can write that file. One that names another repository would make git run the commands of its config, and
-    one that names another worktree would move that worktree.
+    one that names another worktree would move that worktree. Only a plain file counts: through a link, git would follow
+    a file outside the round's folder, which can change while the link stays the same.
     """
+    own = os.path.join(os.path.realpath(head), ".git")
+    if not os.path.isfile(own) or os.path.islink(own):
+        return False
     entry = os.path.realpath(os.fsdecode(git(head, "rev-parse", "--absolute-git-dir").stdout).rstrip("\n"))
     common = git(repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout
     if os.path.dirname(entry) != os.path.join(os.path.realpath(os.fsdecode(common).rstrip("\n")), "worktrees"):
         return False
     link = os.path.join(entry, read_text(Path(entry, "gitdir"), 2).rstrip("\n"))  # git may write it relative to entry
-    return os.path.realpath(link) == os.path.realpath(Path(head, ".git"))
+    return os.path.join(os.path.realpath(os.path.dirname(link)), os.path.basename(link)) == own
 
 
 def restore_head(head, commit, before=None):
@@ -693,6 +703,11 @@ def restore_head(head, commit, before=None):
     return same or before is None or tracked_files(head, commit, before) == before
 
 
+def check_environment():
+    """Return the environment of the check: the variables of CHECK_ENVIRONMENT that are set, and no other."""
+    return {name: os.environ[name] for name in CHECK_ENVIRONMENT if name in os.environ}
+
+
 def run_check(out, check):
     """Run check, which default_check gave, in the head checkout, write check.log and check.json, and return {"check": state}.
 
@@ -703,15 +718,17 @@ def run_check(out, check):
     round's prompts and plan, so a run that leaves any file of the round changed, added or gone, or the round folder with
     other permissions, ends as "tampered". The plan and the round's mark are then written again, so cleanup can still
     remove the round. Otherwise the head checkout goes back to the planned head, so the agents test the commit under
-    review; a run that cannot do that ends as "tampered" too. A result the check wrote is removed first, so the result is
-    the run's own even when the run then fails.
+    review; a run that cannot do that ends as "not_restored". The lock files that a killed git leaves are removed first:
+    none was there before the check, since the head checkout was then written. A result the check wrote is removed first,
+    so the result is the run's own even when the run then fails.
     """
     plan, folder = {**read_json(Path(out) / "plan.json", 2), "check": check}, os.path.realpath(out)
     head = os.path.join(folder, "head")
     before, tracked, mode = round_files(folder), tracked_files(head, plan["head"]), os.stat(folder).st_mode
+    entry = os.fsdecode(git(head, "rev-parse", "--absolute-git-dir").stdout).rstrip("\n")
     deadline = time.monotonic() + check["timeout_minutes"] * 60
     try:
-        child = subprocess.Popen(check["command"], cwd=head, stdin=subprocess.DEVNULL,
+        child = subprocess.Popen(check["command"], cwd=head, env=check_environment(), stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as error:
         return write_check(out, plan, "not_started", reason=error.strerror)
@@ -738,10 +755,16 @@ def run_check(out, check):
     os.chmod(folder, stat.S_IMODE(mode))
     if os.path.isfile(os.path.join(folder, "check.json")):
         os.unlink(os.path.join(folder, "check.json"))
-    if shut or round_files(folder, before) != before or not restore_head(head, plan["head"], tracked):
+    if shut or round_files(folder, before) != before:
         state = "tampered"
         put_file(folder, "plan.json", json.dumps(plan))
         put_file(folder, "round.json", json.dumps({"round_dir": folder}))
+    else:
+        for name in ("index.lock", "HEAD.lock"):
+            with contextlib.suppress(OSError):  # when one stays, git refuses to write the checkout
+                os.unlink(os.path.join(entry, name))
+        if not restore_head(head, plan["head"], tracked):
+            state = "not_restored"
     return write_check(out, plan, state or ("failed" if exit_code else "passed"), output, code=exit_code,
                        minutes=check["timeout_minutes"])
 
@@ -777,6 +800,7 @@ def start_check(folder, check):
         (folder / "check.started").touch(exist_ok=False)
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run-check", "--out", str(folder),
                           "--check", json.dumps(check)],
+                         env=check_environment(),  # the check can read the environment of the process that runs it
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True, pass_fds=[held])
     except (BlockingIOError, FileExistsError):
@@ -831,6 +855,9 @@ def check(repo, out, repo_dir):
     state = read_json(result, 2)
     if state["check"] == "tampered":
         raise ReviewError(2, "the check changed the files of the round, so no agent can trust its prompt: the round stops")
+    if state["check"] == "not_restored":
+        raise ReviewError(2, "git could not put the head checkout back after the check, so the agents would test other files: "
+                             "the round stops")
     if state["check"] == "stopped":
         raise ReviewError(2, "the check was told to stop before it ended, so its log is no result: the round stops")
     return state
