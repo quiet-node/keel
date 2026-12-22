@@ -534,7 +534,7 @@ def round_files(folder):
     """Return what the round folder holds beside the check's own log, result and stop request: each name with its content.
 
     A file is named with the hash of its bytes, a link with its target, and a folder as a folder, whose content the
-    agents and the check may change.
+    agents and the check may change. Anything else, such as a named pipe, is never opened: reading one may never end.
     """
     held = {}
     for entry in os.scandir(folder):
@@ -544,6 +544,8 @@ def round_files(folder):
             held[entry.name] = "link " + os.readlink(entry.path)
         elif entry.is_dir(follow_symlinks=False):
             held[entry.name] = "folder"
+        elif not entry.is_file(follow_symlinks=False):
+            held[entry.name] = "other"
         else:
             held[entry.name] = hashlib.sha256(Path(entry.path).read_bytes()).hexdigest()
     return held
@@ -629,8 +631,9 @@ def check(out):
     otherwise how the check ended. The run is a process of its own, so it outlives this call and the time limit of the
     shell call that made it. Before the first start, the head checkout must be a real folder at the planned head;
     otherwise this raises ReviewError(2) and nothing runs. A result is read only once the run has ended, so one the
-    check wrote itself is never believed; a run that ended with no result is recorded as "no_result". Raise
-    ReviewError(2) when the check changed the files of the round.
+    check wrote itself is replaced by the run's own; a run that ended with no result is recorded as "no_result". Raise
+    ReviewError(2) when the check changed the files of the round. This is no sandbox: the check runs as the same user,
+    so one that kills its own run, or leaves a process outside its group, can still write these files.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     if not plan.get("check"):
