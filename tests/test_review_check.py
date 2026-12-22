@@ -383,6 +383,14 @@ class Check(CheckCase):
                 self.assertIn("temp folder", self.assertStops(2, review.check, base.REPO, self.out, folder))
         self.assertFalse((self.out / "check.started").exists())
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS alone gives one folder several real paths")
+    def test_every_other_name_of_a_temp_root_is_a_temp_folder(self):
+        with mock.patch.object(review, "TEMP_ROOTS", ("/tmp", "/private/var/folders")):
+            for name in ("/tmp", "/private/tmp", "/PRIVATE/TMP", "/System/Volumes/Data/private/tmp", "/var/folders"):
+                with self.subTest(name):
+                    self.assertTrue(review.in_temp_folder(name))
+            self.assertFalse(review.in_temp_folder("/usr/bin"))
+
     def test_a_project_with_no_check_is_reviewed_from_any_folder(self):
         self.start()
         planted = self.out / "scratch" / "planted"

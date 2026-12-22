@@ -70,6 +70,7 @@ MAX_DIFF_BYTES = 300_000
 MAX_FILES = 150
 MAX_COMMENT_CHARS = 60_000  # GitHub refuses a review or comment body over 65,536 characters
 MAX_INPUT_BYTES = 2_000_000
+TEMP_ROOTS = ("/tmp", "/var/tmp", "/private/var/folders")  # an agent can write anywhere in these, not only in its round folder
 CHECK_TIMEOUT_MINUTES = 15  # the limit of a check whose [review] table sets no timeout_minutes
 CHECK_LOG_HEAD, CHECK_LOG_TAIL = 20_000, 180_000  # bytes of the check's output the log keeps, from each end
 CHECK_POLL_SECONDS = 90  # one check call waits this long, under the 2 minutes a shell call gets by default
@@ -786,25 +787,25 @@ def check(repo, out, repo_dir):
     shell call that made it. Before the first start, the head checkout must be a real folder at the planned head;
     otherwise this raises ReviewError(2) and nothing runs. The command and its timeout come from the default branch of
     repo on GitHub, never from the round folder, where an agent can write: a plan that holds another check raises too,
-    and so does a repo_dir inside a temp folder, where an agent could have made a repository, or a head checkout whose
-    .git file names anything but its own worktree of repo_dir. Every tracked file is then written once, so a sparse
-    repository gets a whole checkout. A result is read only once the run has ended, so one the check wrote itself is
-    replaced by the run's own. Raise ReviewError(2) when the check changed the files of the round,
-    when its run was told to stop, which only the check itself or a cleanup does, or when its run ended with no result,
-    since nothing then compared those files. This is no sandbox: the check runs as the same user, so one that kills its
-    own run, or leaves a process outside its group, can still write these files.
+    and so does, once there is a check to run, a repo_dir inside a temp folder, where an agent could have made a
+    repository, or a head checkout whose .git file names anything but its own worktree of repo_dir. Every tracked file
+    is then written once, so a sparse repository gets a whole checkout. A result is read only once the run has ended, so
+    one the check wrote itself is replaced by the run's own. Raise ReviewError(2) when the check changed the files of
+    the round, when its run was told to stop, which only the check itself or a cleanup does, or when its run ended with
+    no result, since nothing then compared those files. This is no sandbox: the check runs as the same user, so one that
+    kills its own run, or leaves a process outside its group, can still write these files.
     """
     plan = read_json(Path(out) / "plan.json", 2)
     folder = Path(os.path.abspath(out))
     result, head = folder / "check.json", folder / "head"
     if not any(os.path.lexists(folder / name) for name in ("check.started", "check.json")):
-        if any(Path(os.path.realpath(repo_dir)).is_relative_to(parent) for parent in temp_folders()):
-            raise ReviewError(2, "the check never runs from a repository inside a temp folder: run it from the project's checkout")
         current = default_check(repo)
         if plan.get("check") != current:
             raise ReviewError(2, "the plan's check is not the one keel.toml names on the default branch: the round stops")
         if not current:
             return {"check": "none"}
+        if in_temp_folder(repo_dir):
+            raise ReviewError(2, "the check never runs from a repository inside a temp folder: run it from the project's checkout")
         if head.is_symlink() or not head.is_dir():
             raise ReviewError(2, "the head checkout is missing: add it before the check runs")
         if not own_worktree(repo_dir, head):
@@ -863,6 +864,16 @@ def user_temp_folder():
 def temp_folders():
     """Return the real path of each folder in which mktemp -d makes a round folder."""
     return {os.path.realpath(path) for path in (tempfile.gettempdir(), user_temp_folder()) if path}
+
+
+def in_temp_folder(path):
+    """Tell whether path is a temp folder or lies in one: TEMP_ROOTS, and those in which mktemp -d makes a round folder.
+
+    Folders are compared by identity: on macOS one folder can have several real paths, by letter case or by volume.
+    """
+    real = Path(os.path.realpath(path))
+    roots = [root for root in (*TEMP_ROOTS, *temp_folders()) if os.path.isdir(root)]
+    return any(os.path.samefile(folder, root) for folder in (real, *real.parents) for root in roots)
 
 
 def temp_round(out, action):
