@@ -214,20 +214,25 @@ def rules_problems(change):
 
 
 def escape(text):
-    """Replace control, format, surrogate, and line-separator characters with \\u escapes so text stays on one line."""
-    return "".join(
+    """Return a whole output line that stays one line and holds no `##[`; pass the final text, not a part of it.
+
+    Control, format, surrogate, and line-separator characters become \\u escapes. So does the bracket
+    of `##[`, which a GitHub Actions runner reads as the start of a command at any place in a line.
+    """
+    line = "".join(
         (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
         if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp")
         else char
         for char in text
     )
+    return line.replace("##[", "##\\u005b")
 
 
 def format_line(name, result):
     """Return the PASS, FAIL, or SKIP line of one check; pull request text in it is escaped."""
     if result is SKIP:
         return f"SKIP {name}"
-    return f"FAIL {name}: {escape('; '.join(result))}" if result else f"PASS {name}"
+    return escape(f"FAIL {name}: {'; '.join(result)}") if result else f"PASS {name}"
 
 
 def run_checks(title, body, branch, issue, config, change):
@@ -376,13 +381,13 @@ def main(argv=None):
         issue = read_ticket(args.ticket_file)
         change = read_change(args.repo_dir, base, head, config)
     except keel_config.ConfigError as error:
-        print(f"config error: {escape(str(error))}", file=sys.stderr)
+        print(escape(f"config error: {error}"), file=sys.stderr)
         return 2
     except (InputError, keel_config.ChangeError) as error:
-        print(f"input error: {escape(str(error))}", file=sys.stderr)
+        print(escape(f"input error: {error}"), file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"input error: {escape(repr(error))}", file=sys.stderr)
+        print(escape(f"input error: {error!r}"), file=sys.stderr)
         return 2
     lines = run_checks(title, body, branch, issue, config, change)
     print("\n".join(lines))
