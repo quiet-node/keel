@@ -1,10 +1,10 @@
-"""Structural checks for skills/roadmap/SKILL.md and its place in the README."""
+"""Structural checks for skills/roadmap/SKILL.md and its place in docs/commands.md."""
 
 import unittest
 from pathlib import Path
 
 from tests import frontmatter
-from tests.test_adoption_docs import README, section
+from tests.test_adoption_docs import DOCS, section
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "roadmap" / "SKILL.md"
@@ -39,9 +39,9 @@ class SkillTest(unittest.TestCase):
             self.assertIn(field, self.body)
 
 
-class ReadmeTest(unittest.TestCase):
-    def test_readme_documents_the_command_and_its_start_of_session_hook(self):
-        text = section(README, "### `/keel:roadmap`")
+class CommandsPageTest(unittest.TestCase):
+    def test_the_page_documents_the_command_and_its_start_of_session_hook(self):
+        text = section(DOCS["commands"], "## `/keel:roadmap`")
         for needle in ("roadmap", "SessionStart", "first request", "--detail", "# "):
             self.assertIn(needle, text)
 

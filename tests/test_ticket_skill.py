@@ -93,9 +93,9 @@ class SkillTest(unittest.TestCase):
         self.assertIn('gh issue create --title "TITLE" --body-file BODY', step5)
         self.assertIn("rewrite TITLE by the same rules of step 4 and show it again", step5)
 
-    def test_readme_example_proposes_a_plain_title(self):
-        readme = (SKILL.parents[2] / "README.md").read_text(encoding="utf-8")
-        self.assertIn('proposes the plain title "Export notes to CSV"', readme)
+    def test_commands_page_example_proposes_a_plain_title(self):
+        page = (SKILL.parents[2] / "docs" / "commands.md").read_text(encoding="utf-8")
+        self.assertIn('proposes the plain title "Export notes to CSV"', page)
 
     def test_filing_waits_for_the_owner(self):
         _, body = split(SKILL)

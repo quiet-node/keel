@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "shared"))
 import project_files  # noqa: E402
 import setup  # noqa: E402
 
-from tests.test_adoption_docs import README  # noqa: E402
+from tests.test_adoption_docs import DOCS  # noqa: E402
 
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
@@ -187,9 +187,9 @@ def source(ruleset):
     return {"ruleset_source_type": "Repository", "ruleset_source": REPO, "ruleset_id": ruleset}
 
 
-def readme_policy():
-    """Return the policy JSON block the README documents."""
-    found = re.search(r"actions/policies --input - <<'JSON'\n(.*?)\n\s*JSON", README, re.S)
+def documented_policy():
+    """Return the policy JSON block docs/setup.md documents."""
+    found = re.search(r"actions/policies --input - <<'JSON'\n(.*?)\n\s*JSON", DOCS["setup"], re.S)
     return json.loads(found.group(1))
 
 
@@ -358,27 +358,27 @@ class PolicyTest(SetupCase):
                 self.assertNotIn(("POST", f"repos/{REPO}/actions/policies"), fake.keys())
                 self.assertNotIn(("GET", f"repos/{REPO}/actions/policies?per_page=100"), fake.keys())
 
-    def test_public_repository_gets_the_readme_policy(self):
+    def test_public_repository_gets_the_documented_policy(self):
         code, out, _, fake = self.run_setup(base_routes())
         self.assertIn("DONE policy:", out)
-        self.assertEqual(fake.payload(("POST", f"repos/{REPO}/actions/policies")), readme_policy())
-        self.assertEqual(setup.POLICY, readme_policy())
+        self.assertEqual(fake.payload(("POST", f"repos/{REPO}/actions/policies")), documented_policy())
+        self.assertEqual(setup.POLICY, documented_policy())
 
     def test_an_equal_policy_is_kept(self):
         for name in ("Allow pull_request_target for Keel", "other name"):
             with self.subTest(name=name):
-                existing = stored_policy({**readme_policy(), "name": name}, 36235)
+                existing = stored_policy({**documented_policy(), "name": name}, 36235)
                 code, out, _, fake = self.run_setup(base_routes(policies=[existing]))
                 self.assertIn("PASS policy:", out)
                 self.assertIn(("GET", f"repos/{REPO}/actions/policies/36235"), fake.keys())
                 self.assertNotIn(("POST", f"repos/{REPO}/actions/policies"), fake.keys())
 
     def test_a_different_policy_does_not_count(self):
-        other = readme_policy()
+        other = documented_policy()
         other["enforcement"] = "evaluate"
-        wider = readme_policy()
+        wider = documented_policy()
         wider["conditions"]["workflow_path"]["include"] = [".github/workflows/*.yml"]
-        more = readme_policy()
+        more = documented_policy()
         more["rules"][0]["parameters"]["allowed_events"] = ["pull_request_target", "workflow_run"]
         policies = [stored_policy({**policy, "name": f"other {number}"}, number) for number, policy in enumerate((other, wider, more), 1)]
         code, out, _, fake = self.run_setup(base_routes(policies=policies))
@@ -386,7 +386,7 @@ class PolicyTest(SetupCase):
         self.assertIn(("POST", f"repos/{REPO}/actions/policies"), fake.keys())
 
     def test_a_changed_policy_with_our_name_is_refused(self):
-        changed = readme_policy()
+        changed = documented_policy()
         changed["conditions"]["workflow_path"]["include"] = [".github/workflows/*.yml"]
         code, out, _, fake = self.run_setup(base_routes(policies=[stored_policy(changed, 7)]))
         self.assertEqual(code, 2, out)
@@ -394,7 +394,7 @@ class PolicyTest(SetupCase):
         self.assertFalse([key for key in fake.keys() if key[0] != "GET"])
 
     def test_our_name_in_another_case_is_refused_too(self):
-        changed = readme_policy()
+        changed = documented_policy()
         changed["rules"][0]["parameters"]["allowed_events"] = ["workflow_run"]
         changed["name"] = changed["name"].lower()
         code, out, _, fake = self.run_setup(base_routes(policies=[stored_policy(changed, 7)]))
@@ -621,10 +621,10 @@ class ActionsTest(SetupCase):
                 self.assertEqual(out.strip().splitlines()[-1], line)
                 self.assert_unchanged(fake)
 
-    def test_the_readme_names_the_patterns(self):
+    def test_the_setup_page_names_the_patterns(self):
         for pattern in (KEEL, *NESTED, "--allow-actions"):
             with self.subTest(pattern=pattern):
-                self.assertIn(pattern, README)
+                self.assertIn(pattern, DOCS["setup"])
 
 
 class RequiredCheckTest(SetupCase):
