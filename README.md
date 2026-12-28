@@ -30,13 +30,13 @@ Keel has seven commands. [Commands](docs/commands.md) shows an example of each.
 
 You need Claude Code, git 2.40 or later, Python 3.13 or later, and the [GitHub CLI](https://cli.github.com) logged in as an admin of the repository.
 
-1. Get the full commit hash of the [newest release](https://github.com/quiet-node/keel/releases/latest), with its tag in place of `<tag>`:
+1. Get the full commit hash of the [newest release](https://github.com/quiet-node/keel/releases/latest), with its tag in place of `<tag>`. The command prints the hash:
 
    ```bash
    gh api "repos/quiet-node/keel/commits/<tag>" --jq .sha
    ```
 
-2. From the root of your project, install Keel at that commit:
+2. From the root of your project, install Keel at that commit, with the printed hash in place of `<keel-sha>`:
 
    ```bash
    claude plugin marketplace add "quiet-node/keel#<keel-sha>" --scope project
