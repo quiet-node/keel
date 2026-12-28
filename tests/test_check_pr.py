@@ -538,6 +538,13 @@ class RulesOutputTest(unittest.TestCase):
         for line in result:
             self.assertEqual(line.splitlines(), [line])
 
+    def test_runner_command_in_a_path_is_escaped(self):
+        self.assertEqual(
+            self.rules([".github/##[group]a.yml", "##[add-mask]x.md"], [".github/##[group]a.yml"]),
+            "FAIL rules-alone: changed rules paths [.github/##\\u005bgroup]a.yml] "
+            "together with other paths [##\\u005badd-mask]x.md]",
+        )
+
     def test_path_lists_cut_at_20(self):
         rules = [f".github/r{n:02}" for n in range(25)]
         other = [f"src/o{n:02}" for n in range(21)]
@@ -545,6 +552,42 @@ class RulesOutputTest(unittest.TestCase):
         self.assertIn(", .github/r19 (+5 more)] together with other paths [src/o00, ", line)
         self.assertTrue(line.endswith(", src/o19 (+1 more)]"), line)
         self.assertNotIn("r20", line)
+
+
+class RunnerCommandTest(unittest.TestCase):
+    """The runner reads `##[name]data` at any place in a line as a command."""
+
+    def test_command_in_a_title_is_escaped(self):
+        for title, shown in (
+            ("##[add-mask]x: count once", "type '##\\u005badd-mask]x' is not allowed"),
+            ("fix(##[add-mask]x): count once", "scope '##\\u005badd-mask]x' is not allowed"),
+        ):
+            with self.subTest(title=title):
+                (line,) = [line for line in lines(title=title) if line.startswith("FAIL title")]
+                self.assertIn(shown, line)
+                self.assertNotIn("##[", line)
+
+    def test_command_in_a_branch_or_ticket_type_is_escaped(self):
+        for branch, body in (
+            ("##[add-mask]x", "## Type\n\nfix\n"),
+            ("##[add-mask]x/184-a", "## Type\n\nfix\n"),
+            ("fix/184-##[add-mask]x", "## Type\n\nfix\n"),
+            ("fix/184-a", "## Type\n\n##[add-mask]x\n"),
+        ):
+            with self.subTest(branch=branch, body=body):
+                (line,) = [line for line in lines(branch=branch, issue=ticket(body=body)) if line.startswith("FAIL branch")]
+                self.assertIn("##\\u005badd-mask]x", line)
+                self.assertNotIn("##[", line)
+
+    def test_no_run_of_hashes_leaves_a_command(self):
+        for text in ("##[a]", "###[a]", "####[a]", "##[##[a]", "##[a]##[b]", "#\n#[a]", "##\x1b[a]"):
+            with self.subTest(text=text):
+                self.assertNotIn("##[", check_pr.escape(text))
+
+    def test_other_hashes_and_brackets_stay_readable(self):
+        for text in ("#12", "##", "#[a]", "[a]", "## [a]", "[#12]"):
+            with self.subTest(text=text):
+                self.assertEqual(check_pr.escape(text), text)
 
 
 class OutputTest(TempDirCase):
@@ -659,6 +702,22 @@ class OutputTest(TempDirCase):
         self.assertNotIn("\x1b", err)
         self.assertIn("\\u001b", err)
         self.assertEqual(err.count("\n"), 1)
+
+    def test_runner_command_in_an_error_line_is_escaped(self):
+        repo, base = base_repo(self.tmp / "other", config_toml() + '"##[add-mask]x" = 1\n')
+        not_utf8 = self.tmp / "event"
+        not_utf8.write_bytes(b"##[add-mask]x \xff")
+        cases = {
+            "input error: '": self.check(self.repo, "##[add-mask]x", self.head),
+            "input error: UnicodeDecodeError": self.run_main("--ticket-number", "--body-file", str(not_utf8)),
+            "config error: ": self.check(repo, base, base),
+        }
+        for start, (code, out, err) in cases.items():
+            with self.subTest(start=start):
+                self.assertEqual((code, out), (2, ""), err)
+                self.assertTrue(err.startswith(start), err)
+                self.assertIn("##\\u005badd-mask]x", err)
+                self.assertNotIn("##[", err)
 
 
 class ConfigSourceTest(TempDirCase):
