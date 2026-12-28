@@ -4,13 +4,13 @@
 [![Release](https://img.shields.io/github/v/release/quiet-node/keel)](https://github.com/quiet-node/keel/releases)
 [![License](https://img.shields.io/github/license/quiet-node/keel)](LICENSE)
 
-**One consistent way of working, for any GitHub repository.**
+**One consistent way of working for AI agents, in any GitHub repository.**
 
-Every project tends to grow its own habits: tickets in any shape, branches with any name, reviews that depend on who is looking. Keel replaces them with one set of conventions and checks that each change follows them. It is a [Claude Code](https://code.claude.com/docs) plugin, and the rules are the same for people and for AI agents.
+AI agents write the code now, and each one tends to work its own way. Keel gives every agent the same conventions, from ticket to merge, and checks that each change follows them. It is a [Claude Code](https://code.claude.com/docs) plugin, built for agents first. People can work by the same rules.
 
 ## Why Keel
 
-Every change takes the same shape, in every repository that uses Keel:
+Whichever agent does the work, every change takes the same shape:
 
 | Part | The convention | Example |
 |---|---|---|
@@ -18,11 +18,12 @@ Every change takes the same shape, in every repository that uses Keel:
 | Branch | `<type>/<ticket>-<slug>` | `feat/12-export-csv` |
 | Commit | A [Conventional Commits](https://www.conventionalcommits.org) title and a sign-off | `feat: export notes to CSV` |
 | Pull request | Exactly one ticket, and a title of the same type | `Closes #12` |
-| Review | Independent reviewers, and proof for every finding | Round 1: ✅ passed |
+| Review | Proof for every finding | Round 1: ✅ passed |
 
-- **Easy to follow.** Know one Keel project and you know how the next one works.
-- **Checked, not only written down.** A required check on GitHub tests the ticket, the branch and the title of each pull request.
-- **Hard to bend.** The check reads its settings from the base branch, so a pull request cannot loosen its own rules.
+- **Agents come first.** Each step is a command an agent can run, with a result it can act on, such as `FAIL` and the reason.
+- **Agents check agents.** Independent agents review each change, and another must prove a finding before it counts.
+- **Rules, not reminders.** An agent can ignore a prompt. A required check on GitHub tests the ticket, branch and title of each pull request, and a pull request cannot loosen its own rules.
+- **You stay in charge.** Work starts from a ticket written by an owner you list.
 
 ## Commands
 
@@ -61,8 +62,6 @@ You need Claude Code, git 2.40 or later, Python 3.13 or later, and the [GitHub C
 
 ## How it works
 
-Each change goes through the same five steps:
-
 1. **Ticket.** `/keel:ticket` writes ticket #12, "Export notes to CSV".
 2. **Branch.** The work happens on `feat/12-export-csv`, committed with `/keel:commit`.
 3. **Check.** `/keel:pr-check` tests the ticket, branch, title, and size. CI runs the same checks.
@@ -71,7 +70,7 @@ Each change goes through the same five steps:
 
 ## Configuration
 
-The conventions are the same everywhere, and a project sets only what differs, in `.claude/keel.toml`. Only the version and the owners are required:
+A project sets only what differs, in `.claude/keel.toml`. Only the version and the owners are required:
 
 ```toml
 version = 1
