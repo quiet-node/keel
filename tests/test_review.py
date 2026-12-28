@@ -2030,8 +2030,7 @@ class Cleanup(ReviewCase):
                 with mock.patch.object(os, "chmod", side_effect=PermissionError(1, "Operation not permitted")):
                     for _ in range(2):
                         self.assertIn("cannot remove", self.assertStops(2, review.cleanup, self.out, self.repo.root))
-                self.assertNotIn(os.path.realpath(self.out / "head"), self.worktrees())
-                self.assertRetryFinishes()
+                self.assertRetryFinishes("removed" if place == "head/m" else "missing")
 
     def test_a_system_that_cannot_change_a_mode_without_following_links_fails_and_keeps_the_mark(self):
         for error in (NotImplementedError("follow_symlinks"), ValueError("cannot use dir_fd and follow_symlinks together")):
@@ -2042,31 +2041,100 @@ class Cleanup(ReviewCase):
                 self.shut(self.out / "scratch" / "m")
                 with mock.patch.object(os, "chmod", side_effect=error):
                     self.assertIn("cannot remove", self.assertStops(2, review.cleanup, self.out, self.repo.root))
-                self.assertRetryFinishes()
+                self.assertRetryFinishes("removed")
 
-    def test_a_cleanup_that_ends_right_after_git_drops_the_worktree_can_be_repeated(self):
+    def test_a_cleanup_that_is_stopped_at_the_worktree_can_be_repeated(self):
+        def stop_after(real, stops):
+            def call(*args, **options):
+                done = real(*args, **options)
+                if stops(args):
+                    raise KeyboardInterrupt
+                return done
+            return call
+
+        cases = (("a file is gone", os, "unlink", lambda args: args[0] == "acme.py", "removed"),
+                 ("its .git is gone", os, "unlink", lambda args: args[0] == ".git", "removed"),
+                 ("its folder is gone", os, "rmdir", lambda args: args[0] == "head", "removed"),
+                 ("git dropped it", review, "git", lambda args: args[1:3] == ("worktree", "remove"), "missing"))
+        for name, module, function, stops, worktree in cases:
+            with self.subTest(name=name):
+                self.out.mkdir(exist_ok=True)
+                self.start()
+                with mock.patch.object(module, function, stop_after(getattr(module, function), stops)), \
+                        self.assertRaises(KeyboardInterrupt):
+                    review.cleanup(self.out, self.repo.root)
+                self.assertRetryFinishes(worktree)
+
+    def test_a_failed_cleanup_can_be_repeated_after_git_pruned_its_worktrees(self):
         self.start()
         self.shut(self.out / "head" / "m")
-        real = review.git
-
-        def git(repo_dir, *args, **options):
-            done = real(repo_dir, *args, **options)
-            if args[:2] == ("worktree", "remove"):
-                raise KeyboardInterrupt
-            return done
-
-        with mock.patch.object(review, "git", git), self.assertRaises(KeyboardInterrupt):
-            review.cleanup(self.out, self.repo.root)
-        self.assertNotIn(os.path.realpath(self.out / "head"), self.worktrees())
-        self.assertRetryFinishes()
-
-    def test_a_full_disk_leaves_the_worktree_for_the_next_cleanup(self):
-        self.start()
-        self.shut(self.out / "head" / "m")
-        with mock.patch.object(tempfile, "mkstemp", side_effect=OSError(28, "No space left on device")):
-            self.assertIn("cannot write", self.assertStops(2, review.cleanup, self.out, self.repo.root))
-        self.assertKept()
+        with mock.patch.object(os, "chmod", side_effect=PermissionError(1, "Operation not permitted")):
+            self.assertIn("cannot remove", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+        self.repo.git("worktree", "prune", "--expire", "now")
         self.assertRetryFinishes("removed")
+
+    def test_a_head_checkout_without_its_git_file_is_removed(self):
+        self.start()
+        (self.out / "head" / ".git").unlink()
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+        self.assertCleaned()
+
+    def test_no_file_in_the_round_folder_makes_cleanup_accept_a_head_git_does_not_list(self):
+        self.start()
+        other = Repo(self.temp / "other-repo")
+        other.commit({"a.txt": "a"})
+        self.repo.git("worktree", "lock", str(self.out / "head"))
+        (self.out / "head.removal").write_text("", encoding="utf-8")
+        self.assertIn("kept", self.assertStops(2, review.cleanup, self.out, other.root))
+        self.assertKept()
+        self.assertTrue((self.out / "head" / "src" / "acme.py").is_file())
+
+    def test_a_head_renamed_by_letter_case_is_not_missed_on_a_disk_that_ignores_case(self):
+        self.start()
+        if not (self.out / "HEAD").exists():
+            self.skipTest("this disk tells letter case apart")
+        other = Repo(self.temp / "other-repo")
+        other.commit({"a.txt": "a"})
+        (self.out / "head").rename(self.out / "Head")
+        self.assertIn("kept", self.assertStops(2, review.cleanup, self.out, other.root))
+        self.assertKept()
+        self.shut(self.out / "head" / "m")
+        self.assertEqual(review.cleanup(self.out, self.repo.root), {"worktree": "removed", "folder": "removed"})
+        self.assertCleaned()
+
+    def test_a_head_checkout_of_another_repository_is_kept(self):
+        plan = self.start()
+        head = self.out / "head"
+        shutil.rmtree(head)
+        other = Repo(self.temp / "other-repo")
+        other.commit({"a.txt": "a"})
+        other.git("worktree", "add", "-q", "--detach", str(head))
+        self.assertIn("refusing", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+        self.assertTrue((head / "a.txt").is_file())
+        self.assertFalse(Path(plan["scratch"]).exists())
+
+    def test_a_head_checkout_whose_git_entry_names_no_worktree_is_kept(self):
+        for name, make in (("folder", lambda path: path.mkdir()), ("pipe", os.mkfifo),
+                           ("unknown", lambda path: path.write_text(f"gitdir: {self.outside}\n", encoding="utf-8")),
+                           ("link", lambda path: path.symlink_to(self.outside / "keep.txt"))):
+            with self.subTest(name=name):
+                self.out = self.temp / f"tmp.Round{name}"
+                self.out.mkdir()
+                self.start()
+                link = self.out / "head" / ".git"
+                link.unlink()
+                make(link)
+                self.assertIn("refusing", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+                self.assertTrue((self.out / "head" / "src" / "acme.py").is_file())
+
+    def test_a_repository_that_is_the_head_folder_itself_is_kept(self):
+        plan = self.plan()
+        own = Repo(self.out / "head")
+        commit = own.commit({"a.txt": "a"})
+        own.git("checkout", "-q", "--detach", commit)
+        (self.out / "plan.json").write_text(json.dumps({**plan, "head": commit}), encoding="utf-8")
+        self.assertIn("refusing", self.assertStops(2, review.cleanup, self.out, own.root))
+        self.assertTrue((own.root / "a.txt").is_file())
 
     def test_a_worktree_git_refused_to_remove_is_also_kept_from_another_repository(self):
         self.start()
@@ -2103,6 +2171,8 @@ class Cleanup(ReviewCase):
                 self.assertEqual(len(swapped), 1)
                 self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o500)
                 self.assertEqual((target / "file.txt").read_text(), "text")
+                self.assertEqual(sorted(path.name for path in self.outside.iterdir()), sorted({"keep.txt", "head", name}))
+                self.assertEqual([path.name for path in target.iterdir()], ["file.txt"])
 
     @unittest.skipUnless(hasattr(os, "chflags"), "only macOS and BSD have file flags")
     def test_a_cleanup_that_an_immutable_entry_stops_finishes_once_the_owner_clears_the_flag(self):
@@ -2116,7 +2186,7 @@ class Cleanup(ReviewCase):
                 self.assertIn("cannot remove", self.assertStops(2, review.cleanup, self.out, self.repo.root))
                 self.assertEqual(os.stat(entry).st_flags & stat.UF_IMMUTABLE, stat.UF_IMMUTABLE)
                 os.chflags(entry, 0)
-                self.assertRetryFinishes()
+                self.assertRetryFinishes("removed" if name.startswith("head") else "missing")
 
     def test_a_round_folder_that_gains_a_file_at_the_end_keeps_its_mark(self):
         self.start()
@@ -2198,6 +2268,8 @@ class Cleanup(ReviewCase):
                 for _ in range(2):
                     self.assertIn("locked", self.assertStops(2, review.cleanup, self.out, self.repo.root))
                 self.assertKept()
+                self.assertEqual(stat.S_IMODE(head.stat().st_mode), mode)
+                head.chmod(0o755)
                 self.assertTrue((head / "src" / "acme.py").is_file())
                 self.repo.git("worktree", "unlock", str(head))
                 self.repo.git("worktree", "remove", "--force", str(head))
