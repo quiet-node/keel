@@ -23,7 +23,7 @@ The review skill runs these commands, in order:
   place of each problem that has a line comment linked to it.
 - set-thread: resolve or reopen the thread of one problem of the round before.
 - cleanup: on every outcome, stop a check still running, remove the round's
-  head worktree with git and then the round folder that plan marked, scratch
+  head worktree and then the round folder that plan marked, scratch
   root included, and nothing else; one that fails can be run again.
 
 Everything that decides a round lives here, so the lead never computes a
@@ -186,9 +186,15 @@ def git(repo_dir, *args, check=True):
 
 
 def read_text(path, code):
-    """Return the UTF-8 text of path, at most MAX_INPUT_BYTES; raise ReviewError(code) otherwise."""
+    """Return the UTF-8 text of the regular file path, at most MAX_INPUT_BYTES; raise ReviewError(code) otherwise.
+
+    An agent can choose some of these paths, so a pipe or a device there never makes the read wait.
+    """
     try:
-        data = Path(path).read_bytes()
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise ReviewError(code, f"{path}: not a regular file")
+            data = file.read(MAX_INPUT_BYTES + 1)
     except OSError as error:
         raise ReviewError(code, f"{path}: cannot read: {error.strerror}") from error
     if len(data) > MAX_INPUT_BYTES:
@@ -927,8 +933,8 @@ def round_folder(out, action):
     if not os.path.lexists(folder):
         return folder
     try:
-        marked = json.loads((Path(folder) / "round.json").read_text(encoding="utf-8")) == {"round_dir": folder}
-    except (OSError, ValueError):
+        marked = read_json(Path(folder) / "round.json", 2) == {"round_dir": folder}
+    except ReviewError:
         marked = False
     if not marked:
         raise ReviewError(2, f"refusing to {action} {escaped(folder)}: plan did not mark it as a round folder")
@@ -1052,7 +1058,7 @@ def remove_checkout(repo_dir, path, held):
             raise ReviewError(2, f"refusing to remove {path}: its .git does not name this worktree")
     head = os.open("head", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=held)
     try:
-        remove_entries(head, ".git")
+        remove_entries(head, path, ".git")
     finally:
         os.close(head)
     os.rmdir("head", dir_fd=held)
@@ -1068,12 +1074,14 @@ def open_folder(name, dir_fd=None):
         os.chmod(name, stat.S_IMODE(mode) | stat.S_IRWXU, dir_fd=dir_fd, follow_symlinks=False)
 
 
-def remove_tree(name, dir_fd=None):
-    """Remove the folder name of dir_fd with shutil.rmtree, which never follows a symlink; raise ReviewError(2) when it cannot.
+def remove_tree(path, dir_fd=None):
+    """Remove the folder path with shutil.rmtree, which never follows a symlink; raise ReviewError(2) when it cannot.
 
+    With dir_fd, its parent folder held open, only the last name of path is looked up, in that folder.
     When a first try fails, this opens the folder and each folder in it to this user, from the top down, and tries once
     more. File flags, such as uchg of macOS, stay as they are, so an entry with one is not removed.
     """
+    name = path if dir_fd is None else os.path.basename(path)
     try:
         try:
             shutil.rmtree(name, dir_fd=dir_fd)
@@ -1084,14 +1092,14 @@ def remove_tree(name, dir_fd=None):
                     open_folder(folder, held)
             shutil.rmtree(name, dir_fd=dir_fd)
     except (OSError, NotImplementedError, ValueError) as error:  # chmod raises the last two where it cannot but follow a link
-        raise ReviewError(2, f"{name}: cannot remove: {error}") from error
+        raise ReviewError(2, f"{path}: cannot remove: {error}") from error
 
 
-def remove_entries(held, last):
+def remove_entries(held, path, last):
     """Remove each entry of the folder open as held, whatever its path names by then; the entry named last goes last."""
     for entry in sorted(os.scandir(held), key=lambda entry: entry.name == last):
         if entry.is_dir(follow_symlinks=False):
-            remove_tree(entry.name, held)
+            remove_tree(os.path.join(path, entry.name), held)
         else:
             os.unlink(entry.name, dir_fd=held)
 
@@ -1102,7 +1110,7 @@ def remove_round(folder, held):
     The mark goes last. When the empty folder then cannot go, the mark is written again.
     """
     try:
-        remove_entries(held, "round.json")
+        remove_entries(held, folder, "round.json")
         try:
             os.rmdir(folder)
         except OSError:
@@ -1146,7 +1154,7 @@ def cleanup(out, repo_dir):
         except ReviewError:
             with contextlib.suppress(FileNotFoundError):
                 if stat.S_ISDIR(os.lstat("scratch", dir_fd=held).st_mode):
-                    remove_tree("scratch", held)
+                    remove_tree(os.path.join(folder, "scratch"), held)
             raise
         remove_round(folder, held)
     finally:

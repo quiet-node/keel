@@ -7,6 +7,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -604,6 +605,14 @@ class PlanRefusals(ReviewCase):
         path.write_text(json.dumps({"body": "x" * 20}), encoding="utf-8")
         with mock.patch.object(review, "MAX_INPUT_BYTES", 10):
             self.assertIn("larger than 10 bytes", self.assertStops(2, review.read_json, path, 2))
+
+    def test_input_that_is_no_regular_file_stops(self):
+        pipe = self.out / "pipe.json"
+        os.mkfifo(pipe)
+        for path in (pipe, Path("/dev/null"), self.out):
+            with self.subTest(path=path), within_seconds(10):
+                self.assertIn("cannot read" if path == self.out else "not a regular file",
+                              self.assertStops(2, review.read_json, path, 2))
 
     def test_json_that_is_no_object_stops(self):
         path = self.out / "list.json"
@@ -1680,6 +1689,21 @@ class Rounds(ReviewCase):
         self.assertTrue(three["body"].startswith(f"<!-- keel-review round=3 head={self.head} "))
 
 
+@contextlib.contextmanager
+def within_seconds(limit):
+    """Fail the test, instead of hanging, when the body takes longer than limit seconds."""
+    def stop(*_):
+        raise AssertionError(f"still running after {limit} seconds")
+
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(limit)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+
+
 class Cleanup(ReviewCase):
     """The cleanup step removes the round's worktree and folder, scratch root included, on every outcome, and nothing else."""
 
@@ -2126,6 +2150,38 @@ class Cleanup(ReviewCase):
                 make(link)
                 self.assertIn("refusing", self.assertStops(2, review.cleanup, self.out, self.repo.root))
                 self.assertTrue((self.out / "head" / "src" / "acme.py").is_file())
+
+    def test_a_pipe_that_the_head_or_the_round_names_never_blocks_cleanup(self):
+        def named_by_git_file():
+            entry = Path(self.scratch_of("tests")) / "worktrees" / "e"
+            entry.mkdir(parents=True)
+            os.mkfifo(entry / "gitdir")
+            (self.out / "head" / ".git").write_text(f"gitdir: {entry}\n", encoding="utf-8")
+
+        def at_mark():
+            (self.out / "round.json").unlink()
+            os.mkfifo(self.out / "round.json")
+
+        for name, make in (("gitdir", named_by_git_file), ("mark", at_mark)):
+            with self.subTest(name=name):
+                self.out = self.temp / f"tmp.Round{name}"
+                self.out.mkdir()
+                self.start()
+                make()
+                with within_seconds(20):
+                    self.assertStops(2, review.cleanup, self.out, self.repo.root)
+                self.assertTrue((self.out / "head" / "src" / "acme.py").is_file())
+
+    def test_the_message_of_a_failed_cleanup_names_the_whole_path(self):
+        for place in ("scratch/a/m", "head/a/m", "other/m"):
+            with self.subTest(place=place):
+                self.out.mkdir(exist_ok=True)
+                self.start()
+                self.shut(self.out / place)
+                top = os.path.join(os.path.realpath(self.out), *place.split("/")[:2 if place.startswith("head") else 1])
+                with mock.patch.object(os, "chmod", side_effect=PermissionError(1, "Operation not permitted")):
+                    self.assertIn(f"{top}: cannot remove", self.assertStops(2, review.cleanup, self.out, self.repo.root))
+                self.assertRetryFinishes("removed" if place.startswith("head") else "missing")
 
     def test_a_repository_that_is_the_head_folder_itself_is_kept(self):
         plan = self.plan()
