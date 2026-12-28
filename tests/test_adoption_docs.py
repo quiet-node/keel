@@ -66,6 +66,33 @@ class FrontPageTest(unittest.TestCase):
         self.assertIn("[allow `pull_request_target`](docs/setup.md#set-up-by-hand)", install)
         self.assertIn("pull_request_target", section(DOCS["setup"], "### Set up by hand"))
 
+    def test_every_shipped_pointer_to_the_readme_has_a_test(self):
+        """Each pointer listed here is checked against the text it promises by a test of this class."""
+        pointers = {
+            "skills/pr-check/keel-pr-check.yml": "see the README",
+            "skills/setup/SKILL.md": "as the two install commands write it (README, Install)",
+            "skills/setup/setup.py": "the two install commands in the README write it",
+            "skills/upgrade/upgrade.py": 'by hand (README "Updating Keel")',
+        }
+        found = {}
+        for folder in ("hooks", "shared", "skills"):
+            for path in sorted((ROOT / folder).rglob("*")):
+                if path.suffix in {".json", ".md", ".py", ".toml", ".yml"}:
+                    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if "README" in line]
+                    if lines:
+                        found[path.relative_to(ROOT).as_posix()] = lines
+        self.assertEqual(sorted(found), sorted(pointers))
+        for name, pointer in pointers.items():
+            with self.subTest(file=name):
+                self.assertEqual(len(found[name]), 1)
+                self.assertIn(pointer, found[name][0])
+
+    def test_readme_answers_the_pointer_in_the_upgrade_message(self):
+        self.assertIn("[Updating Keel](docs/setup.md#updating-keel) covers the details and updating by hand", section(README, "## Updating Keel"))
+        updating = section(DOCS["setup"], "## Updating Keel")
+        self.assertIn("install the release by hand with the two commands below at its full commit hash, type `/reload-plugins`, and run `/keel:upgrade`", updating)
+        self.assertRegex(updating, r'claude plugin marketplace add "quiet-node/keel#<[^>]+>" --scope project\n *claude plugin update keel@keel --scope project')
+
     def test_readme_links_every_page(self):
         listed = re.findall(r"^- \[[^]]+\]\(docs/([a-z]+)\.md\)", section(README, "## Documentation"), re.M)
         self.assertEqual(sorted(listed), ["commands", "review", "rules", "settings", "setup"])
