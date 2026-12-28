@@ -46,6 +46,14 @@ class FrontPageTest(unittest.TestCase):
         self.assertIn('claude plugin marketplace add "quiet-node/keel#<keel-sha>" --scope project', install)
         self.assertIn("claude plugin install keel@keel --scope project", install)
 
+    def test_readme_answers_the_pointer_in_the_caller(self):
+        caller = (ROOT / "skills" / "pr-check" / "keel-pr-check.yml").read_text(encoding="utf-8")
+        self.assertIn("allow pull_request_target for this file only (Settings, Actions, Policies), or the run ends in startup_failure: see the README", caller)
+        install = section(README, "## Install")
+        self.assertIn("`startup_failure`", install)
+        self.assertIn("[allow `pull_request_target`](docs/setup.md#set-up-by-hand)", install)
+        self.assertIn("pull_request_target", section(DOCS["setup"], "### Set up by hand"))
+
     def test_readme_links_every_page(self):
         listed = re.findall(r"^- \[[^]]+\]\(docs/([a-z]+)\.md\)", section(README, "## Documentation"), re.M)
         self.assertEqual(sorted(listed), ["commands", "review", "rules", "settings", "setup"])

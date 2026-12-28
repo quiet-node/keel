@@ -57,7 +57,7 @@ You need Claude Code, git 2.40 or later, Python 3.13 or later, and the [GitHub C
 
 3. Start Claude Code in the project and run `/keel:setup`. It opens the pull request that adds Keel's settings, and asks before it merges anything. Run it again after each merge, and once more after the check has passed on one pull request. Setup is complete when every line says `PASS` or `DONE`.
 
-[Setup](docs/setup.md) explains each step, how to do it by hand, and how to adopt Keel with pull requests already open.
+[Setup](docs/setup.md) explains each step, how to do it by hand, and how to adopt Keel with pull requests already open. If the check of a public repository ends in `startup_failure`, [allow `pull_request_target`](docs/setup.md#set-up-by-hand) for Keel's workflow file.
 
 ## How it works
 
