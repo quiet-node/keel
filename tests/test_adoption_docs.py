@@ -2,10 +2,15 @@
 
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "skills" / "review"))
+
+import review  # noqa: E402
+
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 DOCS = {path.stem: path.read_text(encoding="utf-8") for path in sorted((ROOT / "docs").glob("*.md"))}
 MANUAL = "\n".join([README, *DOCS.values()])
@@ -33,13 +38,20 @@ def anchors(text):
 
 class FrontPageTest(unittest.TestCase):
     def test_readme_is_short(self):
-        self.assertLessEqual(len(README.split()), 800)
+        self.assertLessEqual(len(README.split()), 1100)
 
     def test_readme_has_the_standard_sections(self):
         self.assertEqual(
             re.findall(r"^## (.+)$", prose(README), re.M),
-            ["Why Keel", "Commands", "Install", "How it works", "Configuration", "Documentation", "Updating Keel", "Development", "License"],
+            ["Why Keel", "Review: every finding needs proof", "Commands", "Install", "How it works", "Configuration", "Documentation", "Updating Keel", "Development", "License"],
         )
+
+    def test_readme_names_each_reviewer_with_its_model(self):
+        rows = re.findall(r"^\| (Correctness|Security|Tests|Rules) \| (\w+) \|", section(README, "## Review: every finding needs proof"), re.M)
+        seats = {"Correctness": "correctness", "Security": "security", "Tests": "tests", "Rules": review.RULES_SEAT}
+        self.assertEqual({seats[name]: model.lower() for name, model in rows} | {"verifier": "opus"}, review.MODELS)
+        self.assertIn("It runs on Opus", section(README, "## Review: every finding needs proof"))
+        self.assertEqual(review.AUTO_ROUNDS, 5)
 
     def test_readme_gives_the_two_install_commands(self):
         install = section(README, "## Install")

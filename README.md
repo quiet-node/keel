@@ -25,6 +25,29 @@ Whichever agent does the work, every change takes the same shape:
 - **Rules, not reminders.** An agent can ignore a prompt. A required check on GitHub tests the ticket, branch and title of each pull request, and a pull request cannot loosen its own rules.
 - **You stay in charge.** Work starts from a ticket written by an owner you list.
 
+## Review: every finding needs proof
+
+AI reviewers are good at finding problems. They are also good at imagining them. So Keel splits the job: some agents look for problems, and a separate agent must prove them.
+
+**1. Reviewers look for problems.** Each one is a fresh agent with one job, and they all read the pull request at the same time.
+
+| Reviewer | Model | Looks for |
+|---|---|---|
+| Correctness | Sonnet | Wrong behavior, false text, broken project rules |
+| Security | Opus | Unchecked outside input, unsafe defaults |
+| Tests | Sonnet | Requirements that no test proves |
+| Rules | Sonnet | Weakened checks or permissions; joins only when a rules file changes |
+
+**2. The verifier tests every claim.** It runs on Opus, and tries to prove or refute what each reviewer said. It runs a command to see the problem happen, or quotes the exact line or rule. A claim without proof is dropped.
+
+*Example: a reviewer says "a tag with a comma splits in two". The verifier runs the export. Two tags come out, so the claim is proven. If one tag came out, the claim would be dropped.*
+
+**3. Proven problems go on the pull request.** Each one that must be fixed is posted with its fix and its proof, on the line of code when the diff shows it.
+
+**4. Fix and repeat.** Rounds 1 and 2 review the whole pull request, and later rounds only the new fixes. The loop ends at the first clean round. If round 5 still finds problems, Keel stops and asks you.
+
+[Review rules](docs/review.md) has the severity levels and every detail.
+
 ## Commands
 
 Keel has seven commands. [Commands](docs/commands.md) shows an example of each.
