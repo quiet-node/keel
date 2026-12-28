@@ -69,6 +69,7 @@ MODELS = {"correctness": "sonnet", "security": "opus", "tests": "sonnet", RULES_
 AUTO_ROUNDS = 5  # rounds that run on their own; a later round not clean stops for the owner
 MAX_DIFF_BYTES = 300_000
 MAX_FILES = 150
+MIN_GIT = (2, 40)  # --attr-source in shared/keel_config.py
 MAX_COMMENT_CHARS = 60_000  # GitHub refuses a review or comment body over 65,536 characters
 MAX_INPUT_BYTES = 2_000_000
 TEMP_ROOTS = ("/tmp", "/var/tmp", "/private/var/folders")  # an agent can write anywhere in these, not only in its round folder
@@ -90,6 +91,10 @@ CHECK_ENVIRONMENT = (  # the only variables of the caller that the check gets, s
 ROUND_FOLDER = re.compile(r"tmp\.[A-Za-z0-9]+")  # the name mktemp -d gives the round's folder
 CLAIM_TEXT = ("subject", "claim", "why", "fix", "text")  # the words of a claim or prior defect a round posts
 HASH = re.compile(r"[0-9a-f]{40}")
+CONFLICT_MARKER = re.compile(rb"^(?:<{7}|={7}|>{7})", re.MULTILINE)
+CONFLICT_NOTE = (b"Note from Keel: the merge of the base had a conflict. Removed lines can be git's conflict markers and the side "
+                 b"the author left out. A file whose conflict does not show that way comes again at the end, against the base "
+                 b"and against the last round's head.\n\n")
 MARKER = re.compile(  # base is the merge base of the base branch and head; markers written before it have none
     r"<!-- keel-review round=([1-9][0-9]*) head=([0-9a-f]{40})(?: base=([0-9a-f]{40}))? result=(clean|not_clean|stopped) -->"
 )
@@ -343,23 +348,14 @@ def merge_base_of(repo_dir, base, head):
     return bases[0].decode()
 
 
-def diff_paths(repo_dir, base, head):
-    """Return the paths base...head changes, read NUL-separated."""
-    raw = git(repo_dir, "-c", "core.quotePath=false", "diff", "-z", "--no-renames", "--name-only", f"{base}...{head}")
-    return [path for path in raw.stdout.decode("utf-8", "surrogateescape").split("\0") if path]
-
-
-def changed_paths(repo_dir, base, head):
-    """Return the paths base...head changes.
-
-    Raise ReviewError(2) for no change, or more than MAX_FILES paths.
-    """
-    paths = diff_paths(repo_dir, base, head)
-    if not paths:
+def refuse_file_count(repo_dir, base, head):
+    """Raise ReviewError(2) when base...head changes no file, or more than MAX_FILES."""
+    count = git(repo_dir, "diff", "-z", "--no-renames", "--ignore-submodules=none", "--name-only",
+                f"{base}...{head}").stdout.count(b"\0")
+    if not count:
         raise ReviewError(2, "the pull request changes nothing")
-    if len(paths) > MAX_FILES:
-        raise ReviewError(2, f"the pull request changes {len(paths)} files, over {MAX_FILES}: split it")
-    return paths
+    if count > MAX_FILES:
+        raise ReviewError(2, f"the pull request changes {count} files, over {MAX_FILES}: split it")
 
 
 def scope_of(repo_dir, number, since, head, legacy):
@@ -374,21 +370,77 @@ def scope_of(repo_dir, number, since, head, legacy):
     return "since" if ancestor else "whole"
 
 
-def write_diff(repo_dir, plan, paths, out):
+def require_git(repo_dir):
+    """Raise ReviewError(2) when git is older than MIN_GIT."""
+    version = git(repo_dir, "version").stdout.decode(errors="replace").strip()
+    found = re.match(r"git version (\d+)\.(\d+)", version)
+    if not found or (int(found[1]), int(found[2])) < MIN_GIT:
+        raise ReviewError(2, f"Keel review needs git {MIN_GIT[0]}.{MIN_GIT[1]} or later, and this is '{version}': update git")
+
+
+def merged_tree(repo_dir, since, merge_base):
+    """Return the tree git computes for a merge of merge_base into since, and the paths that conflict in it.
+
+    A text conflict leaves its markers in the tree. The merge runs in an empty repository that only borrows the
+    objects of repo_dir, with a new environment, so no .gitattributes, git configuration, or merge driver can
+    solve a conflict in silence. It fetches nothing, so a clone must hold every object. A file the base adds to a
+    folder the author moved stays where the base put it. Raise ReviewError(2) when git cannot merge.
+    """
+    objects = git(repo_dir, "rev-parse", "--path-format=absolute", "--git-path", "objects").stdout.rstrip(b"\n")
+    with tempfile.TemporaryDirectory() as home:
+        env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}
+        merge = ["-c", "merge.directoryRenames=false", "merge-tree", "--write-tree", "-z", "--no-messages", since, merge_base]
+        for args, extra in ((["init", "-q", "--bare", "--template=", "--object-format=sha1", "."], {}),
+                            (merge, {"GIT_DIR": home, "GIT_OBJECT_DIRECTORY": objects})):
+            done = subprocess.run(["git", *args], cwd=home, env={**env, **extra}, capture_output=True, check=False)
+            if done.returncode and (args is not merge or done.returncode != 1):  # 1 from merge-tree is a conflict
+                raise ReviewError(2, "git cannot merge the base into the last round's head, which needs a full clone, not a "
+                                     f"shallow or partial one: {done.stderr.decode(errors='replace').strip()}")
+    tree, *entries = done.stdout.decode("utf-8", "surrogateescape").split("\0")
+    return tree, sorted({entry.split("\t", 1)[1] for entry in entries if entry})
+
+
+def since_diff(repo_dir, plan, diff):
+    """Return what the author changed from the last round's head to the head, as diff(*args) prints it.
+
+    The head is compared with the computed merge of the last round's head and the merge base, so text the base
+    brought in is left out, and a merge commit that drops or changes it is not. A conflicted file that takes no
+    markers (binary, or removed on one side) holds one side only in that merge, so its diffs against the base
+    and against the last round's head follow, which show what the author kept of each. A conflicted file whose
+    markers the head still holds follows against the base.
+    """
+    since, head, merge_base = plan["since"], plan["head"], plan["merge_base"]
+    tree, conflicts = merged_tree(repo_dir, since, merge_base)
+    if not conflicts:
+        return diff(tree, head)
+
+    def blob(revision, path):
+        return git(repo_dir, "cat-file", "blob", f"{revision}:{path}", check=False).stdout
+
+    # without renames: a conflicted file moved as it is would show as a bare rename
+    data = diff("--no-renames", tree, head)
+    for path in conflicts:
+        marked = f"<<<<<<< {since}".encode() in blob(tree, path)
+        if not marked:
+            data += diff(merge_base, head, "--", path) + diff(since, head, "--", path)
+        elif CONFLICT_MARKER.search(blob(head, path)):
+            data += diff(merge_base, head, "--", path)
+    return CONFLICT_NOTE + data if data else data
+
+
+def write_diff(repo_dir, plan, out):
     """Write the diff of the round's scope to out/diff.patch; never truncate.
 
-    Scope "since" diffs since..head only on the paths of base...head and
-    base...since, so default-branch commits merged in are left out and a fix
-    that removes a file, or reverts it to base, stays in. Raise ReviewError(2) when
-    the diff is over MAX_DIFF_BYTES, or when it is empty in a plain round and not
+    Scope "whole" is base...head. Scope "since" is since_diff: what the author changed since the last round,
+    without what a merge of the base brought in. No attributes file or git configuration leaves a change out.
+    Raise ReviewError(2) when the diff is over MAX_DIFF_BYTES, or when it is empty in a plain round and not
     empty in a recheck, which no reviewer reads. Space O(diff size).
     """
-    if plan["scope"] == "whole":
-        args = [f"{plan['base']}...{plan['head']}"]
-    else:
-        listed = sorted({*paths, *diff_paths(repo_dir, plan["base"], plan["since"])})
-        args = [plan["since"], plan["head"], "--", *listed]
-    data = git(repo_dir, "diff", "--no-color", "--no-ext-diff", "--text", *args).stdout
+    def diff(*args):
+        return git(repo_dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--text",
+                   *args).stdout
+
+    data = diff(f"{plan['base']}...{plan['head']}") if plan["scope"] == "whole" else since_diff(repo_dir, plan, diff)
     if plan["recheck"] and data:
         raise ReviewError(2, f"--recheck runs no reviewers, and the commits since round {plan['round'] - 1} change "
                              f"this round's scope: run /keel:review {plan['n']} without --recheck")
@@ -507,12 +559,14 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
     """Plan one round, write its files to out, and return the plan.
 
     A recheck round runs only the verifier, over the problems still open, at a
-    head whose diff since the last round's head is empty on the pull request's
-    paths: the head has not moved, or only the base was merged in. Return
+    head whose diff since the last round is empty: the head has not moved, or
+    only the base was merged in, with no conflict. Return
     {"done": "clean", "head": ...} when head is already clean. Raise
     ReviewError(2) for anything Keel does not review.
     """
     refuse(config, pr, login, base)
+    require_git(repo_dir)
+    repo_dir = os.fsdecode(git(repo_dir, "rev-parse", "--show-toplevel").stdout.removesuffix(b"\n"))  # paths are read from the top
     head, owners = pr["headRefOid"], config["project"]["owners"]
     ticket = ticket_of(pr["body"])
     markers = counted_markers(pr, reviews_of(review_pages), owners)
@@ -526,7 +580,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
     if since == head and not recheck:
         raise ReviewError(2, f"no new commits since round {number - 1}: nothing to review; to give its open problems "
                              f"a verdict at this head, run /keel:review {pr['number']} --recheck")
-    paths = changed_paths(repo_dir, base, head)
+    refuse_file_count(repo_dir, base, head)
     legacy = bool(series) and series[-1]["review"] is None
     prior = open_defects(series, threads, owners)
     if recheck:
@@ -546,7 +600,7 @@ def plan_round(config, pr, review_pages, thread_pages, login, base, repo, out, r
         "prior_defects": prior, "markers": len(markers), "check": check_of(config),
         "next_number": last_number(markers) + 1, "anchors": diff_lines(repo_dir, merge_base, head),
     }
-    write_diff(repo_dir, plan, paths, out)
+    write_diff(repo_dir, plan, out)
     plan["scratch"] = os.path.join(os.path.realpath(out), "scratch")
     Path(plan["scratch"]).mkdir(exist_ok=True)
     values = prompt_values(plan, out)

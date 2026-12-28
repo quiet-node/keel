@@ -317,6 +317,310 @@ class PlanRounds(ReviewCase):
         self.assertEqual(self.plan(pull_request(self.head, comments))["round"], 12)
 
 
+class SinceDiff(ReviewCase):
+    """The diff of round 3, after the base was merged in: what the author did since round 2, and no text of the base."""
+
+    LINES = [f"middle {k}" for k in range(20)]
+
+    def text(self, first="first", last="last", extra=()):
+        """Return a text whose first and last lines are far apart, then the extra lines."""
+        return "\n".join([first, *self.LINES, last, *extra]) + "\n"
+
+    def sides(self, before, ours, theirs):
+        """Commit before on main, ours on feature as the head of round 2, and theirs on main.
+
+        Each is a dict of path to text, bytes, or None for a removed file.
+        """
+        self.repo.git("checkout", "-q", "main")
+        self.write(before)
+        self.repo.git("checkout", "-q", "feature")
+        self.repo.git("merge", "-q", "--no-edit", "main")
+        self.since = self.head = self.write(ours)
+        self.repo.git("checkout", "-q", "main")
+        self.base = self.write(theirs)
+        self.repo.git("checkout", "-q", "feature")
+
+    def write(self, files):
+        """Write or remove files, commit, and return the new head."""
+        for name, content in files.items():
+            path = self.repo.root / name
+            if content is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        return self.repo.commit({})
+
+    def merge(self, files=None):
+        """Merge main into feature with files as the author's version of those paths, conflict or not."""
+        subprocess.run(["git", "merge", "-q", "--no-commit", "main"], cwd=self.repo.root, capture_output=True, check=False)
+        for name, content in (files or {}).items():
+            path = self.repo.root / name
+            path.unlink(missing_ok=True)
+            if content is not None:
+                path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        self.head = self.repo.commit({})
+
+    def round_3(self, recheck=False):
+        """Plan round 3 at head and return its diff."""
+        before = [review_of(1, self.since, id_=1), review_of(2, self.since, id_=2, rest=found_table(found_row(1, "R1-C1")))]
+        review.plan_round(CONFIG, pull_request(self.head), [before], thread_pages(), "acme", self.base, REPO, self.out,
+                          self.repo.root, recheck=recheck)
+        return (self.out / "diff.patch").read_text("utf-8", "replace")
+
+    def assertNothingToReview(self):
+        """Assert that a plain round points to --recheck, and that a recheck runs."""
+        self.assertIn("--recheck", self.assertStops(2, self.round_3))
+        self.assertEqual(self.round_3(recheck=True), "")
+
+    def assertReviewed(self, *lines):
+        """Assert that the diff of the round holds each of lines, and that a recheck refuses this head."""
+        diff = self.round_3()
+        for line in lines:
+            self.assertIn(line, diff.split("\n"))
+        self.assertIn("without --recheck", self.assertStops(2, self.round_3, recheck=True))
+        return diff
+
+    def both_changed(self, extra=()):
+        """Change the first line of doc.txt on feature, and append extra to it on main."""
+        self.sides({"doc.txt": self.text()}, {"doc.txt": self.text("ours")}, {"doc.txt": self.text(extra=extra)})
+
+    def test_text_of_the_base_is_left_out(self):
+        self.both_changed([f"base {k} " + "x" * 85 for k in range(4000)])
+        self.merge()
+        text = (self.repo.root / "doc.txt").read_text()
+        self.head = self.write({"doc.txt": text.replace("ours", "ours again", 1)})
+        diff = self.assertReviewed("-ours", "+ours again")
+        self.assertNotIn("base ", diff)
+
+    def test_merge_alone_is_empty(self):
+        self.both_changed(["base"])
+        self.merge()
+        self.assertNothingToReview()
+
+    def test_merge_alone_is_empty_with_a_rename_and_a_binary_file_on_the_base(self):
+        self.sides({"doc.txt": self.text(), "x.bin": b"a\0"}, {"doc.txt": self.text("ours")},
+                   {"doc.txt": None, "moved.txt": self.text(last="base"), "x.bin": b"b\0"})
+        self.merge()
+        self.assertNothingToReview()
+
+    def test_later_commits_of_the_base_are_left_out(self):
+        self.both_changed(["base"])
+        self.merge()
+        self.repo.git("checkout", "-q", "main")
+        self.base = self.write({"doc.txt": self.text(extra=["base", "later"]), "later.txt": "later\n"})
+        self.repo.git("checkout", "-q", "feature")
+        self.assertNothingToReview()
+        self.head = self.write({"new.txt": "mine\n"})
+        self.assertNotIn("later", self.assertReviewed("+mine"))
+
+    def test_merge_that_drops_or_changes_text_of_the_base_shows(self):
+        for name, extra, line in (("drops", [], "-base"), ("changes", ["evil"], "+evil"), ("adds", ["base", "evil"], "+evil")):
+            with self.subTest(name):
+                self.setUp()
+                self.both_changed(["base"])
+                self.merge({"doc.txt": self.text("ours", extra=extra)})
+                self.assertReviewed(line)
+
+    def test_merge_that_changes_a_file_only_the_base_has_shows(self):
+        for name, content, line in (("drops", None, "-base"), ("changes", "evil\n", "+evil")):
+            with self.subTest(name):
+                self.setUp()
+                self.sides({"old.txt": "old\n"}, {"mine.txt": "mine\n"}, {"base.txt": "base\n"})
+                self.merge({"base.txt": content})
+                self.assertReviewed(line)
+
+    def test_removed_or_reverted_file_shows(self):
+        for name, content in (("removed", None), ("reverted", self.text(extra=["base"]))):
+            with self.subTest(name):
+                self.setUp()
+                self.both_changed(["base"])
+                self.merge()
+                self.head = self.write({"doc.txt": content})
+                self.assertReviewed("-ours")
+
+    def test_solved_conflict_shows(self):
+        for name, solved, line in (("ours", "ours", "-theirs"), ("theirs", "theirs", "-ours"), ("new", "both", "+both")):
+            with self.subTest(name):
+                self.setUp()
+                self.sides({"doc.txt": self.text()}, {"doc.txt": self.text("ours")},
+                           {"doc.txt": self.text("theirs", extra=["base"])})
+                self.merge({"doc.txt": self.text(solved)  + "base\n"})
+                diff = self.assertReviewed(line, "-=======")
+                self.assertNotIn("+base", diff)
+
+    def test_conflict_marker_left_in_a_file_shows(self):
+        for name, change in (("all", {}), ("some", {"last": "changed"}), ("moved", {"name": "moved.txt"})):
+            with self.subTest(name):
+                self.setUp()
+                self.sides({"doc.txt": self.text()}, {"doc.txt": self.text("ours")}, {"doc.txt": self.text("theirs")})
+                tree = subprocess.run(["git", "merge-tree", "--write-tree", self.since, self.base], cwd=self.repo.root,
+                                      capture_output=True, text=True, check=False).stdout.split("\n")[0]
+                text = self.repo.git("show", f"{tree}:doc.txt") + "\n"
+                self.assertIn("=======\n", text)
+                self.merge({"doc.txt": None, change.get("name", "doc.txt"): text.replace("last", change.get("last", "last"))})
+                self.assertReviewed("+=======")
+
+    def test_kept_side_of_a_conflict_with_no_markers_shows(self):
+        mine, base = self.text("ours"), self.text("theirs")
+        for name, before, ours, theirs, solved, line in (
+            ("base removed, kept", self.text(), mine, None, mine, "+ours"),
+            ("base removed, removed", self.text(), mine, None, None, "-ours"),
+            ("removed, kept", self.text(), None, base, None, "-theirs"),
+            ("removed, back", self.text(), None, base, base, "+theirs"),
+            ("binary, ours", b"\0\nold\n", b"\0\nours\n", b"\0\ntheirs\n", b"\0\nours\n", "-theirs"),
+            ("binary, theirs", b"\0\nold\n", b"\0\nours\n", b"\0\ntheirs\n", b"\0\ntheirs\n", "-ours"),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                self.sides({"x": before}, {"x": ours}, {"x": theirs})
+                self.merge({"x": solved})
+                self.assertReviewed(line)
+
+    def test_both_sides_of_a_changed_file_with_no_markers_show(self):
+        """The author's third version must not hide which side the conflict dropped."""
+        base = self.text("theirs")
+        for name, before, ours, theirs, solved, lines in (
+            ("binary, ours", b"\0\nold\n", b"\0\nours\n", b"\0\ntheirs\n", b"\0\nours\nmore\n", ("-theirs", "+more")),
+            ("binary, theirs", b"\0\nold\n", b"\0\nours\n", b"\0\ntheirs\n", b"\0\ntheirs\nmore\n", ("-ours", "+more")),
+            ("base removed", self.text(), self.text("ours"), None, self.text("ours", "more"), ("+ours", "+more")),
+            ("removed", self.text(), None, base, self.text("theirs", "more"), ("+theirs", "+more")),
+            ("heading", self.text(), self.text("ours", "======="), None, self.text("more", "======="), ("+=======", "+more")),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                self.sides({"x": before}, {"x": ours}, {"x": theirs})
+                self.merge({"x": solved})
+                self.assertReviewed(*lines)
+
+    def test_kept_side_of_a_link_or_submodule_conflict_shows(self):
+        links = [f"120000,{self.repo.git('hash-object', str(self.link(text)))}" for text in "abc"]
+        commits = [f"160000,{digit * 40}" for digit in "123"]
+        for name, (before, ours, theirs), line in (("link", links, "-c"), ("submodule", commits, f"-Subproject commit {'3' * 40}")):
+            with self.subTest(name):
+                self.setUp()
+                for text in "abc":
+                    self.repo.git("hash-object", "-w", str(self.link(text)))
+
+                def entry(value):
+                    self.repo.git("update-index", "--add", "--cacheinfo", f"{value},x")
+                    self.repo.git("commit", "-q", "-m", "entry")
+                    self.repo.git("reset", "-q", "--hard")
+                    return self.repo.git("rev-parse", "HEAD")
+
+                self.repo.git("checkout", "-q", "main")
+                fork = entry(before)
+                self.repo.git("checkout", "-q", "feature")
+                self.repo.git("merge", "-q", "--no-edit", "main")
+                self.since = entry(ours)
+                self.repo.git("checkout", "-q", "main")
+                self.base = entry(theirs)
+                self.assertNotEqual(fork, self.base)
+                tree = self.repo.git("rev-parse", f"{self.since}^{{tree}}")
+                self.head = self.repo.git("commit-tree", tree, "-p", self.since, "-p", self.base, "-m", "merge")
+                self.assertReviewed(line)
+
+    def link(self, text):
+        """Return a file outside the repository that holds text, the target of a symbolic link."""
+        path = self.out / f"link-{text}"
+        path.write_text(text)
+        return path
+
+    def test_a_folder_below_the_top_reads_the_same_diff(self):
+        self.sides({"x": b"\0\nold\n"}, {"x": b"\0\nours\n"}, {"x": b"\0\ntheirs\n"})
+        self.merge({"x": b"\0\nours\n"})
+        self.repo.git("config", "diff.relative", "true")
+        with mock.patch.object(self.repo, "root", self.repo.root / "src"):
+            self.assertReviewed("-theirs")
+
+    def test_file_of_the_base_in_a_folder_the_author_moved_is_left_out(self):
+        self.sides({f"d/{k}": self.text(f"file {k}") for k in "ab"},
+                   {**{f"d/{k}": None for k in "ab"}, **{f"g/{k}": self.text(f"file {k}") for k in "ab"}},
+                   {"d/new": self.text("base")})
+        self.merge({"d/new": None, "g/new": self.text("base")})
+        self.assertNotIn("+base", self.assertReviewed("rename to g/new"))
+
+    def test_pull_request_of_one_submodule_is_not_empty(self):
+        self.base = self.repo.commit({".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n'})
+        self.repo.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},sub")
+        self.repo.git("commit", "-q", "-m", "sub")
+        self.head = self.repo.git("rev-parse", "HEAD")
+        self.plan()
+        self.assertIn(f"+Subproject commit {self.base}", (self.out / "diff.patch").read_text())
+
+    def test_kept_binary_file_moved_after_a_conflict_shows(self):
+        self.sides({"x": b"\0\nold\n"}, {"x": b"\0\nours\n"}, {"x": b"\0\ntheirs\n"})
+        self.merge({"x": None, "y": b"\0\nours\n"})
+        self.assertReviewed("+ours")
+
+    def test_both_sides_of_a_rename_conflict_show(self):
+        self.sides({"x": self.text()}, {"x": None, "ours": self.text()}, {"x": None, "theirs": self.text()})
+        self.merge({"ours": self.text(), "theirs": self.text()})
+        self.assertReviewed("+++ b/ours", "+++ b/theirs")
+
+    def test_attributes_and_configuration_do_not_change_the_merge(self):
+        """A merge driver that takes one side, or both, would hide how the author solved the conflict."""
+        attributes = self.repo.root / ".git" / "info" / "attributes"
+        attributes.parent.mkdir(exist_ok=True)
+        for name, driver, place in (("union in the tree", "union", ".gitattributes"), ("driver in the tree", "mine", ".gitattributes"),
+                                    ("driver in info", "mine", ".git/info/attributes"), ("default", "mine", None)):
+            with self.subTest(name):
+                self.setUp()
+                self.sides({"doc.txt": self.text()}, {"doc.txt": self.text("ours")}, {"doc.txt": self.text("theirs")})
+                self.merge({"doc.txt": "ours\ntheirs\n" + self.text().split("\n", 1)[1] if driver == "union" else self.text("ours")})
+                self.repo.git("config", "merge.mine.driver", "true")
+                if place:
+                    path = self.repo.root / place
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(f"* merge={driver}\n")
+                else:
+                    self.repo.git("config", "merge.default", driver)
+                self.assertReviewed("-=======")
+
+    def test_change_of_a_submodule_shows_whatever_gitmodules_says(self):
+        gitlink = lambda commit: self.repo.git("update-index", "--add", "--cacheinfo", f"160000,{commit},sub")  # noqa: E731
+        (self.repo.root / "sub").mkdir()
+        self.repo.commit({".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n'})
+        for commit in (self.base, self.head):
+            gitlink(commit)
+            self.repo.git("commit", "-q", "-m", "sub")
+            self.since, self.head = self.head, self.repo.git("rev-parse", "HEAD")
+        self.assertReviewed(f"+Subproject commit {self.repo.git('rev-parse', 'HEAD:sub')}")
+
+    def test_text_conversion_does_not_hide_a_change(self):
+        self.since = self.repo.commit({"doc.txt": "ours\n"})
+        self.repo.git("config", "diff.same.textconv", "echo same; true")
+        self.head = self.repo.commit({"doc.txt": "changed\n", ".gitattributes": "*.txt diff=same\n"})
+        self.assertReviewed("+changed")
+
+    def test_failed_merge_stops(self):
+        with mock.patch.dict(os.environ, {"PATH": f"{self.fake_git('merge-tree) echo broken >&2; exit 128')}:{os.environ['PATH']}"}):
+            self.both_changed(["base"])
+            self.merge()
+            message = self.assertStops(2, self.round_3, recheck=True)
+        self.assertIn("broken", message)
+        self.assertIn("full clone", message)
+
+    def test_old_git_stops_with_the_version_it_needs(self):
+        for version, old in (("2.39.5 (Apple Git-154)", True), ("1.9", True), ("2.40.0", False), ("3.0.0-rc1", False)):
+            with self.subTest(version), mock.patch.dict(os.environ, {
+                    "PATH": f"{self.fake_git(f'version) echo git version {chr(39)}{version}{chr(39)}; exit 0')}:{os.environ['PATH']}"}):
+                if old:
+                    message = self.assertStops(2, self.plan)
+                    self.assertIn("git 2.40 or later", message)
+                    self.assertIn(version, message)
+                else:
+                    self.plan()
+
+    def fake_git(self, case):
+        """Return a folder whose git runs one shell case itself and hands every other command to the real git."""
+        folder = Path(tempfile.mkdtemp())
+        script = folder / "git"
+        script.write_text(f'#!/bin/sh\nfor word; do case "$word" in {case};; esac; done\nexec {shutil.which("git")} "$@"\n')
+        script.chmod(0o755)
+        return folder
+
+
 class PlanReviews(ReviewCase):
     """Round markers and prior problems read from the owner's submitted reviews and their threads."""
 
