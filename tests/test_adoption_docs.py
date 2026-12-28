@@ -1,4 +1,4 @@
-"""Structural tests for the adoption steps of README.md."""
+"""Structural tests for README.md and the pages under docs/."""
 
 import json
 import re
@@ -7,43 +7,86 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+DOCS = {path.stem: path.read_text(encoding="utf-8") for path in sorted((ROOT / "docs").glob("*.md"))}
+MANUAL = "\n".join([README, *DOCS.values()])
 
 
-def section(text, heading, deepest=None):
-    """Return the text under a Markdown heading, up to the next heading of the same or a higher level.
-
-    With deepest set, the text also stops at any heading of that level or higher, so a parent
-    heading's own text can be read without its subsections.
-    """
+def section(text, heading):
+    """Return the text under a Markdown heading, up to the next heading of the same or a higher level."""
     level = len(heading.split(" ", 1)[0])
-    stop = max(level, deepest or level)
-    found = re.search(rf"^{re.escape(heading)}\n(.*?)(?=^#{{1,{stop}}} |\Z)", text, re.S | re.M)
+    found = re.search(rf"^{re.escape(heading)}\n(.*?)(?=^#{{1,{level}}} |\Z)", text, re.S | re.M)
     if found is None:
         raise AssertionError(f"no heading {heading!r}")
     return found.group(1)
 
 
+def prose(text):
+    """Return Markdown text without its fenced code blocks."""
+    return re.sub(r"^ *(`{3,})[^\n]*\n.*?^ *\1$", "", text, flags=re.S | re.M)
+
+
+def anchors(text):
+    """Return the anchors GitHub gives the headings of Markdown text."""
+    titles = re.findall(r"^#{1,6} (.+)$", prose(text), re.M)
+    return {re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-") for title in titles}
+
+
+class FrontPageTest(unittest.TestCase):
+    def test_readme_is_short(self):
+        self.assertLessEqual(len(README.split()), 800)
+
+    def test_readme_has_the_standard_sections(self):
+        self.assertEqual(
+            re.findall(r"^## (.+)$", prose(README), re.M),
+            ["Why Keel", "Commands", "Install", "How it works", "Configuration", "Documentation", "Updating Keel", "Development", "License"],
+        )
+
+    def test_readme_gives_the_two_install_commands(self):
+        install = section(README, "## Install")
+        self.assertIn('claude plugin marketplace add "quiet-node/keel#<keel-sha>" --scope project', install)
+        self.assertIn("claude plugin install keel@keel --scope project", install)
+
+    def test_readme_links_every_page(self):
+        listed = re.findall(r"^- \[[^]]+\]\(docs/([a-z]+)\.md\)", section(README, "## Documentation"), re.M)
+        self.assertEqual(sorted(listed), ["commands", "review", "rules", "settings", "setup"])
+        self.assertEqual(sorted(listed), sorted(DOCS))
+
+    def test_every_relative_link_resolves(self):
+        for page in (ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))):
+            links = re.findall(r"\]\(((?!https?://|<)[^)\s]+)\)", prose(page.read_text(encoding="utf-8")))
+            for link in links:
+                with self.subTest(page=page.name, link=link):
+                    name, _, anchor = link.partition("#")
+                    target = page.parent / name if name else page
+                    self.assertTrue(target.is_file())
+                    if anchor:
+                        self.assertIn(anchor, anchors(target.read_text(encoding="utf-8")))
+
+
 class AdoptionDocsTest(unittest.TestCase):
     def test_readme_names_only_existing_skills(self):
-        named = set(re.findall(r"`/keel:([a-z-]+)`", README))
+        table = section(README, "## Commands")
+        named = set(re.findall(r"^\| `/keel:([a-z-]+)` \|", table, re.M))
         self.assertTrue(named)
         self.assertIn("setup", named)
         commands = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
         self.assertEqual(named, commands)
-        self.assertIn("Keel has seven commands", README)
-        self.assertIn("## The seven commands", README)
-        self.assertIn("run `/keel:setup`", section(README, "## Install", deepest=3))
+        self.assertEqual(set(re.findall(r"`/keel:([a-z-]+)`", MANUAL)), commands)
+        self.assertEqual(set(re.findall(r"^## `/keel:([a-z-]+)`$", DOCS["commands"], re.M)), commands)
+        self.assertIn("Keel has seven commands", table)
+        self.assertIn("run `/keel:setup`", section(README, "## Install"))
+        self.assertIn("Run `/keel:setup`", section(DOCS["setup"], "## Install"))
         for name in named:
             with self.subTest(skill=name):
                 self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file())
 
     def test_readme_install_points_at_callers(self):
-        adoption = section(README, "### Adopting Keel in a project")
+        adoption = section(DOCS["setup"], "## Adopting Keel in a project")
         self.assertIn("skills/pr-check", adoption)
-        self.assertIn("skills/pr-check", section(README, "## Install", deepest=3))
+        self.assertIn("skills/pr-check", section(DOCS["setup"], "## Install"))
 
     def test_readme_adoption_is_two_pull_requests(self):
-        adoption = section(README, "### Adopting Keel in a project")
+        adoption = section(DOCS["setup"], "## Adopting Keel in a project")
         first, second = adoption.index("Pull request 1"), adoption.index("Pull request 2")
         self.assertLess(first, second)
         for needle in (".claude/settings.json", ".claude/keel.toml", "`branches.grandfathered`", "rules files", "reviewed by hand"):
@@ -53,14 +96,14 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertIn("reads `keel.toml` from the base", adoption)
 
     def test_readme_says_setup_drafts_the_first_pull_request(self):
-        adoption = section(README, "### Adopting Keel in a project")
+        adoption = section(DOCS["setup"], "## Adopting Keel in a project")
         first = adoption[adoption.index("Pull request 1"):adoption.index("Pull request 2")]
         for needle in ("`/keel:setup` drafts", "`project.owners`", "`paths.rules`", "`pull_requests.size`", "chore/keel-adopt", "on your word", "every other key"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, first)
 
     def test_readme_says_open_pull_requests_are_retitled(self):
-        adoption = section(README, "### Adopting Keel in a project")
+        adoption = section(DOCS["setup"], "## Adopting Keel in a project")
         self.assertIn("`branches.grandfathered` exempts the branch name only", adoption)
         self.assertIn("retitle", adoption)
         self.assertIn("one of Keel's fixed types", adoption)
@@ -68,7 +111,7 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertIn("`feat: add import`", adoption)
 
     def test_readme_says_open_pull_requests_are_updated_first(self):
-        adoption = section(README, "### Adopting Keel in a project")
+        adoption = section(DOCS["setup"], "## Adopting Keel in a project")
         for needle in (
             "update its branch with the default branch",
             "the base commit GitHub records for it predates `keel.toml`",
@@ -78,7 +121,7 @@ class AdoptionDocsTest(unittest.TestCase):
                 self.assertIn(needle, adoption)
 
     def test_readme_starts_open_pull_requests_at_round_1(self):
-        adoption = section(README, "### Adopting Keel in a project")
+        adoption = section(DOCS["setup"], "## Adopting Keel in a project")
         for needle in (
             "gets a Keel round 1 that reviews the whole change",
             "do not count toward Keel's round number",
@@ -88,7 +131,7 @@ class AdoptionDocsTest(unittest.TestCase):
                 self.assertIn(needle, adoption)
 
     def test_readme_names_the_pull_request_target_policy_step(self):
-        adoption = section(README, "## Install", deepest=3)
+        adoption = section(DOCS["setup"], "## Install")
         for needle in (
             "In a public repository, allow `pull_request_target` for `.github/workflows/keel-pr-check.yml` only",
             "Settings, Actions, Policies",
@@ -104,7 +147,7 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertIn("allow pull_request_target for this file only", caller)
 
     def test_readme_updating_keel_is_the_upgrade_flow(self):
-        updating = section(README, "## Updating Keel")
+        updating = section(DOCS["setup"], "## Updating Keel")
         for needle in (
             "`/keel:upgrade`",
             "one chore ticket and one pull request",
@@ -132,7 +175,7 @@ class AdoptionDocsTest(unittest.TestCase):
                 self.assertNotIn(gone, updating)
 
     def test_readme_updating_keel_describes_the_session_start_notice(self):
-        updating = section(README, "## Updating Keel")
+        updating = section(DOCS["setup"], "## Updating Keel")
         for needle in (
             "`This project uses Keel <pin>. Run /keel:upgrade.`",
             "`Keel <tag> is out. Run /keel:upgrade.`",
@@ -154,12 +197,12 @@ class AdoptionDocsTest(unittest.TestCase):
             "when its proof cannot run, a reply that gives the reason in place of a proof and leaves the check to the owner",
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, README)
+                self.assertIn(needle, DOCS["review"])
 
     def test_readme_has_no_unsettled_markers(self):
-        self.assertNotIn("CHECK", README)
-        self.assertNotRegex(README, r"(?<!`)TODO(?!`)")
-        self.assertNotRegex(README, "[\u2013\u2014]")
+        self.assertNotIn("CHECK", MANUAL)
+        self.assertNotRegex(MANUAL, r"(?<!`)TODO(?!`)")
+        self.assertNotRegex(MANUAL, "[\u2013\u2014]")
 
     def test_no_tracked_file_names_another_project(self):
         import subprocess
@@ -170,7 +213,7 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertEqual(found.returncode, 1, found.stderr)
 
     def test_readme_review_rules_state_the_fixed_policy(self):
-        review = section(README, "## Review rules")
+        review = DOCS["review"]
         for needle in (
             "Correctness",
             "Security",
@@ -205,12 +248,12 @@ class AdoptionDocsTest(unittest.TestCase):
                 self.assertIn(needle, review)
 
     def test_readme_settings_fixes_the_automatic_rounds(self):
-        self.assertIn("the five review rounds that run with no word from the owner", section(README, "## Settings"))
+        self.assertIn("the five review rounds that run with no word from the owner", DOCS["settings"])
 
     def test_readme_review_rules_state_the_shared_check(self):
-        review = section(README, "## Review rules")
+        review = DOCS["review"]
         for needle in (
-            "**Check.**",
+            "\n## Check\n",
             "once per round, at the head commit",
             "read from the default branch, never from the pull request",
             "with no shell",
@@ -221,7 +264,7 @@ class AdoptionDocsTest(unittest.TestCase):
                 self.assertIn(needle, review)
 
     def test_readme_settings_names_every_schema_key(self):
-        settings = section(README, "## Settings")
+        settings = DOCS["settings"]
         schema = json.loads((ROOT / "shared" / "keel.schema.json").read_text(encoding="utf-8"))
 
         def keys(node, prefix=""):
