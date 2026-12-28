@@ -4,13 +4,25 @@
 [![Release](https://img.shields.io/github/v/release/quiet-node/keel)](https://github.com/quiet-node/keel/releases)
 [![License](https://img.shields.io/github/license/quiet-node/keel)](LICENSE)
 
-Keel is a [Claude Code](https://code.claude.com/docs) plugin that gives a repository one way to write tickets, check pull requests, review changes, and write commits. Agents and people follow the same rules.
+**One consistent way of working, for any GitHub repository.**
+
+Every project tends to grow its own habits: tickets in any shape, branches with any name, reviews that depend on who is looking. Keel replaces them with one set of conventions and checks that each change follows them. It is a [Claude Code](https://code.claude.com/docs) plugin, and the rules are the same for people and for AI agents.
 
 ## Why Keel
 
-- **Every change has a reason.** Each pull request names exactly one ticket, and a script checks it.
-- **Reviews need proof.** Independent reviewers read the change, and a finding counts only when a verifier proves it by running a command or quoting the text it is about.
-- **A change cannot loosen its own check.** CI reads its settings from the base branch, never from the pull request it judges.
+Every change takes the same shape, in every repository that uses Keel:
+
+| Part | The convention | Example |
+|---|---|---|
+| Ticket | One goal, written in fixed sections | #12 "Export notes to CSV" |
+| Branch | `<type>/<ticket>-<slug>` | `feat/12-export-csv` |
+| Commit | A [Conventional Commits](https://www.conventionalcommits.org) title and a sign-off | `feat: export notes to CSV` |
+| Pull request | Exactly one ticket, and a title of the same type | `Closes #12` |
+| Review | Independent reviewers, and proof for every finding | Round 1: ✅ passed |
+
+- **Easy to follow.** Know one Keel project and you know how the next one works.
+- **Checked, not only written down.** A required check on GitHub tests the ticket, the branch and the title of each pull request.
+- **Hard to bend.** The check reads its settings from the base branch, so a pull request cannot loosen its own rules.
 
 ## Commands
 
@@ -49,6 +61,8 @@ You need Claude Code, git 2.40 or later, Python 3.13 or later, and the [GitHub C
 
 ## How it works
 
+Each change goes through the same five steps:
+
 1. **Ticket.** `/keel:ticket` writes ticket #12, "Export notes to CSV".
 2. **Branch.** The work happens on `feat/12-export-csv`, committed with `/keel:commit`.
 3. **Check.** `/keel:pr-check` tests the ticket, branch, title, and size. CI runs the same checks.
@@ -57,7 +71,7 @@ You need Claude Code, git 2.40 or later, Python 3.13 or later, and the [GitHub C
 
 ## Configuration
 
-A project keeps its settings in `.claude/keel.toml`. Only the version and the owners are required:
+The conventions are the same everywhere, and a project sets only what differs, in `.claude/keel.toml`. Only the version and the owners are required:
 
 ```toml
 version = 1
