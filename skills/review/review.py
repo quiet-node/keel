@@ -23,8 +23,8 @@ The review skill runs these commands, in order:
   place of each problem that has a line comment linked to it.
 - set-thread: resolve or reopen the thread of one problem of the round before.
 - cleanup: on every outcome, stop a check still running, remove the round's
-  head worktree with git and then the round folder that plan marked, scratch
-  root included, and nothing else.
+  head worktree and then the round folder that plan marked, scratch
+  root included, and nothing else; one that fails can be run again.
 
 Everything that decides a round lives here, so the lead never computes a
 result and never reads the diff or the pull request body.
@@ -191,9 +191,15 @@ def git(repo_dir, *args, check=True):
 
 
 def read_text(path, code):
-    """Return the UTF-8 text of path, at most MAX_INPUT_BYTES; raise ReviewError(code) otherwise."""
+    """Return the UTF-8 text of the regular file path, at most MAX_INPUT_BYTES; raise ReviewError(code) otherwise.
+
+    An agent can choose some of these paths, so a pipe or a device there never makes the read wait.
+    """
     try:
-        data = Path(path).read_bytes()
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise ReviewError(code, f"{path}: not a regular file")
+            data = file.read(MAX_INPUT_BYTES + 1)
     except OSError as error:
         raise ReviewError(code, f"{path}: cannot read: {error.strerror}") from error
     if len(data) > MAX_INPUT_BYTES:
@@ -624,7 +630,7 @@ def put_file(folder, name, text):
         with os.fdopen(handle, "w", encoding="utf-8") as file:
             file.write(text)
         if target.is_dir() and not target.is_symlink():
-            shutil.rmtree(target)
+            remove_tree(target)
         os.replace(part, target)
     except OSError as error:
         raise ReviewError(2, f"cannot write the round's {name}: {error.strerror}") from error
@@ -981,16 +987,16 @@ def round_folder(out, action):
     if not os.path.lexists(folder):
         return folder
     try:
-        marked = json.loads((Path(folder) / "round.json").read_text(encoding="utf-8")) == {"round_dir": folder}
-    except (OSError, ValueError):
+        marked = read_json(Path(folder) / "round.json", 2) == {"round_dir": folder}
+    except ReviewError:
         marked = False
     if not marked:
         raise ReviewError(2, f"refusing to {action} {escaped(folder)}: plan did not mark it as a round folder")
     return folder
 
 
-def git_folder(head):
-    """Return the git folder of the repository that head is a worktree of; raise ReviewError(2) when it is none.
+def git_folder(head, action):
+    """Return the git folder of the repository that head is a worktree of; raise ReviewError(2) naming action when it is none.
 
     An agent can change head/.git to name any folder, and tests may read the
     folder returned here, so that folder must name head as its worktree in
@@ -1000,7 +1006,7 @@ def git_folder(head):
     entry = os.path.realpath(os.path.join(head, read_text(link, 2).removeprefix("gitdir: ").strip()))
     if (os.path.basename(os.path.dirname(entry)) != "worktrees"
             or os.path.realpath(os.path.join(entry, read_text(os.path.join(entry, "gitdir"), 2).strip())) != link):
-        raise ReviewError(2, f"refusing to run tests in {escaped(head)}: no repository lists this head as its worktree")
+        raise ReviewError(2, f"refusing to {action} {escaped(head)}: no repository lists this head as its worktree")
     return os.path.dirname(os.path.dirname(entry))
 
 
@@ -1026,7 +1032,7 @@ def run_tests(out, scratch, names):
         raise ReviewError(2, f"refusing to run tests in {escaped(folder)}: it has no head checkout")
     if Path(folder, "scratch") not in Path(scratch).parents or not os.path.isdir(scratch):
         raise ReviewError(2, f"refusing to run tests with {escaped(scratch)}: not a scratch folder of this round")
-    folders = {"HOME": os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), "GIT_DIR": git_folder(head),
+    folders = {"HOME": os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), "GIT_DIR": git_folder(head, "run tests in"),
                "TEMP": os.path.dirname(folder), "SCRATCH": scratch}
     parameters = [word for key, value in folders.items() for word in ("-D", f"{key}={value}")]
     # git's own folder goes first: /usr/bin/git is a launcher that cannot write its cache in the sandbox, so each call is slow
@@ -1043,30 +1049,130 @@ def run_tests(out, scratch, names):
     return done.returncode
 
 
-def remove_worktree(repo_dir, path, head):
-    """Remove the git worktree at path with git; return "removed", or "missing" when git lists none there.
-
-    A worktree there that is not detached at head, or any worktree there when
-    head is None, is not the round's own: it raises ReviewError(2) and nothing
-    is removed. Other worktrees are left as they are, with no prune.
-    """
+def worktree_block(repo_dir, path):
+    """Return the lines git lists for the worktree at path, or None when it lists none there."""
     listed = git(repo_dir, "worktree", "list", "--porcelain").stdout.decode(errors="replace")
     for block in listed.split("\n\n"):
         lines = block.strip("\n").split("\n")
         if lines[0].startswith("worktree ") and os.path.realpath(lines[0][len("worktree "):]) == path:
-            if head is None or f"HEAD {head}" not in lines or "detached" not in lines:
-                raise ReviewError(2, f"refusing to remove {path}: it is not detached at the planned head")
-            git(repo_dir, "worktree", "remove", "--force", path)
-            return "removed"
-    return "missing"
+            return lines
+    return None
 
 
-def remove_tree(path):
-    """Remove the folder path with shutil.rmtree, which never follows a symlink; raise ReviewError(2) when it cannot."""
+def has_entry(held, name):
+    """Tell whether the folder open as held has an entry that the disk finds by name, a broken link included."""
     try:
-        shutil.rmtree(path)
+        os.lstat(name, dir_fd=held)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def remove_worktree(repo_dir, folder, held, head):
+    """Remove the worktree at head in the round folder, open as held; return "removed", or "missing" when git lists none.
+
+    A worktree there that is not the round's own raises ReviewError(2) and
+    nothing is removed: one not detached at head, any when head is None, a
+    locked one, and a checkout whose .git names another worktree. Other
+    worktrees are left as they are, with no prune. The files go before git
+    drops the worktree, and .git goes last of them, so git lists the rest of a
+    removal that failed or was stopped, and a later cleanup finishes it.
+    """
+    path = os.path.join(folder, "head")
+    lines = worktree_block(repo_dir, path)
+    if lines is None:
+        return "missing"
+    if head is None or f"HEAD {head}" not in lines or "detached" not in lines:
+        raise ReviewError(2, f"refusing to remove {path}: it is not detached at the planned head")
+    if any(line.split(" ")[0] == "locked" for line in lines):
+        raise ReviewError(2, f"refusing to remove {path}: it is locked")
+    try:
+        if has_entry(held, "head"):
+            remove_checkout(repo_dir, path, held)
     except OSError as error:
         raise ReviewError(2, f"{path}: cannot remove: {error}") from error
+    done = git(repo_dir, "worktree", "remove", "--force", path, check=False)
+    if done.returncode and worktree_block(repo_dir, path) is not None:
+        raise ReviewError(2, f"git worktree remove: {done.stderr.decode(errors='replace').strip()}")
+    return "removed"
+
+
+def remove_checkout(repo_dir, path, held):
+    """Remove the head checkout at path, in the folder open as held; raise ReviewError(2) when its .git is not the round's.
+
+    A checkout without .git is what a stopped removal leaves. One whose permissions keep this user out is opened first.
+    """
+    if not os.access("head", os.R_OK | os.W_OK | os.X_OK, dir_fd=held):
+        with contextlib.suppress(OSError, NotImplementedError, ValueError):  # the removal then fails, and says why
+            open_folder("head", held)
+    link = os.path.join(path, ".git")
+    if os.path.lexists(link):
+        own = git(repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.decode().rstrip("\n")
+        if not os.path.isfile(link) or git_folder(path, "remove") != os.path.realpath(own):
+            raise ReviewError(2, f"refusing to remove {path}: its .git does not name this worktree")
+    head = os.open("head", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=held)
+    try:
+        remove_entries(head, path, ".git")
+    finally:
+        os.close(head)
+    os.rmdir("head", dir_fd=held)
+
+
+def open_folder(name, dir_fd=None):
+    """Give this user every permission on the folder name of dir_fd; leave a link, or anything but a folder, as it is.
+
+    The change never follows a link, so a folder swapped for one after the look costs its target nothing.
+    """
+    mode = os.lstat(name, dir_fd=dir_fd).st_mode
+    if stat.S_ISDIR(mode):
+        os.chmod(name, stat.S_IMODE(mode) | stat.S_IRWXU, dir_fd=dir_fd, follow_symlinks=False)
+
+
+def remove_tree(path, dir_fd=None):
+    """Remove the folder path with shutil.rmtree, which never follows a symlink; raise ReviewError(2) when it cannot.
+
+    With dir_fd, its parent folder held open, only the last name of path is looked up, in that folder.
+    When a first try fails, this opens the folder and each folder in it to this user, from the top down, and tries once
+    more. File flags, such as uchg of macOS, stay as they are, so an entry with one is not removed.
+    """
+    name = path if dir_fd is None else os.path.basename(path)
+    try:
+        try:
+            shutil.rmtree(name, dir_fd=dir_fd)
+        except OSError:
+            open_folder(name, dir_fd)
+            for _, folders, _, held in os.fwalk(name, follow_symlinks=False, dir_fd=dir_fd):
+                for folder in folders:  # fwalk enters them only after this loop
+                    open_folder(folder, held)
+            shutil.rmtree(name, dir_fd=dir_fd)
+    except (OSError, NotImplementedError, ValueError) as error:  # chmod raises the last two where it cannot but follow a link
+        raise ReviewError(2, f"{path}: cannot remove: {error}") from error
+
+
+def remove_entries(held, path, last):
+    """Remove each entry of the folder open as held, whatever its path names by then; the entry named last goes last."""
+    for entry in sorted(os.scandir(held), key=lambda entry: entry.name == last):
+        if entry.is_dir(follow_symlinks=False):
+            remove_tree(os.path.join(path, entry.name), held)
+        else:
+            os.unlink(entry.name, dir_fd=held)
+
+
+def remove_round(folder, held):
+    """Remove the round folder, open as held; raise ReviewError(2) when it cannot, with the round's mark still there.
+
+    The mark goes last. When the empty folder then cannot go, the mark is written again.
+    """
+    try:
+        remove_entries(held, folder, "round.json")
+        try:
+            os.rmdir(folder)
+        except OSError:
+            with open("round.json", "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600, dir_fd=held)) as mark:
+                json.dump({"round_dir": folder}, mark)
+            raise
+    except OSError as error:
+        raise ReviewError(2, f"{folder}: cannot remove: {error}") from error
 
 
 def cleanup(out, repo_dir):
@@ -1075,7 +1181,8 @@ def cleanup(out, repo_dir):
     A folder that round_folder refuses raises ReviewError(2) and nothing is
     removed. A head that is a symlink is refused, and a worktree there must be
     detached at the head plan.json records. When the worktree cannot go, only
-    the scratch root inside the folder is removed.
+    the scratch root inside the folder is removed. A cleanup that fails can be
+    repeated.
     """
     folder = temp_round(out, "clean up")
     if not os.path.lexists(folder):
@@ -1084,20 +1191,28 @@ def cleanup(out, repo_dir):
     round_folder(out, "clean up")
     if not shutil.rmtree.avoids_symlink_attacks:
         raise ReviewError(2, "refusing to clean up: shutil.rmtree may follow a symlink on this platform")
-    head, scratch = os.path.join(folder, "head"), os.path.join(folder, "scratch")
+    head = os.path.join(folder, "head")
     if os.path.islink(head):
         raise ReviewError(2, f"refusing to clean up {escaped(folder)}: {head} is a symlink")
     plan_file = Path(folder) / "plan.json"
     planned = read_json(plan_file, 2).get("head") if plan_file.is_file() else None
     try:
-        worktree = remove_worktree(repo_dir, head, planned)
-        if os.path.lexists(head):
-            raise ReviewError(2, f"kept {folder}: {head} is not a worktree that git lists here")
-    except ReviewError:
-        if os.path.isdir(scratch) and not os.path.islink(scratch):
-            remove_tree(scratch)
-        raise
-    remove_tree(folder)
+        held = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise ReviewError(2, f"{folder}: cannot open: {error.strerror}") from error
+    try:
+        try:
+            worktree = remove_worktree(repo_dir, folder, held, planned)
+            if worktree == "missing" and has_entry(held, "head"):
+                raise ReviewError(2, f"kept {folder}: {head} is not a worktree that git lists here")
+        except ReviewError:
+            with contextlib.suppress(FileNotFoundError):
+                if stat.S_ISDIR(os.lstat("scratch", dir_fd=held).st_mode):
+                    remove_tree(os.path.join(folder, "scratch"), held)
+            raise
+        remove_round(folder, held)
+    finally:
+        os.close(held)
     return {"worktree": worktree, "folder": "removed"}
 
 
