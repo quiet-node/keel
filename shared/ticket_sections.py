@@ -111,6 +111,8 @@ _PARAGRAPH_BREAK = re.compile(r"(\n[ \t]*\n)")
 # GitHub ends a line at \n, \r or \r\n only; str.splitlines also splits on \x0b, \x85, \u2028 and more.
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
 _SUMMARY_END = re.compile(r"</summary>", re.IGNORECASE)
+# A run of backticks, or the tag that ends a folded block.
+_TICKS_OR_DETAILS_END = re.compile(r"(`+)|</details>", re.IGNORECASE)
 _TRAILING_PAREN = re.compile(r"(?<=[^\s(])\s*\(.*\)$")
 
 
@@ -245,6 +247,29 @@ def shown(body):
     return _shown_text([(line, kind) for line, kind, _ in _lines(body)])
 
 
+def _details_ends(line):
+    """Return the (start, end) of each </details> of line that is outside inline code. O(n).
+
+    A run of backticks opens a code span only when a later run has the same length.
+    """
+    tokens = list(_TICKS_OR_DETAILS_END.finditer(line))
+    closer = [None] * len(tokens)
+    later = {}
+    for index in range(len(tokens) - 1, -1, -1):
+        if ticks := tokens[index][1]:
+            closer[index] = later.get(len(ticks))
+            later[len(ticks)] = index
+    ends = []
+    index = 0
+    while index < len(tokens):
+        if not tokens[index][1]:
+            ends.append(tokens[index].span())
+        elif closer[index] is not None:
+            index = closer[index]
+        index += 1
+    return ends
+
+
 def split_details(body):
     """Return (visible, details): the Markdown outside and inside the <details> blocks of body. O(n)."""
     visible, details = [], []
@@ -260,20 +285,23 @@ def split_details(body):
             parts = _SUMMARY_END.split(line, maxsplit=1)
             if len(parts) == 2:
                 summary, line, tagged = [], parts[1], True
-            elif line.rstrip().casefold().endswith("</details>"):
+            elif _details_ends(line):
                 details += summary
                 summary = []
             else:
                 summary.append(line)
                 continue
-        closes = kind == "prose" and depth and line.rstrip().casefold().endswith("</details>")
-        if closes:
-            line = line.rstrip()[: -len("</details>")]
-            tagged = True
+        start = 0
+        for end, after in _details_ends(line) if kind == "prose" and depth else ():
+            if not depth:
+                break
+            if line[start:end].strip():
+                details.append(line[start:end])
+            depth -= 1
+            start, tagged = after, True
+        line = line[start:]
         if line.strip() or not tagged:
             (details if depth else visible).append(line)
-        if closes:
-            depth -= 1
     return "\n".join(visible), "\n".join(details + summary)
 
 

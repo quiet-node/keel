@@ -52,6 +52,26 @@ class SplitDetailsTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.split(body), want)
 
+    def test_a_closing_tag_followed_by_text_closes_the_block(self):
+        for body, want in (
+            ("<details>\nb\n</details> tail\nc", (" tail\nc", "b")),
+            ("<details>\nb\n</details><!-- x -->\nc", ("<!-- x -->\nc", "b")),
+            ("<details>\nb </details> <br>\nc", (" <br>\nc", "b ")),
+            ("<details>\nb\n</DETAILS>.\nc", (".\nc", "b")),
+            ("<details>\n<details>\nb\n</details></details> t\nc", (" t\nc", "b")),
+            ("<details>\n<summary>s\nb\n</details> tail", (" tail", "<summary>s\nb")),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(ticket_sections.split_details(body), want)
+
+    def test_a_closing_tag_in_inline_code_closes_nothing(self):
+        for line in ("Use `</details>` to close.", "``a ` </details>`` b", "`x` then `</details>`"):
+            with self.subTest(line=line):
+                self.assertEqual(ticket_sections.split_details(f"<details>\n{line}\n</details>\nc"), ("c", line))
+
+    def test_an_unmatched_backtick_hides_no_closing_tag(self):
+        self.assertEqual(ticket_sections.split_details("<details>\na ` b </details> c"), (" c", "a ` b "))
+
     def test_tags_in_code_or_comments_open_nothing(self):
         for body in ("```\n<details>\n```\nb", "<!--\n<details>\n-->\nb", "    <details>\nb", "`<details>` b"):
             with self.subTest(body=body):
