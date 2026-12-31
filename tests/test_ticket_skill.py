@@ -1,10 +1,15 @@
 """Structural tests for skills/ticket/SKILL.md: the steps of /keel:ticket, in order."""
 
 import re
+import sys
 import unittest
 from pathlib import Path
 
 from .frontmatter import split
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
+
+from check_commit_title import TYPES  # noqa: E402
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "ticket" / "SKILL.md"
 
@@ -32,9 +37,11 @@ class SkillTest(unittest.TestCase):
 
     def test_allowed_tools_are_pinned_to_the_steps(self):
         fields, _ = split(SKILL)
+        names = [f"type: {kind}" for kind in TYPES] + [f"size: {size}" for size in "SML"]
+        labels = ", ".join(f'Bash(gh label create "{name}")' for name in names)
         self.assertEqual(
             fields["allowed-tools"],
-            "Bash(python3 *check_layout.py* *), Bash(gh label create *), Bash(gh issue create *), Read, Write, Agent",
+            f"Bash(python3 *check_layout.py* *), {labels}, Bash(gh issue create *), Read, Write, Agent",
         )
 
     def test_at_most_three_passes(self):

@@ -1,7 +1,7 @@
 ---
 name: ticket
 description: Draft a short ticket in Keel's layout, check it with the script and a fresh Sonnet checker, and file it with its type and size labels only when the owner asks.
-allowed-tools: Bash(python3 *check_layout.py* *), Bash(gh label create *), Bash(gh issue create *), Read, Write, Agent
+allowed-tools: Bash(python3 *check_layout.py* *), Bash(gh label create "type: feat"), Bash(gh label create "type: fix"), Bash(gh label create "type: docs"), Bash(gh label create "type: refactor"), Bash(gh label create "type: test"), Bash(gh label create "type: perf"), Bash(gh label create "type: chore"), Bash(gh label create "size: S"), Bash(gh label create "size: M"), Bash(gh label create "size: L"), Bash(gh issue create *), Read, Write, Agent
 ---
 
 Write one ticket. Work in these steps, in order.

@@ -7,7 +7,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
-import check_commit_title  # noqa: E402
 import ticket_sections  # noqa: E402
 
 class TableTest(unittest.TestCase):
@@ -80,6 +79,23 @@ class SplitDetailsTest(unittest.TestCase):
     def test_a_ticket_reference_inside_details_counts(self):
         body = "<details>\n<summary>s</summary>\n\nCloses #4\n\n</details>"
         self.assertEqual(ticket_sections.ticket_refs(body), [(None, 4)])
+
+
+class RequiredAnswersTest(unittest.TestCase):
+    def test_a_heading_of_the_same_or_a_higher_level_ends_the_skip(self):
+        for heading in ("# Next", "#", "  # Next #", "## Next", "##", "### Next", "###\tNext", "Next\n===", "Next\n---", "Two\nlines\n  = "):
+            with self.subTest(heading=heading):
+                got = ticket_sections.without_required_answers(f"### Required answers\n\nskipped\n\n{heading}\n\nkept")
+                self.assertEqual(got, f"{heading}\n\nkept")
+
+    def test_a_lower_heading_or_a_line_that_only_looks_like_one_does_not_end_it(self):
+        for line in ("#### Sub", "#hashtag", "\n---", "\n===", "```\n# code\n```", "<!--\n# comment\n-->", "    # code"):
+            with self.subTest(line=line):
+                self.assertEqual(ticket_sections.without_required_answers(f"a\n### Required answers\n\n{line}\n\nskipped"), "a")
+
+    def test_a_setext_heading_below_the_answers_level_does_not_end_it(self):
+        self.assertEqual(ticket_sections.without_required_answers("## Required answers\n\nNext\n---\n\nx\n"), "Next\n---\n\nx\n")
+        self.assertEqual(ticket_sections.without_required_answers("# Required answers\n\nx"), "# Required answers\n\nx")
 
 
 class ParseTypeTest(unittest.TestCase):
