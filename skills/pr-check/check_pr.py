@@ -3,6 +3,7 @@
 
     check_pr.py INPUTS --base REV --head REV [--ticket-file F] [--repo-dir DIR]
     check_pr.py --ticket-number (--event-path E | --body-file F)
+    check_pr.py --ticket-type --ticket-file F
 
 INPUTS is either --event-path E, a GitHub `pull_request` event file, or the three files
 --title-file, --body-file, and --branch-file. Pull request text is read from files only, so a
@@ -16,9 +17,13 @@ so a pull request cannot change the rules it is judged by.
 
 Each check prints one line, `PASS <id>` or `FAIL <id>: <reason>`, or `SKIP <id>` when it does not
 apply. All checks run after a failure. Checks: ticket-ref (exactly one ticket, an issue written by
-an owner), branch (`<type>/<n>-<slug>`, its type the ticket's Type), title, size, rules-alone.
+an owner), branch (`<type>/<n>-<slug>`, its type the ticket's type), title, size, rules-alone.
+
+The ticket's type is its one `type: <type>` label; a ticket with no `type:` label names it in a
+Type section of its body.
 
 --ticket-number prints the one ticket number the body names, so a caller can fetch the issue.
+--ticket-type prints the ticket's type, or exits 1 with one line on stderr when it has none.
 
 Exit 0 when no line is FAIL, 1 when any is, 2 when the config or an input is unusable, with one
 escaped line on stderr. Python 3 standard library only.
@@ -52,6 +57,10 @@ MAX_BODY = 65536
 MAX_BRANCH_BYTES = 255
 MAX_EVENT_BYTES = 25 << 20
 MAX_TICKET_BYTES = 1 << 20
+
+
+class TicketTypeError(ValueError):
+    """The ticket's `type:` labels do not name one known type."""
 
 
 class InputError(Exception):
@@ -98,11 +107,29 @@ def is_grandfathered(branch, config):
     return branch in config.get("branches", {}).get("grandfathered", [])
 
 
-def ticket_type(issue, number):
-    """Return the type the ticket's Type section names, or None when the ticket is not readable."""
-    if author_of(issue, number) is None:
-        return None
-    body = issue.get("body")
+def ticket_labels(issue):
+    """Return the label names of the ticket JSON; anything that is not a text name is left out."""
+    labels = issue.get("labels") if isinstance(issue, dict) else None
+    names = (label.get("name") for label in (labels if isinstance(labels, list) else []) if isinstance(label, dict))
+    return {name for name in names if isinstance(name, str)}
+
+
+def ticket_type(issue):
+    """Return the type of the ticket JSON: its one `type:` label, else its Type section, else "".
+
+    Label text is untrusted, so only the label `type: <type>` of a known type counts, in any letter
+    case. Raises TicketTypeError for another `type:` label or for more than one: the Type section
+    does not then stand in.
+    """
+    found = sorted(name for name in ticket_labels(issue) if name.casefold().startswith("type:"))
+    if len(found) > 1:
+        raise TicketTypeError(f"the ticket has more than one type label: {', '.join(repr(name) for name in found)}")
+    if found:
+        kind = found[0].casefold().removeprefix("type: ")
+        if kind not in check_commit_title.TYPES:
+            raise TicketTypeError(f"unknown type label '{found[0]}'; valid labels: type: <{'|'.join(check_commit_title.TYPES)}>")
+        return kind
+    body = issue.get("body") if isinstance(issue, dict) else None
     return ticket_sections.parse_type(ticket_sections.parse(body if isinstance(body, str) else "").get("type", ""))
 
 
@@ -115,7 +142,12 @@ def branch_problems(branch, ticket_number, issue, config):
         return [f"branch '{branch}' is not <type>/<n>-<slug>"]
     kind, number, slug = match.group("type", "number", "slug")
     problems = []
-    wanted = ticket_type(issue, ticket_number)
+    wanted = None
+    if author_of(issue, ticket_number) is not None:
+        try:
+            wanted = ticket_type(issue)
+        except TicketTypeError as error:
+            problems.append(str(error))
     if kind not in check_commit_title.TYPES:
         problems.append(f"branch type '{kind}' is not a commit type")
     elif wanted is not None and wanted.casefold() != kind:
@@ -179,12 +211,6 @@ def recount(added, records, blobs, size):
             if counts.get(record.path) is None or BARE_CR.search(blob):
                 counts[record.path] = line_count(blob)
     return counts
-
-
-def ticket_labels(issue):
-    """Return the label names of the ticket JSON."""
-    labels = issue.get("labels") if isinstance(issue, dict) else None
-    return {label.get("name") for label in labels or [] if isinstance(label, dict)}
 
 
 def size_problems(change, config, issue):
@@ -348,10 +374,26 @@ def parse_args(argv):
     parser.add_argument("--head", help="git revision of the pull request head")
     parser.add_argument("--repo-dir", default=".", help="the repository, default the current directory")
     parser.add_argument("--ticket-number", action="store_true", help="print the one ticket number and exit")
+    parser.add_argument("--ticket-type", action="store_true", help="print the type of --ticket-file and exit")
     args = parser.parse_args(argv)
-    if not args.ticket_number and not (args.base and args.head):
+    if args.ticket_type and not args.ticket_file:
+        parser.error("--ticket-type needs --ticket-file")
+    if not (args.ticket_number or args.ticket_type) and not (args.base and args.head):
         parser.error("--base and --head are required")
     return args
+
+
+def print_ticket_type(issue):
+    """Print the type of the ticket JSON and return 0, or explain on stderr why it has none and return 1."""
+    try:
+        kind = ticket_type(issue).casefold()
+        if kind not in check_commit_title.TYPES:
+            raise TicketTypeError(f"unknown type '{kind}'" if kind else "the ticket has no type: label and no Type section")
+    except TicketTypeError as error:
+        print(escape(str(error)), file=sys.stderr)
+        return 1
+    print(kind)
+    return 0
 
 
 def require(**fields):
@@ -365,6 +407,8 @@ def main(argv=None):
     """Run the checks; return the process exit code."""
     args = parse_args(argv)
     try:
+        if args.ticket_type:
+            return print_ticket_type(read_ticket(args.ticket_file))
         title, body, branch = pull_request_fields(args)
         if args.ticket_number:
             require(body=body)

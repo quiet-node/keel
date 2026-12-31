@@ -14,7 +14,7 @@ Whichever agent does the work, every change takes the same shape:
 
 | Part | The convention | Example |
 |---|---|---|
-| Ticket | One goal, written in fixed sections | #12 "Export notes to CSV" |
+| Ticket | One problem, in a short fixed layout | #12 "Export notes to CSV" |
 | Branch | `<type>/<ticket>-<slug>` | `feat/12-export-csv` |
 | Commit | A [Conventional Commits](https://www.conventionalcommits.org) title and a sign-off | `feat: export notes to CSV` |
 | Pull request | Exactly one ticket, and a title of the same type | `Closes #12` |
@@ -50,11 +50,12 @@ AI reviewers are good at finding problems. They are also good at imagining them.
 
 ## Commands
 
-Keel has seven commands. [Commands](docs/commands.md) shows an example of each.
+Keel has eight commands. [Commands](docs/commands.md) shows an example of each.
 
 | Command | What it does |
 |---|---|
 | `/keel:ticket` | Drafts a ticket, checks it, and files it when you ask |
+| `/keel:pr` | Drafts a short pull request description and checks it |
 | `/keel:commit` | Commits the staged change with a Conventional Commits title and a sign-off |
 | `/keel:pr-check` | Checks a pull request against the rules before you push |
 | `/keel:review` | Runs one round of review and posts it on the pull request |

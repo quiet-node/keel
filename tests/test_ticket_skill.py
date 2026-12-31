@@ -10,7 +10,7 @@ SKILL = Path(__file__).resolve().parents[1] / "skills" / "ticket" / "SKILL.md"
 
 STEPS_IN_ORDER = (
     "ticket_sections.py",
-    "check_ticket.py",
+    "check_layout.py",
     "--body-file",
     "model: sonnet",
     "skills/ticket/checker.md",
@@ -34,7 +34,7 @@ class SkillTest(unittest.TestCase):
         fields, _ = split(SKILL)
         self.assertEqual(
             fields["allowed-tools"],
-            "Bash(python3 *check_ticket.py* *), Bash(gh issue create *), Read, Write, Agent",
+            "Bash(python3 *check_layout.py* *), Bash(gh label create *), Bash(gh issue create *), Read, Write, Agent",
         )
 
     def test_at_most_three_passes(self):
@@ -71,15 +71,15 @@ class SkillTest(unittest.TestCase):
     def test_title_is_proposed_with_the_body(self):
         _, body = split(SKILL)
         step4 = re.search(r"^4\. .*?(?=^5\. )", body, re.S | re.M).group(0)
-        self.assertIn("a short title in plain words from the draft's Goal", step4)
+        self.assertIn("a short title in plain words from the draft's problem", step4)
         self.assertIn("no Conventional type prefix (`fix:`, `feat:`) and no scope", step4)
-        self.assertIn("Show the title and the body together", step4)
+        self.assertIn("Show the title, the two labels and the body together", step4)
         self.assertIn("Never ask the owner to write a title", step4)
 
     def test_filing_approval_covers_the_shown_title(self):
         _, body = split(SKILL)
         step5 = re.search(r"^5\. .*", body, re.S | re.M).group(0)
-        self.assertIn("That approval covers the title shown: ask no second question", step5)
+        self.assertIn("That approval covers the title and labels shown: ask no second question", step5)
         self.assertIn("asks for a different title, rewrite TITLE", step5)
         self.assertNotIn("in the owner's words", step5)
 

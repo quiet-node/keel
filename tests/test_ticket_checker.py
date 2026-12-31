@@ -1,16 +1,10 @@
 """Structural tests for skills/ticket/checker.md: the checker's rules."""
 
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "shared"))
-
-import ticket_sections  # noqa: E402
-
 CHECKER = ROOT / "skills" / "ticket" / "checker.md"
-FIXTURES = ROOT / "tests" / "fixtures" / "tickets"
 
 
 class CheckerTest(unittest.TestCase):
@@ -41,21 +35,9 @@ class CheckerTest(unittest.TestCase):
         self.assertRegex(self.body, r"(?i)first line")
 
     def test_prompt_keeps_no_second_copy_of_the_table(self):
-        extras = {name for names in ticket_sections.EXTRA.values() for name in names}
-        for name in extras:
+        for name in ("Decision needed", "Acceptance criteria", "Out of scope", "What changed"):
             with self.subTest(section=name):
                 self.assertNotIn(name, self.body)
-
-    def test_fixture_tickets_have_every_section(self):
-        for path in sorted(FIXTURES.glob("*.md")):
-            with self.subTest(fixture=path.name):
-                body = path.read_text(encoding="utf-8")
-                self.assertEqual(ticket_sections.missing_sections(body), [])
-
-    def test_one_complete_fixture_per_type(self):
-        for ticket_type in ticket_sections.TYPES:
-            with self.subTest(type=ticket_type):
-                self.assertTrue((FIXTURES / f"ok-{ticket_type}.md").is_file())
 
 
 if __name__ == "__main__":

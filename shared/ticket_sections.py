@@ -1,14 +1,13 @@
-"""The one table of required ticket sections, and the parser that checks a ticket body against it.
+"""The one table of the ticket and pull request layouts, and the parser that reads a body by it.
 
 Public API (Python 3 standard library only; no config is read):
 
-- COMMON, EXTRA: the table. Nothing else in Keel keeps a copy.
-- TYPES: the one list of types, owned by check_commit_title and re-exported here. EXTRA has one
-  key per type, in the same order.
-- required_sections(ticket_type) -> list[str]
-      Section names a ticket of this type must have: the 6 common ones in table order, then the
-      extras of the type. The type is matched ignoring case against TYPES; any other value
-      raises UnknownTypeError.
+- WORDING, LAYOUTS: the wording rules and the two layouts. Nothing else in Keel keeps a copy.
+      LAYOUTS maps "ticket" and "pr" to (section name, required, when it is written) rows in the
+      order the sections are written.
+- WORD_LIMIT, DETAILS_LIMIT: the words allowed in the visible part and in the folded Details.
+- REQUIRED_ANSWERS: the one heading in Details whose text is not counted.
+- SMALL_PR_LIMIT: the most words of a pull request body that has no sections at all.
 - parse(body, names=None) -> dict[str, str]
       Sections of a Markdown body. A heading at level 2 or 3 starts a section; matching ignores
       case, so keys are the casefolded heading text and values are the stripped text as GitHub
@@ -29,6 +28,16 @@ Public API (Python 3 standard library only; no config is read):
         * Level 1 and level 4+ headings are content.
         * With names (a set of casefolded names), a level 2 or 3 heading not in names is content
           of the open section, so a "### Slice 1" under "Acceptance criteria" does not end it.
+- shown(body) -> str
+      The whole body as GitHub shows it: HTML comments outside code are removed.
+- split_details(body) -> tuple[str, str]
+      (visible, details) Markdown: the lines outside and inside <details> blocks. The tag and
+      summary lines are in neither. A block opens on a line that starts with <details and ends
+      on a line that ends with </details>, both outside code and comments; an unclosed block
+      runs to the end of the body, as GitHub folds it.
+- without_required_answers(details) -> str
+      details without the REQUIRED_ANSWERS heading and the text under it, up to the next heading
+      of the same or a higher level.
 - parse_type(text) -> str
       The ticket type written in a Type section: the first non-blank line, lines ending as in
       parse, without a trailing parenthesis ("rules (CI)" gives "rules"). A line that is only a
@@ -36,45 +45,45 @@ Public API (Python 3 standard library only; no config is read):
       one. Empty string when there is no text.
 - is_blank(text) -> bool
       True for empty text, whitespace, and GitHub's "_No response_" placeholder.
-- missing_sections(body) -> list[str]
-      Required sections the body lacks or leaves blank, as table names in table order, judged on
-      the text parse returns. A body with no usable Type is checked against the 6 common sections
-      only, so "Type" is reported.
-      Raises UnknownTypeError when the Type is not in TYPES.
 - ticket_refs(body) -> list[tuple[str | None, int]]
       (repository or None, number) for each ticket reference in a pull request body, repeats
-      included. A reference is any phrase GitHub closes an issue with, or Keel's "Part of", before
-      #n, owner/name#n, or an issue URL. The one copy of this rule: pr-check and review read it.
+      included, Details too. A reference is any phrase GitHub closes an issue with, or Keel's
+      "Part of", before #n, owner/name#n, or an issue URL. The one copy of this rule: pr-check and
+      review read it.
 - ticket_numbers(body) -> list[int]
       The numbers of ticket_refs(body).
-
-The order of the list returned by required_sections is the template order of COMMON, then the
-extras of the type in EXTRA order.
 """
 
 import re
 from itertools import groupby
 
-from check_commit_title import TYPES
-
-COMMON = (
-    "Type",
-    "Goal",
-    "Why",
-    "Acceptance criteria",
-    "Out of scope",
-    "Size estimate",
+WORDING = (
+    "Write for a reader who has never seen the project: how it works, what goes wrong, what happens now.",
+    'Plain words, short sentences, neutral voice. No "I", "we" or "you".',
+    "Put first what a person needs. Leave an optional section out when it has nothing to say.",
+    "Details holds only what an agent cannot find in the code or the ticket.",
 )
 
-EXTRA = {
-    "feat": ("Who uses it", "Usage example"),
-    "fix": ("Steps to reproduce", "Expected", "Actual"),
-    "docs": ("Which document", "Reader outcome"),
-    "refactor": ("Behavior unchanged",),
-    "test": ("Pinned behavior",),
-    "perf": ("Benchmark", "Before and after"),
-    "chore": (),
+LAYOUTS = {
+    "ticket": (
+        ("Decision needed", False, "Only when work waits on the owner. It comes first."),
+        ("Background", False, "Only when a newcomer would be lost."),
+        ("Problem", True, "Always, with a concrete example or a small table when it helps. For a feature, what people cannot do today."),
+        ("Acceptance criteria", True, "Always, a short checklist."),
+        ("Out of scope", False, "Only when someone might expect it."),
+    ),
+    "pr": (
+        ("Background", False, "Only when a newcomer would be lost."),
+        ("Problem", True, "Always, with an example when it helps."),
+        ("What changed", True, "Always, a list that says what each change means."),
+        ("Known limit", False, "Only when there is one."),
+    ),
 }
+
+WORD_LIMIT = 250
+DETAILS_LIMIT = 150
+SMALL_PR_LIMIT = 60
+REQUIRED_ANSWERS = "Required answers"
 
 NO_RESPONSE = "_no response_"
 
@@ -84,9 +93,6 @@ TICKET_REF = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of)\s*(?::\s*)?"
     r"(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)?#)(\d{1,9})\b",
     re.IGNORECASE | re.ASCII,
-)
-KNOWN_NAMES = frozenset(
-    name.casefold() for name in (*COMMON, *(n for names in EXTRA.values() for n in names))
 )
 
 # The closing hashes are cut by _heading_key: a lazy group before them backtracks quadratically.
@@ -104,19 +110,8 @@ _BLOCK_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _PARAGRAPH_BREAK = re.compile(r"(\n[ \t]*\n)")
 # GitHub ends a line at \n, \r or \r\n only; str.splitlines also splits on \x0b, \x85, \u2028 and more.
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_SUMMARY_END = re.compile(r"</summary>", re.IGNORECASE)
 _TRAILING_PAREN = re.compile(r"(?<=[^\s(])\s*\(.*\)$")
-
-
-class UnknownTypeError(ValueError):
-    """The ticket type is not one of TYPES."""
-
-
-def required_sections(ticket_type):
-    """Return the section names a ticket of ticket_type must have, in template order."""
-    wanted = ticket_type.casefold()
-    if wanted not in EXTRA:
-        raise UnknownTypeError(f"unknown type {ticket_type!r}; valid types: {', '.join(TYPES)}")
-    return [*COMMON, *EXTRA[wanted]]
 
 
 def is_blank(text):
@@ -197,19 +192,19 @@ def _shown_text(lines):
     return "\n".join(runs)
 
 
-def parse(body, names=None):
-    """Return {casefolded heading: stripped text} for the level 2 and 3 sections of body.
+def _lines(body):
+    """Yield (line, kind, key) for each line of body. O(n).
 
-    HTML comments are removed here, outside code, so every caller judges the same text GitHub
-    shows: the ticket check and the pull request check cannot disagree on a Type.
+    kind is "code", "block" or "prose", as _shown_text reads it. key is the casefolded text of a
+    level 2 or 3 heading line, or None for any other line.
     """
-    chunks = []
     fence = None
     comment = False
     paragraph = False
     for line in _LINE_BREAK.split(body.removeprefix("\ufeff")):
         kind = "code"
         prose = False
+        key = None
         if fence:
             if _closes_fence(line, fence):
                 fence = None
@@ -221,13 +216,22 @@ def parse(body, names=None):
         elif paragraph or not line.strip(" \t") or not _INDENTED_CODE.match(line):
             kind = "prose"
             key = _heading_key(line)
-            if key is not None and (names is None or key in names):
-                chunks.append((key, []))
-                paragraph = False
-                continue
             prose = key is None and bool(line.strip(" \t"))
         paragraph = prose
-        if chunks:
+        yield line, kind, key
+
+
+def parse(body, names=None):
+    """Return {casefolded heading: stripped text} for the level 2 and 3 sections of body.
+
+    HTML comments are removed here, outside code, so every caller judges the same text GitHub
+    shows.
+    """
+    chunks = []
+    for line, kind, key in _lines(body):
+        if key is not None and (names is None or key in names):
+            chunks.append((key, []))
+        elif chunks:
             chunks[-1][1].append((line, kind))
     sections = {}
     for key, lines in chunks:
@@ -236,13 +240,52 @@ def parse(body, names=None):
     return sections
 
 
-def missing_sections(body):
-    """Return the required sections body lacks or leaves blank, in table order."""
-    sections = parse(body, KNOWN_NAMES)
-    type_text = sections.get("type", "")
-    ticket_type = "" if is_blank(type_text) else parse_type(type_text)
-    required = required_sections(ticket_type) if ticket_type else list(COMMON)
-    return [name for name in required if is_blank(sections.get(name.casefold(), ""))]
+def shown(body):
+    """Return the whole body as GitHub shows it."""
+    return _shown_text([(line, kind) for line, kind, _ in _lines(body)])
+
+
+def split_details(body):
+    """Return (visible, details): the Markdown outside and inside the <details> blocks of body. O(n)."""
+    visible, details = [], []
+    depth = 0
+    summary = False
+    for line, kind, _ in _lines(body):
+        tagged = False
+        if kind == "prose" and line.strip().casefold().startswith("<details"):
+            depth += 1
+            line = line.partition(">")[2]
+            tagged = True
+        if kind == "prose" and depth and (summary or line.strip().casefold().startswith("<summary")):
+            parts = _SUMMARY_END.split(line, maxsplit=1)
+            summary = len(parts) == 1
+            line = "" if summary else parts[1]
+            tagged = True
+        closes = kind == "prose" and depth and line.rstrip().casefold().endswith("</details>")
+        if closes:
+            line = line.rstrip()[: -len("</details>")]
+            tagged = True
+        if line.strip() or not tagged:
+            (details if depth else visible).append(line)
+        if closes:
+            depth -= 1
+    return "\n".join(visible), "\n".join(details)
+
+
+def without_required_answers(details):
+    """Return details without the REQUIRED_ANSWERS heading and the text under it. O(n)."""
+    kept = []
+    skipped = 0
+    for line, _, key in _lines(details):
+        if key is not None:
+            level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+            if key == REQUIRED_ANSWERS.casefold():
+                skipped = level
+            elif level <= skipped:
+                skipped = 0
+        if not skipped:
+            kept.append(line)
+    return "\n".join(kept)
 
 
 def ticket_refs(body):

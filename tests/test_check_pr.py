@@ -372,15 +372,14 @@ class BranchTest(unittest.TestCase):
     def test_ticket_type_is_read_from_its_type_section(self):
         self.assertIn("PASS branch", lines(issue=ticket(body="## Goal\n\nx\n\n## Type\n\nfix (bug)\n")))
 
-    def test_ticket_type_skips_html_comments_as_the_ticket_checker_does(self):
+    def test_ticket_type_skips_html_comments(self):
         body = "## Type\n<!-- one of: feat, fix -->\nchore\n"
-        self.assertEqual(ticket_sections.missing_sections(body + "".join(f"## {n}\nx\n" for n in ticket_sections.COMMON[1:])), [])
         self.assertIn("PASS branch", lines(branch="chore/184-x", title="chore: x", issue=ticket(body=body)))
 
     def test_ticket_type_is_read_after_a_byte_order_mark(self):
         self.assertIn("PASS branch", lines(issue=ticket(body="\ufeff## Type\n\nfix\n")))
 
-    def test_ticket_type_ignores_letter_case_as_the_ticket_checker_does(self):
+    def test_ticket_type_ignores_letter_case(self):
         self.assertIn("PASS branch", lines(issue=ticket(body="## Type\n\nFix\n")))
 
     def test_ticket_type_not_compared_when_the_ticket_is_unreadable(self):
@@ -391,6 +390,84 @@ class BranchTest(unittest.TestCase):
     def test_grandfathered_branch_skips_the_ticket_type(self):
         result = lines(branch="old/ci-tidy", title="chore: tidy ci", issue=ticket(body="## Type\n\nfix\n"))
         self.assertIn("PASS branch", result)
+
+
+class TypeLabelTest(unittest.TestCase):
+    """The ticket type comes from the one `type:` label, else from the Type section."""
+
+    def branch_line(self, labels=(), body="", branch="feat/184-x"):
+        """Return the branch line of a ticket with these labels and body."""
+        result = lines(branch=branch, title=f"{branch.split('/')[0]}: x", issue=ticket(labels=labels, body=body))
+        return [line for line in result if line.split(":")[0].endswith("branch")][0]
+
+    def test_the_label_names_the_type(self):
+        self.assertEqual(self.branch_line(["type: feat", "size: S"]), "PASS branch")
+
+    def test_the_label_wins_over_the_type_section(self):
+        self.assertEqual(self.branch_line(["type: feat"], "## Type\n\nfix\n"), "PASS branch")
+
+    def test_the_label_ignores_letter_case(self):
+        self.assertEqual(self.branch_line(["Type: Feat"]), "PASS branch")
+
+    def test_branch_differing_from_the_label_fails(self):
+        self.assertEqual(self.branch_line(["type: fix"]), "FAIL branch: branch type 'feat' differs from ticket type 'fix'")
+
+    def test_two_type_labels_fail_and_say_so(self):
+        self.assertEqual(
+            self.branch_line(["type: feat", "type: fix"]),
+            "FAIL branch: the ticket has more than one type label: 'type: feat', 'type: fix'",
+        )
+
+    def test_an_unknown_type_label_fails_without_falling_back(self):
+        for label in ("type: bug", "type:feat", "type: feat ", "type: "):
+            with self.subTest(label=label):
+                self.assertIn(f"FAIL branch: unknown type label '{label}'", self.branch_line([label], "## Type\n\nfeat\n"))
+
+    def test_a_command_in_a_label_is_escaped(self):
+        line = self.branch_line(["type: ##[add-mask]x\n"])
+        self.assertNotIn("##[", line)
+        self.assertNotIn("\n", line)
+
+    def test_labels_of_the_wrong_shape_are_ignored(self):
+        issue = ticket(body="## Type\n\nfix\n")
+        for labels in (None, "type: feat", [None, "type: feat", {"name": ["x"]}, {}]):
+            with self.subTest(labels=labels):
+                self.assertIn("PASS branch", lines(issue=issue | {"labels": labels}))
+
+
+class TicketTypeModeTest(TempDirCase):
+    """--ticket-type prints the type, as /keel:commit reads it."""
+
+    def run_type(self, issue):
+        """Run the mode on issue; return (exit code, stdout, stderr)."""
+        path = self.write("ticket.json", issue if isinstance(issue, str) else json.dumps(issue))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_pr.main(["--ticket-type", "--ticket-file", path])
+        return code, out.getvalue(), err.getvalue()
+
+    def write(self, name, text):
+        """Write text to name in the temp folder; return its path."""
+        path = self.tmp / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def test_the_label_type_is_printed(self):
+        self.assertEqual(self.run_type({"labels": [{"name": "type: perf"}], "body": ""}), (0, "perf\n", ""))
+
+    def test_the_type_section_is_the_fallback(self):
+        self.assertEqual(self.run_type({"labels": [], "body": "## Type\n\nFix (CI)\n"}), (0, "fix\n", ""))
+
+    def test_no_usable_type_exits_1(self):
+        for issue in ({"labels": [], "body": ""}, {"body": "## Type\n\n$(x)\n"}, {"labels": [{"name": "type: x"}]}, "not json", [1]):
+            with self.subTest(issue=issue):
+                code, out, err = self.run_type(issue)
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(len(err.splitlines()), 1, err)
+
+    def test_the_ticket_file_is_required(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            check_pr.main(["--ticket-type"])
 
 
 class TitleCheckTest(unittest.TestCase):

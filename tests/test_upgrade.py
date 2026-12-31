@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "skills" / "ticket"))
 sys.path.insert(0, str(ROOT / "shared"))
 
 import check_commit_title  # noqa: E402
-import check_ticket  # noqa: E402
+import check_layout  # noqa: E402
 import keel_config  # noqa: E402
 import project_files  # noqa: E402
 import setup  # noqa: E402
@@ -801,17 +801,20 @@ class OpenTest(UpgradeCase):
         self.assertNotIn("DIFF", out)
         title, body, args = self.sent["issue"]
         self.assertEqual(title, "chore: move Keel to v0.2.0")
-        self.assertEqual(check_ticket.problems(body), [])
-        self.assertEqual(ticket_sections.parse_type(ticket_sections.parse(body)["type"]), "chore")
+        self.assertEqual(check_layout.problems("ticket", body), [])
+        self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--label"], ["type: chore", "size: S"])
         self.assertEqual(args[args.index("--repo") + 1], REPO)
         title, body, args = self.sent["pr"]
         self.assertEqual(title, "chore: move Keel to v0.2.0")
         self.assertEqual(check_commit_title.check_title(title, [], False), [])
         self.assertEqual(ticket_sections.ticket_refs(body), [(None, 7)])
+        self.assertEqual(check_layout.problems("pr", body), [])
         for needle in (V1, V2, "v0.2.0", "rules change"):
             self.assertIn(needle, body)
         self.assertEqual((args[args.index("--base") + 1], args[args.index("--head") + 1]), ("main", "chore/7-keel-upgrade"))
         keys = fake.keys()
+        self.assertEqual([args[2] for key, args, _ in fake.calls if key == ("label", "create")], ["type: chore", "size: S"])
+        self.assertLess(keys.index(("label", "create")), keys.index(("issue", "create")))
         self.assertLess(keys.index(("issue", "create")), keys.index(("pr", "create")))
         branch = "refs/heads/chore/7-keel-upgrade"
         self.assertEqual(self.origin_git("rev-parse", f"{branch}^").strip(), self.origin_git("rev-parse", "main").strip())
@@ -855,14 +858,12 @@ class OpenTest(UpgradeCase):
         self.assertEqual((code, out.splitlines()[-1]), (2, f"FAIL upgrade: branch chore/7-keel-upgrade exists with no open pull request; delete it or open its pull request, then run /keel:upgrade again; closed {ISSUE_URL} as not planned; delete the branch chore/7-keel-upgrade on origin"))
         self.assertIn(("issue", "close"), fake.keys())
 
-    def test_the_ticket_counts_one_file_in_the_singular(self):
+    def test_the_ticket_names_one_file_in_the_singular(self):
         one = upgrade.ticket_body("v0.2.0", V2, f"`{V1}`", {".claude/settings.json": "{}"})
         self.assertIn("changes `.claude/settings.json` as `/keel:upgrade` showed it, and nothing else", one)
-        self.assertIn("1 file, written by `/keel:upgrade`", one)
         two = upgrade.ticket_body("v0.2.0", V2, f"`{V1}`", {".claude/settings.json": "{}", ".claude/keel.toml": ""})
         self.assertIn("as `/keel:upgrade` showed them, and nothing else", two)
-        self.assertIn("2 files, written by `/keel:upgrade`", two)
-        self.assertEqual(check_ticket.problems(one), [])
+        self.assertEqual(check_layout.problems("ticket", one), [])
 
     def test_a_ticket_that_cannot_be_closed_is_named_for_the_owner(self):
         routes = self.routes()
