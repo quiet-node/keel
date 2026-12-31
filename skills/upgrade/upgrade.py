@@ -89,6 +89,7 @@ SCHEMA = "shared/keel.schema.json"  # the keel.toml schema, read for its format 
 MIGRATIONS = "shared/migrations.json"  # the keel.toml migrations, data only, in Keel's tree
 CLAUDE_TIMEOUT = 300  # seconds one claude plugin command may run
 KEEL_REPO = {"full_name": KEEL}  # Keel's repository, as setup.file_on takes it
+TICKET_LABELS = ("type: chore", "size: S")
 CALLER_TEMPLATE = "skills/pr-check/keel-pr-check.yml"  # the caller, with zeros for the pin, in Keel's tree
 STATUSES = ("ahead", "behind", "identical", "diverged")  # where the compare API puts its head against its base
 UPGRADE_BRANCH = re.compile(r"chore/[0-9]+-keel-upgrade", re.ASCII)  # the head branch of an upgrade pull request
@@ -450,12 +451,22 @@ def open_upgrade(repo, files, tag):
 
 
 def create_ticket(repo, title, body):
-    """Open the issue and return (its URL, its number); raise Stop unless gh prints an issue URL of this repository."""
+    """Open the issue with the TICKET_LABELS and return (its URL, its number); raise Stop unless gh prints an issue URL of this repository.
+
+    Each label is created first. gh fails for a label that exists and leaves it as it is, so that
+    failure is passed over; a label still missing makes gh refuse the issue.
+    """
     name = repo["full_name"]
+    for label in TICKET_LABELS:
+        try:
+            gh("upgrade", "label", "create", label, "--repo", name)
+        except Stop:
+            pass
     with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as file:
         file.write(body)
         file.flush()
-        out = gh("upgrade", "issue", "create", "--repo", name, "--title", title, "--body-file", file.name)
+        labels = [part for label in TICKET_LABELS for part in ("--label", label)]
+        out = gh("upgrade", "issue", "create", "--repo", name, "--title", title, "--body-file", file.name, *labels)
     url = out.strip().splitlines()[-1] if out.strip() else ""
     found = re.fullmatch(rf"https://github\.com/{re.escape(name)}/issues/([0-9]+)", url, re.IGNORECASE | re.ASCII)
     if found is None:
@@ -464,15 +475,25 @@ def create_ticket(repo, title, body):
 
 
 def ticket_body(tag, release, old, files):
-    """Return the chore ticket of the upgrade, with every section Keel's ticket rules require of a chore."""
+    """Return the chore ticket of the upgrade, in Keel's ticket layout."""
     paths = ", ".join(f"`{path}`" for path in files)
-    count, them = ("1 file", "it") if len(files) == 1 else (f"{len(files)} files", "them")
+    them = "it" if len(files) == 1 else "them"
     return (
-        f"## Type\n\nchore\n\n## Goal\n\nMove this project to Keel {tag}, commit `{release}`.\n\n"
-        f"## Why\n\n{tag} is Keel's newest release, and the project pins Keel at {old}.\n\n"
-        f"## Acceptance criteria\n\n1. The pull request changes {paths} as `/keel:upgrade` showed {them}, and nothing else.\n\n"
-        f"## Out of scope\n\n- Installing {tag} on any machine: each clone runs `/keel:upgrade` once this merges.\n\n"
-        f"## Size estimate\n\n{count}, written by `/keel:upgrade`.\n"
+        "## Type\n\nchore\n\n"  # the check of an older pinned release reads the type here, not from the label
+        f"## Problem\n\nThe project pins Keel at {old}. Keel's newest release is {tag}, commit `{release}`.\n\n"
+        f"## Acceptance criteria\n\n- [ ] The pull request changes {paths} as `/keel:upgrade` showed {them}, and nothing else.\n\n"
+        f"## Out of scope\n\n- Installing {tag} on any machine: each clone runs `/keel:upgrade` once this merges.\n"
+    )
+
+
+def pull_body(number, tag, release, old, files):
+    """Return the description of the upgrade pull request that closes ticket number, in Keel's layout."""
+    paths = ", ".join(f"`{path}`" for path in files)
+    return (
+        f"Closes #{number}\n\n## Problem\n\nThe project pins Keel at {old}, which is not the newest release.\n\n"
+        f"## What changed\n\n- The project moves to Keel {tag}, commit `{release}`, by changes to {paths}.\n"
+        "- This is a rules change: it changes the checks that judge every other pull request.\n\n"
+        "Opened by `/keel:upgrade`.\n"
     )
 
 
@@ -549,10 +570,7 @@ def upgrade(root, repo, pins, installed, tag, release, yes):
     ticket, number = create_ticket(repo, title, ticket_body(tag, release, marked, files))
     print(f"DONE ticket: opened {ticket}")
     branch = f"chore/{number}-keel-upgrade"
-    body = (
-        f"Closes #{number}\n\nMoves Keel from {marked} to {tag}, commit `{release}`, in {', '.join(f'`{path}`' for path in files)}. Opened by `/keel:upgrade`.\n\n"
-        "Review it as a rules change: it changes the checks that judge every other pull request.\n"
-    )
+    body = pull_body(number, tag, release, marked, files)
     try:
         commit_files(root, tip, branch, title, files, "upgrade", "/keel:upgrade")
         url = create_pull_request(repo, branch, title, body, "upgrade")

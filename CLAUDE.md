@@ -63,4 +63,4 @@ The deny rules refuse `--output` on git, and `-X`, `-H`, a repeated `--method`, 
 - No hard-wrapped prose: one paragraph, one line.
 - Never quote the owner in a commit, a file, a ticket or a pull request. State the decision in plain words with its date.
 - Commit with `git commit -s`: a title and the sign-off, no body, no tooling attribution.
-- A pull request description has the sections Overview, What changed, How it works, Testing, and reads as a description of the change, not as a review report.
+- A pull request description follows Keel's own layout in `shared/ticket_sections.py` (draft it with `/keel:pr`) and reads as a description of the change, not as a review report.

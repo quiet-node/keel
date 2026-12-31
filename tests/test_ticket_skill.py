@@ -1,16 +1,21 @@
 """Structural tests for skills/ticket/SKILL.md: the steps of /keel:ticket, in order."""
 
 import re
+import sys
 import unittest
 from pathlib import Path
 
 from .frontmatter import split
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
+
+from check_commit_title import TYPES  # noqa: E402
+
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "ticket" / "SKILL.md"
 
 STEPS_IN_ORDER = (
     "ticket_sections.py",
-    "check_ticket.py",
+    "check_layout.py",
     "--body-file",
     "model: sonnet",
     "skills/ticket/checker.md",
@@ -32,9 +37,11 @@ class SkillTest(unittest.TestCase):
 
     def test_allowed_tools_are_pinned_to_the_steps(self):
         fields, _ = split(SKILL)
+        names = [f"type: {kind}" for kind in TYPES] + [f"size: {size}" for size in "SML"]
+        labels = ", ".join(f'Bash(gh label create "{name}")' for name in names)
         self.assertEqual(
             fields["allowed-tools"],
-            "Bash(python3 *check_ticket.py* *), Bash(gh issue create *), Read, Write, Agent",
+            f"Bash(python3 *check_layout.py* *), {labels}, Bash(gh issue create *), Read, Write, Agent",
         )
 
     def test_at_most_three_passes(self):
@@ -71,17 +78,33 @@ class SkillTest(unittest.TestCase):
     def test_title_is_proposed_with_the_body(self):
         _, body = split(SKILL)
         step4 = re.search(r"^4\. .*?(?=^5\. )", body, re.S | re.M).group(0)
-        self.assertIn("a short title in plain words from the draft's Goal", step4)
+        self.assertIn("a short title in plain words from the draft's problem", step4)
         self.assertIn("no Conventional type prefix (`fix:`, `feat:`) and no scope", step4)
-        self.assertIn("Show the title and the body together", step4)
+        self.assertIn("Show the title, the two labels and the body together", step4)
         self.assertIn("Never ask the owner to write a title", step4)
 
     def test_filing_approval_covers_the_shown_title(self):
         _, body = split(SKILL)
         step5 = re.search(r"^5\. .*", body, re.S | re.M).group(0)
-        self.assertIn("That approval covers the title shown: ask no second question", step5)
+        self.assertIn("That approval covers the title and labels shown: ask no second question", step5)
         self.assertIn("asks for a different title, rewrite TITLE", step5)
         self.assertNotIn("in the owner's words", step5)
+
+    def test_filing_creates_both_labels_and_files_with_them(self):
+        _, body = split(SKILL)
+        step5 = re.search(r"^5\. .*", body, re.S | re.M).group(0)
+        last = -1
+        for command in (
+            'gh label create "type: TYPE"',
+            'gh label create "size: SIZE"',
+            "Never pass `--force`",
+            'gh issue create --title "TITLE" --body-file BODY --label "type: TYPE" --label "size: SIZE"',
+        ):
+            with self.subTest(command=command):
+                position = step5.find(command, last + 1)
+                self.assertGreater(position, last, f"{command!r} missing or out of order")
+                last = position
+        self.assertEqual(body.count("--force"), 1)
 
     def test_title_is_safe_in_the_shell_command(self):
         _, body = split(SKILL)

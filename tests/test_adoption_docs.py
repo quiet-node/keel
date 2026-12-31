@@ -120,7 +120,7 @@ class AdoptionDocsTest(unittest.TestCase):
         self.assertEqual(named, commands)
         self.assertEqual(set(re.findall(r"`/keel:([a-z-]+)`", MANUAL)), commands)
         self.assertEqual(set(re.findall(r"^## `/keel:([a-z-]+)`$", DOCS["commands"], re.M)), commands)
-        self.assertIn("Keel has seven commands", table)
+        self.assertIn("Keel has eight commands", table)
         self.assertIn("run `/keel:setup`", section(README, "## Install"))
         self.assertIn("Run `/keel:setup`", section(DOCS["setup"], "## Install"))
         for name in named:

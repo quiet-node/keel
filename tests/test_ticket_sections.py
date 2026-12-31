@@ -7,66 +7,114 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
-import check_commit_title  # noqa: E402
 import ticket_sections  # noqa: E402
 
-COMMON = ["Type", "Goal", "Why", "Acceptance criteria", "Out of scope", "Size estimate"]
-
-EXTRA = {
-    "feat": ["Who uses it", "Usage example"],
-    "fix": ["Steps to reproduce", "Expected", "Actual"],
-    "docs": ["Which document", "Reader outcome"],
-    "refactor": ["Behavior unchanged"],
-    "test": ["Pinned behavior"],
-    "perf": ["Benchmark", "Before and after"],
-    "chore": [],
-}
-
-
 class TableTest(unittest.TestCase):
-    def test_six_common_sections(self):
-        self.assertEqual(list(ticket_sections.COMMON), COMMON)
+    def test_the_required_sections_of_each_layout(self):
+        required = {kind: [name for name, needed, _ in rows if needed] for kind, rows in ticket_sections.LAYOUTS.items()}
+        self.assertEqual(required, {"ticket": ["Problem", "Acceptance criteria"], "pr": ["Problem", "What changed"]})
 
-    def test_every_type_has_the_common_sections(self):
-        for name in EXTRA:
-            with self.subTest(type=name):
-                got = ticket_sections.required_sections(name)
-                self.assertEqual(got[: len(COMMON)], COMMON)
-
-    def test_extra_sections_per_type(self):
-        for name, extra in EXTRA.items():
-            with self.subTest(type=name):
-                got = ticket_sections.required_sections(name)
-                self.assertEqual(got[len(COMMON) :], extra)
-
-    def test_types_are_the_keys_of_the_table_in_order(self):
-        self.assertEqual(ticket_sections.TYPES, tuple(ticket_sections.EXTRA))
-        self.assertEqual(list(ticket_sections.TYPES), list(EXTRA))
-
-    def test_types_are_the_one_list_of_check_commit_title(self):
-        self.assertIs(ticket_sections.TYPES, check_commit_title.TYPES)
-
-    def test_type_match_ignores_case(self):
-        got = ticket_sections.required_sections("Fix")
-        self.assertIn("Steps to reproduce", got)
-
-    def test_unknown_type_lists_the_seven_types(self):
-        with self.assertRaises(ticket_sections.UnknownTypeError) as ctx:
-            ticket_sections.required_sections("spike")
+    def test_section_order(self):
         self.assertEqual(
-            str(ctx.exception),
-            "unknown type 'spike'; valid types: feat, fix, docs, refactor, test, perf, chore",
+            [name for name, _, _ in ticket_sections.LAYOUTS["ticket"]],
+            ["Decision needed", "Background", "Problem", "Acceptance criteria", "Out of scope"],
         )
+        self.assertEqual([name for name, _, _ in ticket_sections.LAYOUTS["pr"]], ["Background", "Problem", "What changed", "Known limit"])
 
-    def test_old_type_names_are_unknown(self):
-        for name in ("feature", "bug", "tidy-up", "rules"):
-            with self.subTest(type=name):
-                with self.assertRaises(ticket_sections.UnknownTypeError):
-                    ticket_sections.required_sections(name)
 
-    def test_removed_sections_are_not_known(self):
-        for name in ("must not break", "test first"):
-            self.assertNotIn(name, ticket_sections.KNOWN_NAMES)
+class SplitDetailsTest(unittest.TestCase):
+    def split(self, body):
+        """Return (visible, details) stripped of blank lines at both ends."""
+        visible, blocks = ticket_sections.split_details(body)
+        return visible.strip(), "\n".join(blocks).strip()
+
+    def joined(self, body):
+        """Return (visible, details) with the blocks joined."""
+        visible, blocks = ticket_sections.split_details(body)
+        return visible, "\n".join(blocks)
+
+    def test_a_block_is_split_out_and_its_tags_are_dropped(self):
+        body = "a\n<details>\n<summary>More</summary>\n\nb\n\n</details>\nc"
+        self.assertEqual(self.split(body), ("a\nc", "b"))
+
+    def test_tags_on_one_line(self):
+        self.assertEqual(self.split("<details><summary>s</summary>b</details>\nc"), ("c", "b"))
+        self.assertEqual(self.split("<DETAILS open>\n<summary>\nlong\n</summary>\nb</details>"), ("", "b"))
+
+    def test_nested_blocks_stay_folded(self):
+        body = "<details>\n<details>\nb\n</details>\nc\n</details>\nd"
+        self.assertEqual(self.split(body), ("d", "b\nc"))
+
+    def test_an_unclosed_block_runs_to_the_end(self):
+        self.assertEqual(self.split("a\n<details>\nb"), ("a", "b"))
+
+    def test_an_unclosed_summary_keeps_its_text(self):
+        for body, want in (
+            ("<details>\n<summary>s\n\nb\n\n</details>\nc", ("c", "<summary>s\n\nb")),
+            ("<details>\n<summary>s\nb</details>\nc", ("c", "<summary>s\nb")),
+            ("<details>\n<summary>s\nb", ("", "<summary>s\nb")),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.split(body), want)
+
+    def test_a_closing_tag_followed_by_text_closes_the_block(self):
+        for body, want in (
+            ("<details>\nb\n</details> tail\nc", (" tail\nc", "b")),
+            ("<details>\nb\n</details><!-- x -->\nc", ("<!-- x -->\nc", "b")),
+            ("<details>\nb </details> <br>\nc", (" <br>\nc", "b ")),
+            ("<details>\nb\n</DETAILS>.\nc", (".\nc", "b")),
+            ("<details>\n<details>\nb\n</details></details> t\nc", (" t\nc", "b")),
+            ("<details>\n<summary>s\nb\n</details> tail", (" tail", "<summary>s\nb")),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.joined(body), want)
+
+    def test_a_closing_tag_in_inline_code_closes_nothing(self):
+        for line in ("Use `</details>` to close.", "``a ` </details>`` b", "`x` then `</details>`"):
+            with self.subTest(line=line):
+                self.assertEqual(self.joined(f"<details>\n{line}\n</details>\nc"), ("c", line))
+
+    def test_an_unmatched_backtick_hides_no_closing_tag(self):
+        self.assertEqual(self.joined("<details>\na ` b </details> c"), (" c", "a ` b "))
+
+    def test_tags_in_code_or_comments_open_nothing(self):
+        for body in ("```\n<details>\n```\nb", "<!--\n<details>\n-->\nb", "    <details>\nb", "`<details>` b"):
+            with self.subTest(body=body):
+                self.assertEqual(self.joined(body), (body, ""))
+
+    def test_a_ticket_reference_inside_details_counts(self):
+        body = "<details>\n<summary>s</summary>\n\nCloses #4\n\n</details>"
+        self.assertEqual(ticket_sections.ticket_refs(body), [(None, 4)])
+
+
+class RequiredAnswersTest(unittest.TestCase):
+    def test_a_heading_of_the_same_or_a_higher_level_ends_the_skip(self):
+        for heading in ("# Next", "#", "  # Next #", "## Next", "##", "### Next", "###\tNext", "<h1>Next</h1>", "<H2 id=a>Next</H2>", "  <h3>", "Next\n===", "Next\n---", "Two\nlines\n  = "):
+            with self.subTest(heading=heading):
+                got = ticket_sections.without_required_answers(f"### Required answers\n\nskipped\n\n{heading}\n\nkept")
+                self.assertEqual(got, f"{heading}\n\nkept")
+
+    def test_a_lower_heading_or_a_line_that_only_looks_like_one_does_not_end_it(self):
+        for line in ("#### Sub", "#hashtag", "<h4>Sub</h4>", "<hr>", "`<h2>`", "\n---", "\n===", "```\n# code\n```", "<!--\n# comment\n-->", "    # code"):
+            with self.subTest(line=line):
+                self.assertEqual(ticket_sections.without_required_answers(f"a\n### Required answers\n\n{line}\n\nskipped"), "a")
+
+    def test_a_repeated_answers_heading_does_not_shorten_the_skip(self):
+        for first, second in (("##", "###"), ("###", "##"), ("###", "###")):
+            with self.subTest(first=first, second=second):
+                body = f"{first} Required answers\n\na\n\n{second} Required answers\n\nb\n\n### Other\n\nc"
+                want = "" if "##" in (first, second) else "### Other\n\nc"
+                self.assertEqual(ticket_sections.without_required_answers(body), want)
+
+    def test_the_skip_ends_with_its_folded_block(self):
+        block = "<details>\n<summary>s</summary>\n\n{}\n\n</details>\n"
+        body = block.format("### Required answers\n\nskipped") + "between\n" + block.format("kept")
+        _, blocks = ticket_sections.split_details(body)
+        self.assertEqual([ticket_sections.without_required_answers(part).strip() for part in blocks], ["", "kept"])
+
+    def test_a_setext_heading_below_the_answers_level_does_not_end_it(self):
+        self.assertEqual(ticket_sections.without_required_answers("## Required answers\n\nNext\n---\n\nx\n"), "Next\n---\n\nx\n")
+        self.assertEqual(ticket_sections.without_required_answers("# Required answers\n\nx"), "# Required answers\n\nx")
 
 
 class ParseTypeTest(unittest.TestCase):
@@ -222,77 +270,6 @@ class ParseTest(unittest.TestCase):
         got = ticket_sections.parse(f"## Why\n{text}\n")
         self.assertLess(time.monotonic() - start, 2.0)
         self.assertEqual(got["why"], text.strip())
-
-
-class MissingSectionsTest(unittest.TestCase):
-    def body(self, ticket_type="chore", drop=(), blank=()):
-        parts = []
-        for name in ticket_sections.required_sections(ticket_type):
-            if name in drop:
-                continue
-            text = ticket_type if name == "Type" else "text"
-            if name in blank:
-                text = ""
-            parts.append(f"## {name}\n{text}\n")
-        return "\n".join(parts)
-
-    def test_complete_body_has_nothing_missing(self):
-        self.assertEqual(ticket_sections.missing_sections(self.body()), [])
-
-    def test_missing_and_blank_sections_in_table_order(self):
-        body = self.body(drop=("Why",), blank=("Goal",))
-        self.assertEqual(ticket_sections.missing_sections(body), ["Goal", "Why"])
-
-    def test_no_response_counts_as_blank(self):
-        body = self.body().replace("## Goal\ntext", "## Goal\n_No response_")
-        self.assertEqual(ticket_sections.missing_sections(body), ["Goal"])
-
-    def test_section_holding_only_an_html_comment_is_blank(self):
-        for text in ("<!-- fill in -->", "<!--\nfill in\n-->", "<!-- a --> <!-- b -->", "<!-- a --> <!-- open"):
-            with self.subTest(text=text):
-                body = self.body().replace("## Why\ntext", f"## Why\n{text}")
-                self.assertEqual(ticket_sections.missing_sections(body), ["Why"])
-
-    def test_text_beside_an_html_comment_is_kept(self):
-        body = self.body().replace("## Why\ntext", "## Why\n<!-- note --> real")
-        self.assertEqual(ticket_sections.missing_sections(body), [])
-
-    def test_heading_only_inside_an_html_comment_is_missing(self):
-        body = self.body(drop=("Out of scope",)) + "\n<!--\n## Out of scope\nn\n-->\n"
-        self.assertEqual(ticket_sections.missing_sections(body), ["Out of scope"])
-
-    def test_heading_after_a_unicode_line_break_is_missing(self):
-        body = self.body().replace("\n## Out of scope\ntext", "\u2028## Out of scope\u2028text")
-        self.assertEqual(ticket_sections.missing_sections(body), ["Out of scope"])
-
-    def test_type_after_an_html_comment_is_read(self):
-        body = self.body().replace("## Type\nchore", "## Type\n<!-- one of: feat, fix -->\nchore")
-        self.assertEqual(ticket_sections.missing_sections(body), [])
-
-    def test_html_comment_shown_as_code_is_not_blank(self):
-        for text in ("    <!-- shown as code -->", "```\n<!-- shown -->\n```"):
-            with self.subTest(text=text):
-                body = self.body().replace("## Why\ntext", f"## Why\n{text}")
-                self.assertEqual(ticket_sections.missing_sections(body), [])
-
-    def test_body_with_a_byte_order_mark_has_its_type(self):
-        self.assertEqual(ticket_sections.missing_sections("\ufeff" + self.body()), [])
-
-    def test_missing_type_checks_only_the_common_sections(self):
-        body = self.body("feat", drop=("Type",))
-        self.assertEqual(ticket_sections.missing_sections(body), ["Type"])
-
-    def test_empty_type_is_missing_not_unknown(self):
-        body = self.body("feat", blank=("Type",))
-        self.assertEqual(ticket_sections.missing_sections(body), ["Type"])
-
-    def test_unknown_type_raises(self):
-        body = self.body().replace("## Type\nchore", "## Type\nspike")
-        with self.assertRaises(ticket_sections.UnknownTypeError):
-            ticket_sections.missing_sections(body)
-
-    def test_extras_of_another_type_are_not_required(self):
-        self.assertEqual(ticket_sections.missing_sections(self.body("chore")), [])
 
 
 if __name__ == "__main__":

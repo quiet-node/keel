@@ -4,9 +4,15 @@ What each Keel command does, with an example. The examples use a project called 
 
 ## `/keel:ticket`
 
-Writes one ticket from Keel's template, checks it, and files it only when the owner asks. A script checks that every required section is present. A fresh checker agent (Sonnet, read-only) then checks that every section is really filled in, not "TBD", and that the ticket asks for one thing. The checker answers `PASS` or `REWRITE` with one line per finding, and Keel allows three checker passes per ticket.
+Writes one short ticket in [Keel's layout](rules.md#ticket-and-pull-request-layouts), checks it, and files it only when the owner asks. A script checks that every required section is present and that the word limits hold. A fresh checker agent (Sonnet, read-only) then checks that every section is really filled in, not "TBD", that the ticket asks for one thing, and that a newcomer understands it. The checker answers `PASS` or `REWRITE` with one line per finding, and Keel allows three checker passes per ticket.
 
-Example: ask for "a ticket to export notes to CSV". Keel drafts a `feat` ticket, proposes the plain title "Export notes to CSV", fills the six sections plus "Who uses it" and "Usage example", and shows the title and the body with the checker's `PASS`. When the owner says to file it, Keel runs `gh issue create` and prints the URL, for example issue #12.
+Example: ask for "a ticket to export notes to CSV". Keel drafts the body, proposes the plain title "Export notes to CSV" with the labels `type: feat` and `size: S`, and shows them with the checker's `PASS`. When the owner says to file it, Keel creates any missing label, runs `gh issue create` and prints the URL, for example issue #12.
+
+## `/keel:pr`
+
+Writes the title and the short description of the current branch's pull request in [Keel's layout](rules.md#ticket-and-pull-request-layouts), checks the description with the same script, and shows both. It opens nothing and pushes nothing.
+
+Example: on `feat/12-export-csv`, Keel reads ticket #12 and the diff, then shows the title `feat: export notes to CSV` and a description that starts with `Closes #12`, followed by Problem and What changed.
 
 ## `/keel:pr-check`
 
@@ -22,7 +28,7 @@ Example: `/keel:review 31` on pull request 31 runs round 1 over the whole change
 
 ## `/keel:commit`
 
-Commits the staged change with a Conventional Commits 1.0.0 title, a sign-off, and no body. The title type is the branch prefix, or on a branch listed in `branches.grandfathered` the type that fits the change, and a script checks the title before the commit. Keel never pushes, amends, rebases, or skips hooks.
+Commits the staged change with a Conventional Commits 1.0.0 title, a sign-off, and no body. The title type is the branch prefix, which must equal the ticket's type (its `type:` label, else its `## Type` section), or on a branch listed in `branches.grandfathered` the type that fits the change, and a script checks the title before the commit. Keel never pushes, amends, rebases, or skips hooks.
 
 Example: on `feat/12-export-csv`, Keel commits `feat: export notes to CSV` with `git commit -s -m "feat: export notes to CSV"`. If the ticket type were `fix` while the branch starts with `feat`, Keel stops and names both.
 
