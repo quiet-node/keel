@@ -13,49 +13,54 @@ sys.path.insert(0, str(ROOT / "skills" / "roadmap"))
 
 import roadmap  # noqa: E402
 
+# The example of the approved layout, with every list out of state order so that the sort shows.
 PLAN = {
-    "name": "Slow login",
-    "asked": "Find why login takes 8 seconds and fix it.",
+    "name": "Shop",
+    "asked": "Ship the next versions.",
     "items": [
-        {"title": "Reproduce the 8 seconds", "state": "done", "steps": [{"title": "Run the login twice", "state": "done"}]},
+        {"title": "Version 1", "state": "done"},
         {
-            "title": "Find the cause",
+            "title": "Version 2",
             "state": "now",
-            "who": "waiting on you for production timings",
+            "who": "approve the release",
             "steps": [
-                {"title": "Time each login stage", "state": "done"},
-                {"title": "Read the session lookup", "state": "todo"},
+                {"title": "Write the release notes", "state": "now"},
+                {"title": "Announce it", "state": "todo"},
+                {"title": "Publish it", "state": "waiting"},
+                {"title": "Build it", "state": "done"},
             ],
         },
-        {"title": "Fix it", "state": "todo", "steps": [{"title": "Cache the lookup", "state": "todo"}]},
-        {"title": "Prove it with before and after timings", "state": "todo"},
+        {
+            "title": "Version 3",
+            "state": "now",
+            "who": "the agent is building it",
+            "steps": [
+                {"title": "Write the code", "state": "now"},
+                {"title": "Test it", "state": "todo"},
+                {"title": "Design it", "state": "done"},
+            ],
+        },
+        {"title": "Version 4", "state": "todo"},
     ],
 }
 
-DEFAULT = """# Slow login: roadmap
+PRINTED = """# Shop Roadmap
 
-Asked: Find why login takes 8 seconds and fix it.
+Asked: Ship the next versions.
 
-- ~~Reproduce the 8 seconds~~
-- **Find the cause (now): waiting on you for production timings**
-  - ~~Time each login stage~~
-  - Read the session lookup
-- Fix it
-- Prove it with before and after timings
-"""
+🔴 = waiting for you · 🟡 = in progress
 
-DETAIL = """# Slow login: roadmap
-
-Asked: Find why login takes 8 seconds and fix it.
-
-- ~~Reproduce the 8 seconds~~
-  - ~~Run the login twice~~
-- **Find the cause (now): waiting on you for production timings**
-  - ~~Time each login stage~~
-  - Read the session lookup
-- Fix it
-  - Cache the lookup
-- Prove it with before and after timings
+- ~~Version 1~~
+- 🔴 **Version 2: approve the release**
+  - ~~Build it~~
+  - 🔴 **Publish it**
+  - 🟡 Write the release notes
+  - Announce it
+- 🟡 Version 3: the agent is building it
+  - ~~Design it~~
+  - 🟡 Write the code
+  - Test it
+- Version 4
 """
 
 
@@ -67,34 +72,33 @@ def plan(**changes):
 
 
 class RenderTest(unittest.TestCase):
-    def test_default_shows_steps_of_the_open_item_only(self):
-        self.assertEqual(roadmap.render(PLAN, detail=False), DEFAULT)
+    def test_the_approved_example_prints_exactly(self):
+        self.assertEqual(roadmap.render(PLAN), PRINTED)
 
-    def test_detail_shows_every_items_steps_with_done_struck(self):
-        self.assertEqual(roadmap.render(PLAN, detail=True), DETAIL)
+    def test_steps_of_one_state_keep_the_order_of_the_plan(self):
+        steps = [{"title": title, "state": state} for title, state in (
+            ("B", "todo"), ("D", "now"), ("C", "todo"), ("A", "now"),
+        )]
+        out = roadmap.render(plan(items=[{"title": "Fix it", "state": "now", "who": "testing", "steps": steps}]))
+        self.assertEqual(out.splitlines()[7:], ["  - 🟡 D", "  - 🟡 A", "  - B", "  - C"])
 
-    def test_no_open_item_shows_no_steps(self):
-        items = [dict(item, state="todo") for item in PLAN["items"]]
-        for item in items:
-            item.pop("who", None)
-        out = roadmap.render(plan(items=items), detail=False)
-        self.assertNotIn("  - ", out)
-        self.assertNotIn("(now)", out)
+    def test_items_are_never_reordered(self):
+        items = [{"title": "Later", "state": "todo"}, {"title": "Ship it", "state": "done"}]
+        out = roadmap.render(plan(items=items))
+        self.assertEqual(out.splitlines()[6:], ["- Later", "- ~~Ship it~~"])
 
-    def test_every_item_done_is_all_struck(self):
-        items = [{"title": "Fix it", "state": "done"}, {"title": "Ship it", "state": "done"}]
-        out = roadmap.render(plan(items=items), detail=False)
-        self.assertEqual(out.splitlines()[4:], ["- ~~Fix it~~", "- ~~Ship it~~"])
+    def test_every_given_step_is_printed_whatever_the_item_state(self):
+        items = [
+            {"title": "Fix it", "state": "done", "steps": [{"title": "Find it", "state": "done"}]},
+            {"title": "Ship it", "state": "todo", "steps": [{"title": "Tag it", "state": "todo"}]},
+        ]
+        out = roadmap.render(plan(items=items))
+        self.assertEqual(out.splitlines()[6:], ["- ~~Fix it~~", "  - ~~Find it~~", "- Ship it", "  - Tag it"])
 
-    def test_output_ends_with_one_newline(self):
-        out = roadmap.render(PLAN, detail=False)
-        self.assertTrue(out.endswith("\n"))
-        self.assertFalse(out.endswith("\n\n"))
-
-    def test_no_icons_or_counts_in_the_output(self):
-        out = roadmap.render(PLAN, detail=True)
-        self.assertEqual(out, out.encode("ascii").decode("ascii"))
-        self.assertNotRegex(out, r"\d+ of \d+|\[.\]")
+    def test_a_waiting_item_needs_no_waiting_step(self):
+        items = [{"title": "Fix it", "state": "waiting", "who": "approve it", "steps": [{"title": "Test it", "state": "now"}]}]
+        out = roadmap.render(plan(items=items))
+        self.assertEqual(out.splitlines()[6:], ["- 🔴 **Fix it: approve it**", "  - 🟡 Test it"])
 
 
 class ValidateTest(unittest.TestCase):
@@ -117,9 +121,8 @@ class ValidateTest(unittest.TestCase):
         bad["items"][0]["whom"] = "x"
         self.assertIn("items[0]: unknown key 'whom'", self.errors(bad))
         bad = copy.deepcopy(PLAN)
-        bad["items"][0]["steps"][0]["state"] = "done"
-        bad["items"][0]["steps"][0]["who"] = "x"
-        self.assertIn("items[0].steps[0]: unknown key 'who'", self.errors(bad))
+        bad["items"][1]["steps"][0]["who"] = "x"
+        self.assertIn("items[1].steps[0]: unknown key 'who'", self.errors(bad))
 
     def test_name_and_asked_are_required_text(self):
         self.assertIn("name: must be a non-empty string", self.errors(plan(name="")))
@@ -132,25 +135,31 @@ class ValidateTest(unittest.TestCase):
     def test_state_must_be_known(self):
         bad = copy.deepcopy(PLAN)
         bad["items"][0]["state"] = "blocked"
-        self.assertIn("items[0].state: must be done, now, or todo", self.errors(bad))
+        self.assertIn("items[0].state: must be done, waiting, now, or todo", self.errors(bad))
 
-    def test_a_step_is_done_or_todo(self):
+    def test_a_step_state_must_be_known(self):
         bad = copy.deepcopy(PLAN)
-        bad["items"][1]["steps"][0]["state"] = "now"
-        self.assertIn("items[1].steps[0].state: must be done or todo", self.errors(bad))
+        bad["items"][1]["steps"][0]["state"] = "blocked"
+        self.assertEqual(self.errors(bad), ["items[1].steps[0].state: must be done, waiting, now, or todo"])
 
-    def test_only_one_item_is_open(self):
-        bad = copy.deepcopy(PLAN)
-        bad["items"][2].update(state="now", who="the agent is fixing it")
-        self.assertIn("items: only one item may be open now", self.errors(bad))
+    def test_a_done_or_todo_item_has_no_active_step(self):
+        for item_state in ("done", "todo"):
+            for step_state in ("waiting", "now"):
+                with self.subTest(item=item_state, step=step_state):
+                    items = [{"title": "Fix it", "state": item_state, "steps": [{"title": "Test it", "state": step_state}]}]
+                    self.assertEqual(
+                        self.errors(plan(items=items)), ["items[0].state: must be waiting or now, because a step is"]
+                    )
 
-    def test_open_item_needs_who_and_others_must_not_have_one(self):
-        bad = copy.deepcopy(PLAN)
-        del bad["items"][1]["who"]
-        self.assertIn("items[1].who: the open item needs a who-acts-next clause", self.errors(bad))
-        bad = copy.deepcopy(PLAN)
-        bad["items"][0]["who"] = "waiting on you"
-        self.assertIn("items[0].who: only the open item has one", self.errors(bad))
+    def test_waiting_and_now_items_need_who_and_others_must_not_have_one(self):
+        for state in ("waiting", "now"):
+            with self.subTest(state=state):
+                items = [{"title": "Fix it", "state": state}]
+                self.assertEqual(self.errors(plan(items=items)), ["items[0].who: a waiting or now item needs a who clause"])
+        for state in ("done", "todo"):
+            with self.subTest(state=state):
+                items = [{"title": "Fix it", "state": state, "who": "approve it"}]
+                self.assertEqual(self.errors(plan(items=items)), ["items[0].who: only a waiting or now item has one"])
 
     def test_text_must_be_one_clean_line(self):
         for title in (
@@ -198,41 +207,38 @@ class ValidateTest(unittest.TestCase):
                     self.errors(bad),
                 )
 
-    def test_open_line_stays_within_the_line_limit(self):
-        bad = copy.deepcopy(PLAN)
-        bad["items"][1].update(title="t" * 100, who="w" * 50)
-        self.assertIn("items[1]: the open line is longer than 120 characters", self.errors(bad))
-        ok = copy.deepcopy(PLAN)
-        ok["items"][1].update(title="t" * 55, who="w" * 51)
-        self.assertEqual(self.errors(ok), [])
-        self.assertLessEqual(max(map(len, roadmap.render(ok, detail=False).splitlines())), 120)
+    def test_the_line_limit_counts_the_whole_printed_line(self):
+        def titled(state, size, **extra):
+            return {"title": "t" * size, "state": state, **extra}
 
-    def test_every_printed_line_stays_within_the_line_limit(self):
-        full = {
-            "name": "n" * 109,
-            "asked": "a" * 113,
-            "items": [
-                {"title": "d" * 114, "state": "done", "steps": [{"title": "s" * 112, "state": "done"}]},
-                {"title": "t" * 114, "state": "todo", "steps": [{"title": "u" * 112, "state": "todo"}]},
-            ],
-        }
-        self.assertEqual(self.errors(full), [])
-        self.assertLessEqual(max(map(len, roadmap.render(full, detail=True).splitlines())), 120)
-        for path, change in (
-            ("name", lambda p: p.update(name="n" * 110)),
-            ("asked", lambda p: p.update(asked="a" * 114)),
-            ("items[0].title", lambda p: p["items"][0].update(title="d" * 115)),
-            ("items[0].steps[0].title", lambda p: p["items"][0]["steps"][0].update(title="s" * 113)),
-        ):
-            with self.subTest(path=path):
-                over = copy.deepcopy(full)
-                change(over)
-                self.assertTrue(any(error.startswith(f"{path}: longer than") for error in self.errors(over)))
+        cases = [
+            ("name", lambda n: plan(name="n" * n), 120 - len("#  Roadmap")),
+            ("asked", lambda n: plan(asked="a" * n), 120 - len("Asked: ")),
+        ]
+        for state, marks in (("done", "- ~~~~"), ("todo", "- ")):
+            cases.append(("items[0]", lambda n, s=state: plan(items=[titled(s, n)]), 120 - len(marks)))
+        for state, marks in (("waiting", "- 🔴 ****: w"), ("now", "- 🟡 : w")):
+            cases.append(("items[0]", lambda n, s=state: plan(items=[titled(s, n, who="w")]), 120 - len(marks)))
+        for state, marks in (("done", "  - ~~~~"), ("waiting", "  - 🔴 ****"), ("now", "  - 🟡 "), ("todo", "  - ")):
+            cases.append((
+                "items[0].steps[0]",
+                lambda n, s=state: plan(items=[{"title": "a", "state": "now", "who": "w", "steps": [titled(s, n)]}]),
+                120 - len(marks),
+            ))
+        for path, build, longest in cases:
+            with self.subTest(path=path, longest=longest):
+                self.assertEqual(self.errors(build(longest)), [])
+                self.assertEqual(max(map(len, roadmap.render(build(longest)).splitlines())), 120)
+                self.assertEqual(self.errors(build(longest + 1)), [f"{path}: the printed line is longer than 120 characters"])
+
+    def test_a_now_item_with_a_waiting_step_is_measured_as_waiting(self):
+        item = {"title": "t" * 111, "state": "now", "who": "w", "steps": [{"title": "Approve", "state": "waiting"}]}
+        self.assertEqual(self.errors(plan(items=[item])), ["items[0]: the printed line is longer than 120 characters"])
 
     def test_a_name_may_start_with_a_hash_but_a_title_may_not(self):
         self.assertEqual(self.errors(plan(name="#12 Export notes")), [])
         bad = copy.deepcopy(PLAN)
-        bad["items"][0]["steps"][0]["title"] = "#12 first"
+        bad["items"][1]["steps"][0]["title"] = "#12 first"
         self.assertTrue(self.errors(bad))
 
     def test_errors_never_quote_the_input(self):
@@ -255,19 +261,15 @@ class ValidateTest(unittest.TestCase):
 
 
 class MainTest(unittest.TestCase):
-    def run_main(self, text, *args):
+    def run_main(self, text):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = roadmap.main(list(args), io.StringIO(text))
+            code = roadmap.main(io.StringIO(text))
         return code, out.getvalue(), err.getvalue()
 
     def test_prints_the_layout_and_exits_0(self):
         code, out, err = self.run_main(json.dumps(PLAN))
-        self.assertEqual((code, out, err), (0, DEFAULT, ""))
-
-    def test_detail_flag(self):
-        code, out, _ = self.run_main(json.dumps(PLAN), "--detail")
-        self.assertEqual((code, out), (0, DETAIL))
+        self.assertEqual((code, out, err), (0, PRINTED, ""))
 
     def test_invalid_plan_exits_1_with_errors_on_stderr_only(self):
         code, out, err = self.run_main(json.dumps(plan(asked="")))
