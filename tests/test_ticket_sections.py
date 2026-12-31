@@ -99,6 +99,13 @@ class RequiredAnswersTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(ticket_sections.without_required_answers(f"a\n### Required answers\n\n{line}\n\nskipped"), "a")
 
+    def test_a_repeated_answers_heading_does_not_shorten_the_skip(self):
+        for first, second in (("##", "###"), ("###", "##"), ("###", "###")):
+            with self.subTest(first=first, second=second):
+                body = f"{first} Required answers\n\na\n\n{second} Required answers\n\nb\n\n### Other\n\nc"
+                want = "" if "##" in (first, second) else "### Other\n\nc"
+                self.assertEqual(ticket_sections.without_required_answers(body), want)
+
     def test_the_skip_ends_with_its_folded_block(self):
         block = "<details>\n<summary>s</summary>\n\n{}\n\n</details>\n"
         body = block.format("### Required answers\n\nskipped") + "between\n" + block.format("kept")

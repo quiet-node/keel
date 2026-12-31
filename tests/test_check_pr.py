@@ -409,6 +409,11 @@ class TypeLabelTest(unittest.TestCase):
     def test_the_label_ignores_letter_case(self):
         self.assertEqual(self.branch_line(["Type: Feat"]), "PASS branch")
 
+    def test_a_label_that_only_folds_to_a_type_label_is_refused(self):
+        for label in ("type: \ufb01x", "type: te\u017ft", "type: te\ufb06", "type: \ufb00eat", "TYPE: \ufb01X"):
+            with self.subTest(label=label):
+                self.assertIn("FAIL branch: unknown type label", self.branch_line([label], "## Type\n\nfeat\n"))
+
     def test_branch_differing_from_the_label_fails(self):
         self.assertEqual(self.branch_line(["type: fix"]), "FAIL branch: branch type 'feat' differs from ticket type 'fix'")
 
@@ -458,12 +463,21 @@ class TicketTypeModeTest(TempDirCase):
     def test_the_type_section_is_the_fallback(self):
         self.assertEqual(self.run_type({"labels": [], "body": "## Type\n\nFix (CI)\n"}), (0, "fix\n", ""))
 
+    def assert_refused(self, issue, want):
+        """Assert that the mode exits with want, prints no type and explains itself in one line."""
+        code, out, err = self.run_type(issue)
+        self.assertEqual((code, out), (want, ""))
+        self.assertEqual(len(err.splitlines()), 1, err)
+
     def test_no_usable_type_exits_1(self):
-        for issue in ({"labels": [], "body": ""}, {"body": "## Type\n\n$(x)\n"}, {"labels": [{"name": "type: x"}]}, "not json", [1]):
+        for body, labels in (("", []), (None, []), ("## Type\n\n$(x)\n", []), ("## Type\n\n\ufb01x\n", []), ("", [{"name": "type: x"}])):
+            with self.subTest(body=body, labels=labels):
+                self.assert_refused({"body": body, "labels": labels}, 1)
+
+    def test_a_file_that_holds_no_ticket_exits_2(self):
+        for issue in ("", "not json", "null", [1], {}, {"message": "Not Found"}, {"body": ""}, {"labels": []}, {"body": 1, "labels": []}, {"body": "", "labels": None}):
             with self.subTest(issue=issue):
-                code, out, err = self.run_type(issue)
-                self.assertEqual((code, out), (1, ""))
-                self.assertEqual(len(err.splitlines()), 1, err)
+                self.assert_refused(issue, 2)
 
     def test_the_ticket_file_is_required(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

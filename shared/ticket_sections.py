@@ -31,8 +31,8 @@ Public API (Python 3 standard library only; no config is read):
 - shown(body) -> str
       The whole body as GitHub shows it: HTML comments outside code are removed.
 - split_details(body) -> tuple[str, list[str]]
-      (visible, blocks) Markdown: the lines outside <details> blocks, and one text per block. The tag and
-      summary lines are in neither. A block opens on a line that starts with <details and ends
+      (visible, blocks) Markdown: the lines outside <details> blocks, and one text per block. The tag
+      lines are in neither, and a summary is dropped only when its </summary> is found. A block opens on a line that starts with <details and ends
       at a </details> anywhere on a line, both outside code (inline code too) and comments. The
       text after that tag is outside the block. An unclosed block runs to the end of the body,
       as GitHub folds it.
@@ -323,7 +323,7 @@ def without_required_answers(details):
         if heading:
             level = len(heading[1]) if heading[1] else int(heading[2])
             if key == REQUIRED_ANSWERS.casefold():
-                skipped = level
+                skipped = min(skipped or level, level)
             elif level <= skipped:
                 skipped = 0
         elif underline and (1 if underline[1][0] == "=" else 2) <= skipped:

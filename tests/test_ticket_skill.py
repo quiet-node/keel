@@ -90,6 +90,22 @@ class SkillTest(unittest.TestCase):
         self.assertIn("asks for a different title, rewrite TITLE", step5)
         self.assertNotIn("in the owner's words", step5)
 
+    def test_filing_creates_both_labels_and_files_with_them(self):
+        _, body = split(SKILL)
+        step5 = re.search(r"^5\. .*", body, re.S | re.M).group(0)
+        last = -1
+        for command in (
+            'gh label create "type: TYPE"',
+            'gh label create "size: SIZE"',
+            "Never pass `--force`",
+            'gh issue create --title "TITLE" --body-file BODY --label "type: TYPE" --label "size: SIZE"',
+        ):
+            with self.subTest(command=command):
+                position = step5.find(command, last + 1)
+                self.assertGreater(position, last, f"{command!r} missing or out of order")
+                last = position
+        self.assertEqual(body.count("--force"), 1)
+
     def test_title_is_safe_in_the_shell_command(self):
         _, body = split(SKILL)
         step4 = re.search(r"^4\. .*?(?=^5\. )", body, re.S | re.M).group(0)
