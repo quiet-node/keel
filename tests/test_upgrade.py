@@ -865,6 +865,10 @@ class OpenTest(UpgradeCase):
         self.assertIn("as `/keel:upgrade` showed them, and nothing else", two)
         self.assertEqual(check_layout.problems("ticket", one), [])
 
+    def test_the_ticket_keeps_a_type_section_for_an_older_pinned_check(self):
+        body = upgrade.ticket_body("v0.2.0", V2, f"`{V1}`", {".claude/settings.json": "{}"})
+        self.assertEqual(ticket_sections.parse_type(ticket_sections.parse(body)["type"]), "chore")
+
     def test_a_ticket_that_cannot_be_closed_is_named_for_the_owner(self):
         routes = self.routes()
         routes[("pr", "create")] = (1, "", "boom\n")

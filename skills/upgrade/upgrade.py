@@ -479,6 +479,7 @@ def ticket_body(tag, release, old, files):
     paths = ", ".join(f"`{path}`" for path in files)
     them = "it" if len(files) == 1 else "them"
     return (
+        "## Type\n\nchore\n\n"  # the check of an older pinned release reads the type here, not from the label
         f"## Problem\n\nThe project pins Keel at {old}. Keel's newest release is {tag}, commit `{release}`.\n\n"
         f"## Acceptance criteria\n\n- [ ] The pull request changes {paths} as `/keel:upgrade` showed {them}, and nothing else.\n\n"
         f"## Out of scope\n\n- Installing {tag} on any machine: each clone runs `/keel:upgrade` once this merges.\n"
@@ -490,7 +491,7 @@ def pull_body(number, tag, release, old, files):
     paths = ", ".join(f"`{path}`" for path in files)
     return (
         f"Closes #{number}\n\n## Problem\n\nThe project pins Keel at {old}, which is not the newest release.\n\n"
-        f"## What changed\n\n- {paths} now name Keel {tag}, commit `{release}`, so its checks judge every pull request.\n"
+        f"## What changed\n\n- The project moves to Keel {tag}, commit `{release}`, by changes to {paths}.\n"
         "- This is a rules change: it changes the checks that judge every other pull request.\n\n"
         "Opened by `/keel:upgrade`.\n"
     )

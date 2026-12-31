@@ -43,6 +43,15 @@ class SplitDetailsTest(unittest.TestCase):
     def test_an_unclosed_block_runs_to_the_end(self):
         self.assertEqual(self.split("a\n<details>\nb"), ("a", "b"))
 
+    def test_an_unclosed_summary_keeps_its_text(self):
+        for body, want in (
+            ("<details>\n<summary>s\n\nb\n\n</details>\nc", ("c", "<summary>s\n\nb")),
+            ("<details>\n<summary>s\nb</details>\nc", ("c", "<summary>s\nb")),
+            ("<details>\n<summary>s\nb", ("", "<summary>s\nb")),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.split(body), want)
+
     def test_tags_in_code_or_comments_open_nothing(self):
         for body in ("```\n<details>\n```\nb", "<!--\n<details>\n-->\nb", "    <details>\nb", "`<details>` b"):
             with self.subTest(body=body):

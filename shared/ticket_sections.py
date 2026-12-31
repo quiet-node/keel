@@ -249,7 +249,7 @@ def split_details(body):
     """Return (visible, details): the Markdown outside and inside the <details> blocks of body. O(n)."""
     visible, details = [], []
     depth = 0
-    summary = False
+    summary = []  # the lines of a summary not closed yet, dropped only when its closing tag is found
     for line, kind, _ in _lines(body):
         tagged = False
         if kind == "prose" and line.strip().casefold().startswith("<details"):
@@ -258,9 +258,14 @@ def split_details(body):
             tagged = True
         if kind == "prose" and depth and (summary or line.strip().casefold().startswith("<summary")):
             parts = _SUMMARY_END.split(line, maxsplit=1)
-            summary = len(parts) == 1
-            line = "" if summary else parts[1]
-            tagged = True
+            if len(parts) == 2:
+                summary, line, tagged = [], parts[1], True
+            elif line.rstrip().casefold().endswith("</details>"):
+                details += summary
+                summary = []
+            else:
+                summary.append(line)
+                continue
         closes = kind == "prose" and depth and line.rstrip().casefold().endswith("</details>")
         if closes:
             line = line.rstrip()[: -len("</details>")]
@@ -269,7 +274,7 @@ def split_details(body):
             (details if depth else visible).append(line)
         if closes:
             depth -= 1
-    return "\n".join(visible), "\n".join(details)
+    return "\n".join(visible), "\n".join(details + summary)
 
 
 def without_required_answers(details):
