@@ -40,21 +40,28 @@ Example: Keel releases `v0.3.0` while `acme/notes` pins `v0.2.0`. `/keel:upgrade
 
 ## `/keel:roadmap`
 
-Shows the session's roadmap in one fixed layout, the same in every project and for every kind of session: one ticket, many tickets, sub-sessions, or none. The session decides its items and writes them as a small JSON plan; `roadmap.py` checks the plan and prints the layout, so no session can drift from it. The output is a `# <name>: roadmap` title, one `Asked:` line, then the items at one level. A done item is one struck line, a not-done item is plain, and the one item open now is bold with `(now)` and a clause saying who acts next. Only that item lists its steps; `--detail` lists every item's steps. No icon, emoji, checkbox, date, or count appears. "Roadmap for item X" prints the same layout scoped to X.
+Shows the session's roadmap in one fixed layout, the same in every project and for every kind of session: one ticket, many tickets, sub-sessions, or none. The session decides its items and writes them as a small JSON plan; `roadmap.py` checks the plan and prints the layout, so no session can drift from it. The output is a `# <name> Roadmap` title with the project's name, one `Asked:` line, one line explaining the icons, then the items. An item or a step is finished (struck), waiting for you (🔴, the whole line bold), in progress (🟡), or not started (plain), and any number can be waiting or in progress. A waiting or in-progress item carries a short clause after its title saying what is needed or who is on it, and an item with a waiting step is shown as waiting. Steps are sorted in that order of states; items keep the order of the plan. The session chooses which steps to give, and every one it gives is printed. No emoji but these two icons, and no checkbox, date, or count appears. "Roadmap for item X" prints the same layout scoped to X, under the project's title.
 
 The roadmap shows at the start of a session's work through a `SessionStart` hook that ships with Keel: at session start there is no request yet, so the hook adds one fixed instruction to the session's context, "show the roadmap when the first request that needs work arrives", and nothing else. It runs on startup, resume, `/clear`, and compaction, reads no file, and writes nothing. A session follows the instruction, as it follows any other. Ask for the roadmap at any time with `/keel:roadmap`.
 
-Example: a session asked to find why login takes 8 seconds prints
+Example: a session asked to ship the next versions prints
 
 ```
-# Slow login: roadmap
+# Shop Roadmap
 
-Asked: Find why login takes 8 seconds and fix it.
+Asked: Ship the next versions.
 
-- ~~Reproduce the 8 seconds~~
-- **Find the cause (now): waiting on you for production timings**
-  - ~~Time each login stage~~
-  - Read the session lookup
-- Fix it
-- Prove it with before and after timings
+🔴 = waiting for you · 🟡 = in progress
+
+- ~~Version 1~~
+- 🔴 **Version 2: approve the release**
+  - ~~Build it~~
+  - 🔴 **Publish it**
+  - 🟡 Write the release notes
+  - Announce it
+- 🟡 Version 3: the agent is building it
+  - ~~Design it~~
+  - 🟡 Write the code
+  - Test it
+- Version 4
 ```
