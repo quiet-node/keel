@@ -22,13 +22,15 @@ class SkillTest(unittest.TestCase):
         for needle in (
             'python3 "${CLAUDE_PLUGIN_ROOT}/skills/roadmap/roadmap.py"',
             "<<'KEEL_ROADMAP'",
-            "--detail",
             "exactly as printed",
             "You decide every item",
             "Roadmap for item",
+            "the project's name",
+            "Give the steps of",
+            "asks for more on one item",
             "Asked",
-            "one struck line",
-            "who acts next",
+            "a single line",
+            "what the user can act on now",
             "no ticket is assumed",
             "exit 1",
         ):
@@ -42,7 +44,7 @@ class SkillTest(unittest.TestCase):
 class CommandsPageTest(unittest.TestCase):
     def test_the_page_documents_the_command_and_its_start_of_session_hook(self):
         text = section(DOCS["commands"], "## `/keel:roadmap`")
-        for needle in ("roadmap", "SessionStart", "first request", "--detail", "# "):
+        for needle in ("roadmap", "SessionStart", "first request", "Roadmap", "🔴", "🟡"):
             self.assertIn(needle, text)
 
 
