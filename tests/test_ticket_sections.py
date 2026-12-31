@@ -25,7 +25,13 @@ class TableTest(unittest.TestCase):
 class SplitDetailsTest(unittest.TestCase):
     def split(self, body):
         """Return (visible, details) stripped of blank lines at both ends."""
-        return tuple(part.strip() for part in ticket_sections.split_details(body))
+        visible, blocks = ticket_sections.split_details(body)
+        return visible.strip(), "\n".join(blocks).strip()
+
+    def joined(self, body):
+        """Return (visible, details) with the blocks joined."""
+        visible, blocks = ticket_sections.split_details(body)
+        return visible, "\n".join(blocks)
 
     def test_a_block_is_split_out_and_its_tags_are_dropped(self):
         body = "a\n<details>\n<summary>More</summary>\n\nb\n\n</details>\nc"
@@ -61,20 +67,20 @@ class SplitDetailsTest(unittest.TestCase):
             ("<details>\n<summary>s\nb\n</details> tail", (" tail", "<summary>s\nb")),
         ):
             with self.subTest(body=body):
-                self.assertEqual(ticket_sections.split_details(body), want)
+                self.assertEqual(self.joined(body), want)
 
     def test_a_closing_tag_in_inline_code_closes_nothing(self):
         for line in ("Use `</details>` to close.", "``a ` </details>`` b", "`x` then `</details>`"):
             with self.subTest(line=line):
-                self.assertEqual(ticket_sections.split_details(f"<details>\n{line}\n</details>\nc"), ("c", line))
+                self.assertEqual(self.joined(f"<details>\n{line}\n</details>\nc"), ("c", line))
 
     def test_an_unmatched_backtick_hides_no_closing_tag(self):
-        self.assertEqual(ticket_sections.split_details("<details>\na ` b </details> c"), (" c", "a ` b "))
+        self.assertEqual(self.joined("<details>\na ` b </details> c"), (" c", "a ` b "))
 
     def test_tags_in_code_or_comments_open_nothing(self):
         for body in ("```\n<details>\n```\nb", "<!--\n<details>\n-->\nb", "    <details>\nb", "`<details>` b"):
             with self.subTest(body=body):
-                self.assertEqual(ticket_sections.split_details(body), (body, ""))
+                self.assertEqual(self.joined(body), (body, ""))
 
     def test_a_ticket_reference_inside_details_counts(self):
         body = "<details>\n<summary>s</summary>\n\nCloses #4\n\n</details>"
@@ -83,15 +89,21 @@ class SplitDetailsTest(unittest.TestCase):
 
 class RequiredAnswersTest(unittest.TestCase):
     def test_a_heading_of_the_same_or_a_higher_level_ends_the_skip(self):
-        for heading in ("# Next", "#", "  # Next #", "## Next", "##", "### Next", "###\tNext", "Next\n===", "Next\n---", "Two\nlines\n  = "):
+        for heading in ("# Next", "#", "  # Next #", "## Next", "##", "### Next", "###\tNext", "<h1>Next</h1>", "<H2 id=a>Next</H2>", "  <h3>", "Next\n===", "Next\n---", "Two\nlines\n  = "):
             with self.subTest(heading=heading):
                 got = ticket_sections.without_required_answers(f"### Required answers\n\nskipped\n\n{heading}\n\nkept")
                 self.assertEqual(got, f"{heading}\n\nkept")
 
     def test_a_lower_heading_or_a_line_that_only_looks_like_one_does_not_end_it(self):
-        for line in ("#### Sub", "#hashtag", "\n---", "\n===", "```\n# code\n```", "<!--\n# comment\n-->", "    # code"):
+        for line in ("#### Sub", "#hashtag", "<h4>Sub</h4>", "<hr>", "`<h2>`", "\n---", "\n===", "```\n# code\n```", "<!--\n# comment\n-->", "    # code"):
             with self.subTest(line=line):
                 self.assertEqual(ticket_sections.without_required_answers(f"a\n### Required answers\n\n{line}\n\nskipped"), "a")
+
+    def test_the_skip_ends_with_its_folded_block(self):
+        block = "<details>\n<summary>s</summary>\n\n{}\n\n</details>\n"
+        body = block.format("### Required answers\n\nskipped") + "between\n" + block.format("kept")
+        _, blocks = ticket_sections.split_details(body)
+        self.assertEqual([ticket_sections.without_required_answers(part).strip() for part in blocks], ["", "kept"])
 
     def test_a_setext_heading_below_the_answers_level_does_not_end_it(self):
         self.assertEqual(ticket_sections.without_required_answers("## Required answers\n\nNext\n---\n\nx\n"), "Next\n---\n\nx\n")

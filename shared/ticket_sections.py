@@ -30,15 +30,16 @@ Public API (Python 3 standard library only; no config is read):
           of the open section, so a "### Slice 1" under "Acceptance criteria" does not end it.
 - shown(body) -> str
       The whole body as GitHub shows it: HTML comments outside code are removed.
-- split_details(body) -> tuple[str, str]
-      (visible, details) Markdown: the lines outside and inside <details> blocks. The tag and
+- split_details(body) -> tuple[str, list[str]]
+      (visible, blocks) Markdown: the lines outside <details> blocks, and one text per block. The tag and
       summary lines are in neither. A block opens on a line that starts with <details and ends
       at a </details> anywhere on a line, both outside code (inline code too) and comments. The
       text after that tag is outside the block. An unclosed block runs to the end of the body,
       as GitHub folds it.
 - without_required_answers(details) -> str
       details without the REQUIRED_ANSWERS heading and the text under it, up to the next heading
-      of the same or a higher level, written with # marks or underlined with = or -.
+      of the same or a higher level: written with # marks, underlined with = or -, or an HTML
+      <h1> to <h6> tag at the start of a line.
 - parse_type(text) -> str
       The ticket type written in a Type section: the first non-blank line, lines ending as in
       parse, without a trailing parenthesis ("rules (CI)" gives "rules"). A line that is only a
@@ -114,8 +115,8 @@ _LINE_BREAK = re.compile(r"\r\n|\r|\n")
 _SUMMARY_END = re.compile(r"</summary>", re.IGNORECASE)
 # A run of backticks, or the tag that ends a folded block.
 _TICKS_OR_DETAILS_END = re.compile(r"(`+)|</details>", re.IGNORECASE)
-# A heading written with # marks, of any level, and the underline that makes the paragraph above it one.
-_ATX_HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]|$)")
+# A heading written with # marks or as an HTML tag, of any level, and the underline that makes the paragraph above it one.
+_ANY_HEADING = re.compile(r" {0,3}(?:(#{1,6})(?:[ \t]|$)|<[hH]([1-6])(?=[ \t/>]|$))")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(=+|-+)[ \t]*$")
 _TRAILING_PAREN = re.compile(r"(?<=[^\s(])\s*\(.*\)$")
 
@@ -275,8 +276,8 @@ def _details_ends(line):
 
 
 def split_details(body):
-    """Return (visible, details): the Markdown outside and inside the <details> blocks of body. O(n)."""
-    visible, details = [], []
+    """Return (visible, blocks): the Markdown outside the <details> blocks of body, and that of each one. O(n)."""
+    visible, blocks = [], [[]]
     depth = 0
     summary = []  # the lines of a summary not closed yet, dropped only when its closing tag is found
     for line, kind, _ in _lines(body):
@@ -290,7 +291,7 @@ def split_details(body):
             if len(parts) == 2:
                 summary, line, tagged = [], parts[1], True
             elif _details_ends(line):
-                details += summary
+                blocks[-1] += summary
                 summary = []
             else:
                 summary.append(line)
@@ -300,13 +301,16 @@ def split_details(body):
             if not depth:
                 break
             if line[start:end].strip():
-                details.append(line[start:end])
+                blocks[-1].append(line[start:end])
             depth -= 1
+            if not depth:
+                blocks.append([])
             start, tagged = after, True
         line = line[start:]
         if line.strip() or not tagged:
-            (details if depth else visible).append(line)
-    return "\n".join(visible), "\n".join(details + summary)
+            (blocks[-1] if depth else visible).append(line)
+    blocks[-1] += summary
+    return "\n".join(visible), ["\n".join(block) for block in blocks if block]
 
 
 def without_required_answers(details):
@@ -314,10 +318,10 @@ def without_required_answers(details):
     kept, paragraph = [], []
     skipped = 0
     for line, kind, key in _lines(details):
-        heading = _ATX_HEADING.match(line) if kind == "prose" else None
+        heading = _ANY_HEADING.match(line) if kind == "prose" else None
         underline = _SETEXT_UNDERLINE.match(line) if kind == "prose" and paragraph else None
         if heading:
-            level = len(heading[1])
+            level = len(heading[1]) if heading[1] else int(heading[2])
             if key == REQUIRED_ANSWERS.casefold():
                 skipped = level
             elif level <= skipped:

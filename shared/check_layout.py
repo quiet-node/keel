@@ -32,11 +32,11 @@ def word_count(markdown):
 
 def problems(kind, body):
     """Return the printable problems of a body of kind "ticket" or "pr"; an empty list means none."""
-    visible, details = ticket_sections.split_details(body)
+    visible, blocks = ticket_sections.split_details(body)
     words = word_count(visible)
     if (
         kind == "pr"
-        and not details.strip()
+        and not "".join(blocks).strip()
         and not ticket_sections.parse(body)
         and words <= ticket_sections.SMALL_PR_LIMIT
         and word_count(ticket_sections.TICKET_REF.sub("", visible))
@@ -49,7 +49,7 @@ def problems(kind, body):
         for name, required, _ in layout
         if required and ticket_sections.is_blank(sections.get(name.casefold(), ""))
     ]
-    folded = word_count(ticket_sections.without_required_answers(details))
+    folded = sum(word_count(ticket_sections.without_required_answers(block)) for block in blocks)
     for part, count, limit in (
         ("visible part", words, ticket_sections.WORD_LIMIT),
         ("Details", folded, ticket_sections.DETAILS_LIMIT),
