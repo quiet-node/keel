@@ -67,7 +67,7 @@ RULES_SEAT = "rules_weakening"
 # The model Keel asks for in each Agent call. Session settings can run another, so a comment never shows this one.
 MODELS = {"correctness": "sonnet", "security": "opus", "tests": "sonnet", RULES_SEAT: "sonnet", "verifier": "opus"}
 AUTO_ROUNDS = 5  # rounds that run on their own; a later round not clean stops for the owner
-MAX_DIFF_BYTES = 300_000
+MAX_DIFF_BYTES = 500_000
 MAX_FILES = 150
 MIN_GIT = (2, 40)  # --attr-source in shared/keel_config.py
 MAX_COMMENT_CHARS = 60_000  # GitHub refuses a review or comment body over 65,536 characters

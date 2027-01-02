@@ -939,8 +939,18 @@ class PlanRefusals(ReviewCase):
         self.assertIn("2 merge bases", message)
 
     def test_diff_size_cap(self):
-        with mock.patch.object(review, "MAX_DIFF_BYTES", 10):
-            self.assertIn("split", self.assertStops(2, self.plan))
+        self.head = self.repo.commit({"notes.md": "x\n"})
+        self.plan()
+        around = (self.out / "diff.patch").stat().st_size - 1  # the bytes of the diff beside the x
+        self.head = self.repo.commit({"notes.md": "x" * (500_000 - around) + "\n"})
+        self.plan()
+        self.assertEqual((self.out / "diff.patch").stat().st_size, 500_000)
+        self.head = self.repo.commit({"notes.md": "x" * (500_001 - around) + "\n"})
+        self.assertIn("the diff is 500001 bytes, over 500000: split", self.assertStops(2, self.plan))
+
+    def test_the_manual_states_the_diff_size_cap(self):
+        manual = (ROOT / "docs" / "review.md").read_text(encoding="utf-8")
+        self.assertIn(f"whose diff is over {review.MAX_DIFF_BYTES} bytes", manual)
 
     def test_gitattributes_in_the_pull_request_cannot_hide_its_diff(self):
         self.head = self.repo.commit({".gitattributes": "*.py -diff\n", "src/acme.py": "a = 3\n"})
